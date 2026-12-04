@@ -60,6 +60,10 @@ class Patient(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     care_patient_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    patient_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    assigned_nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    price_per_visit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_price: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -95,3 +99,35 @@ class CarePlan(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Visit(Base):
+    """Scheduled home care visit with two-sided handshake."""
+
+    __tablename__ = "visits"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("care_plans.id"), nullable=False, index=True)
+    nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    visit_date: Mapped[str] = mapped_column(String(16), nullable=False)
+    visit_time: Mapped[str] = mapped_column(String(16), default="10:00 AM", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="UNASSIGNED", nullable=False, index=True)
+    nurse_accepted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    patient_accepted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    change_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    price: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Notification(Base):
+    """In-app notification for visit proposals, acceptances, and time changes."""
+
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

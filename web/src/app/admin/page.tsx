@@ -125,9 +125,14 @@ export default function AdminPage() {
           <h1>Admin — Patients</h1>
           <div className="muted">Register patients in CARE EMR and view registered patients</div>
         </div>
-        <button type="button" className="secondary" onClick={handleLogout}>
-          Logout
-        </button>
+        <div style={{ display: "flex", gap: 10 }}>
+          <Link href="/admin/visits">
+            <button type="button" className="secondary">All Visits</button>
+          </Link>
+          <button type="button" className="secondary" onClick={handleLogout}>
+            Logout
+          </button>
+        </div>
       </div>
 
       <div className="card">

@@ -21,13 +21,27 @@ from app.auth import (
 from app.care_client import care_client
 from app.database import Base, SessionLocal, engine, get_db
 from app.extractor import extract_plan
-from app.models import AuditLog, CarePlan, Patient, PatientFile, Role, User
+from app.models import AuditLog, CarePlan, Notification, Patient, PatientFile, Role, User, Visit
 from app.seed import seed_roles_and_admin
+
+
+def _ensure_patient_columns() -> None:
+    """Add Phase 6 columns to existing patients table if missing."""
+    stmts = [
+        "ALTER TABLE patients ADD COLUMN IF NOT EXISTS patient_user_id INTEGER REFERENCES users(id)",
+        "ALTER TABLE patients ADD COLUMN IF NOT EXISTS assigned_nurse_id INTEGER REFERENCES users(id)",
+        "ALTER TABLE patients ADD COLUMN IF NOT EXISTS price_per_visit INTEGER",
+        "ALTER TABLE patients ADD COLUMN IF NOT EXISTS total_price INTEGER",
+    ]
+    with engine.begin() as conn:
+        for stmt in stmts:
+            conn.execute(text(stmt))
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    _ensure_patient_columns()
     db = SessionLocal()
     try:
         seed_roles_and_admin(db, hash_password)
@@ -318,11 +332,17 @@ def get_patient_detail(
         care_data = care_client.get_patient(row.care_patient_id)
     except httpx.HTTPError:
         care_data = {"name": "(CARE unavailable)", "gender": "", "phone_number": "", "address": ""}
+    visit_count = db.query(Visit).filter(Visit.patient_id == row.id).count()
     return {
         "id": row.id,
         "care_patient_id": row.care_patient_id,
         "created_by": row.created_by,
         "created_at": row.created_at.isoformat(),
+        "patient_user_id": row.patient_user_id,
+        "assigned_nurse_id": row.assigned_nurse_id,
+        "price_per_visit": row.price_per_visit,
+        "total_price": row.total_price,
+        "visit_count": visit_count,
         "name": care_data.get("name", ""),
         "sex": care_data.get("gender", ""),
         "year_of_birth": care_data.get("year_of_birth"),
@@ -766,3 +786,401 @@ def doctor_reject_plan(
         ip_address=ip,
     )
     return _serialize_plan(row)
+
+
+def _notify(db: Session, user_id: int | None, text_msg: str) -> None:
+    if user_id:
+        db.add(Notification(user_id=user_id, text=text_msg))
+
+
+def _serialize_visit(db: Session, v: Visit) -> dict:
+    patient = db.query(Patient).filter(Patient.id == v.patient_id).first()
+    nurse = db.query(User).filter(User.id == v.nurse_id).first() if v.nurse_id else None
+    return {
+        "id": v.id,
+        "patient_id": v.patient_id,
+        "plan_id": v.plan_id,
+        "nurse_id": v.nurse_id,
+        "nurse_name": nurse.full_name if nurse else "",
+        "patient_user_id": patient.patient_user_id if patient else None,
+        "visit_date": v.visit_date,
+        "visit_time": v.visit_time,
+        "status": v.status,
+        "nurse_accepted": v.nurse_accepted,
+        "patient_accepted": v.patient_accepted,
+        "change_reason": v.change_reason,
+        "price": v.price,
+        "created_at": v.created_at.isoformat(),
+        "updated_at": v.updated_at.isoformat(),
+    }
+
+
+class AssignNurseRequest(BaseModel):
+    nurse_id: int
+
+
+class LinkPatientUserRequest(BaseModel):
+    user_id: int
+
+
+class PricingRequest(BaseModel):
+    price_per_visit: int
+    total_price: int | None = None
+
+
+class ProposeTimeRequest(BaseModel):
+    visit_date: str
+    visit_time: str
+    reason: str
+
+
+@app.get("/admin/nurses")
+def list_nurses(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: list all active nurses."""
+    nurse_role = db.query(Role).filter(Role.name == "nurse").first()
+    if not nurse_role:
+        return []
+    nurses = (
+        db.query(User)
+        .filter(User.role_id == nurse_role.id, User.is_active.is_(True))
+        .all()
+    )
+    return [{"id": n.id, "email": n.email, "full_name": n.full_name} for n in nurses]
+
+
+@app.post("/admin/patients/{patient_id}/link-user")
+def link_patient_user(
+    patient_id: int,
+    body: LinkPatientUserRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: link a patient user login to a patient record."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    target = db.query(User).options(joinedload(User.role)).filter(User.id == body.user_id).first()
+    if not target or target.role.name != "patient":
+        raise HTTPException(status_code=400, detail="User must have role 'patient'")
+    patient.patient_user_id = target.id
+    db.commit()
+    log_audit(
+        db,
+        action="patient_user_linked",
+        user_id=admin.id,
+        resource=f"patient:{patient.id}",
+        details=f"patient_user_id={target.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"patient_id": patient.id, "patient_user_id": patient.patient_user_id}
+
+
+@app.post("/admin/plans/{plan_id}/create-visits", status_code=status.HTTP_201_CREATED)
+def create_visits_from_plan(
+    plan_id: int,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: create UNASSIGNED visits from an APPROVED plan."""
+    plan = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
+    if not plan:
+        raise HTTPException(status_code=404, detail="Plan not found")
+    if plan.status != "APPROVED":
+        raise HTTPException(status_code=400, detail="Visits can only be created from an APPROVED plan")
+
+    plan_data = json.loads(plan.plan_json)
+    dates = plan_data.get("visits", {}).get("dates", [])
+    if not dates:
+        raise HTTPException(status_code=400, detail="Approved plan has no visit dates")
+
+    created = []
+    for d in dates:
+        v = Visit(
+            patient_id=plan.patient_id,
+            plan_id=plan.id,
+            nurse_id=None,
+            visit_date=str(d),
+            visit_time="10:00 AM",
+            status="UNASSIGNED",
+            price=None,
+        )
+        db.add(v)
+        created.append(v)
+    db.commit()
+    for v in created:
+        db.refresh(v)
+
+    log_audit(
+        db,
+        action="visits_created",
+        user_id=admin.id,
+        resource=f"plan:{plan.id}",
+        details=f"patient_id={plan.patient_id}, count={len(created)}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return [_serialize_visit(db, v) for v in created]
+
+
+@app.post("/admin/patients/{patient_id}/assign-nurse")
+def assign_nurse(
+    patient_id: int,
+    body: AssignNurseRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: assign a nurse to a patient and propose all UNASSIGNED visits."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    nurse = db.query(User).options(joinedload(User.role)).filter(User.id == body.nurse_id).first()
+    if not nurse or nurse.role.name != "nurse":
+        raise HTTPException(status_code=400, detail="Selected user is not a nurse")
+
+    patient.assigned_nurse_id = nurse.id
+    unassigned = (
+        db.query(Visit)
+        .filter(Visit.patient_id == patient.id, Visit.status == "UNASSIGNED")
+        .all()
+    )
+    now = datetime.now(timezone.utc)
+    for v in unassigned:
+        v.nurse_id = nurse.id
+        v.status = "PROPOSED"
+        v.nurse_accepted = False
+        v.patient_accepted = False
+        v.updated_at = now
+        _notify(db, nurse.id, f"New visit proposed on {v.visit_date} at {v.visit_time} (Patient #{patient.id}).")
+        _notify(db, patient.patient_user_id, f"New visit proposed with {nurse.full_name} on {v.visit_date} at {v.visit_time}.")
+
+    db.commit()
+    log_audit(
+        db,
+        action="nurse_assigned",
+        user_id=admin.id,
+        resource=f"patient:{patient.id}",
+        details=f"nurse_id={nurse.id}, proposed_visits={len(unassigned)}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"patient_id": patient.id, "nurse_id": nurse.id, "proposed_count": len(unassigned)}
+
+
+@app.put("/admin/patients/{patient_id}/pricing")
+def set_patient_pricing(
+    patient_id: int,
+    body: PricingRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: set price per visit and total price for a patient."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    if body.price_per_visit < 0:
+        raise HTTPException(status_code=400, detail="Price cannot be negative")
+
+    visits = db.query(Visit).filter(Visit.patient_id == patient.id).all()
+    for v in visits:
+        v.price = body.price_per_visit
+
+    total = body.total_price if body.total_price is not None else body.price_per_visit * len(visits)
+    patient.price_per_visit = body.price_per_visit
+    patient.total_price = total
+    db.commit()
+
+    log_audit(
+        db,
+        action="pricing_updated",
+        user_id=admin.id,
+        resource=f"patient:{patient.id}",
+        details=f"price_per_visit={body.price_per_visit}, total_price={total}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "patient_id": patient.id,
+        "price_per_visit": patient.price_per_visit,
+        "total_price": patient.total_price,
+        "visit_count": len(visits),
+    }
+
+
+@app.get("/visits")
+def list_visits(
+    status_filter: str | None = None,
+    patient_id: int | None = None,
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient")),
+    db: Session = Depends(get_db),
+):
+    """List visits scoped by role: admin/doctor see all, nurse/patient see only their own."""
+    query = db.query(Visit)
+    if user.role.name == "nurse":
+        query = query.filter(Visit.nurse_id == user.id)
+    elif user.role.name == "patient":
+        patient_ids = [
+            p.id for p in db.query(Patient.id).filter(Patient.patient_user_id == user.id).all()
+        ]
+        if not patient_ids:
+            return []
+        query = query.filter(Visit.patient_id.in_(patient_ids))
+    elif patient_id is not None:
+        query = query.filter(Visit.patient_id == patient_id)
+
+    if status_filter and status_filter.upper() != "ALL":
+        query = query.filter(Visit.status == status_filter.upper())
+
+    rows = query.order_by(Visit.visit_date.asc(), Visit.id.asc()).all()
+    return [_serialize_visit(db, v) for v in rows]
+
+
+def _check_visit_actor(db: Session, visit: Visit, user: User) -> Patient:
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if user.role.name == "nurse":
+        if visit.nurse_id != user.id:
+            raise HTTPException(status_code=403, detail="You can only act on your own visits")
+    elif user.role.name == "patient":
+        if not patient or patient.patient_user_id != user.id:
+            raise HTTPException(status_code=403, detail="You can only act on your own visits")
+    else:
+        raise HTTPException(status_code=403, detail="Only nurse or patient can perform handshake actions")
+    return patient
+
+
+@app.post("/visits/{visit_id}/accept")
+def accept_visit(
+    visit_id: int,
+    request: Request,
+    user: User = Depends(require_roles("nurse", "patient")),
+    db: Session = Depends(get_db),
+):
+    """Nurse or patient accepts the proposed visit date/time."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+
+    patient = _check_visit_actor(db, visit, user)
+    if visit.status in ("UNASSIGNED", "CANCELLED", "COMPLETED"):
+        raise HTTPException(status_code=400, detail=f"Cannot accept visit in status {visit.status}")
+
+    if user.role.name == "nurse":
+        visit.nurse_accepted = True
+        other_user_id = patient.patient_user_id
+    else:
+        visit.patient_accepted = True
+        other_user_id = visit.nurse_id
+
+    if visit.nurse_accepted and visit.patient_accepted:
+        visit.status = "CONFIRMED"
+        _notify(db, visit.nurse_id, f"Visit on {visit.visit_date} at {visit.visit_time} is CONFIRMED.")
+        _notify(db, patient.patient_user_id, f"Visit on {visit.visit_date} at {visit.visit_time} is CONFIRMED.")
+    else:
+        visit.status = "NURSE_ACCEPTED" if user.role.name == "nurse" else "PATIENT_ACCEPTED"
+        _notify(db, other_user_id, f"{user.role.name.title()} accepted visit on {visit.visit_date} at {visit.visit_time}.")
+
+    visit.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(visit)
+
+    log_audit(
+        db,
+        action="visit_accepted",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"role={user.role.name}, status={visit.status}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_visit(db, visit)
+
+
+@app.post("/visits/{visit_id}/propose-time")
+def propose_visit_time(
+    visit_id: int,
+    body: ProposeTimeRequest,
+    request: Request,
+    user: User = Depends(require_roles("nurse", "patient")),
+    db: Session = Depends(get_db),
+):
+    """Nurse or patient proposes a new date/time; clears both acceptances and resets to PROPOSED."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+
+    patient = _check_visit_actor(db, visit, user)
+    if visit.status in ("UNASSIGNED", "CANCELLED", "COMPLETED"):
+        raise HTTPException(status_code=400, detail=f"Cannot reschedule visit in status {visit.status}")
+    if not body.reason.strip():
+        raise HTTPException(status_code=400, detail="Reason for time change is required")
+
+    visit.visit_date = body.visit_date.strip()
+    visit.visit_time = body.visit_time.strip()
+    visit.change_reason = body.reason.strip()
+    visit.nurse_accepted = False
+    visit.patient_accepted = False
+    visit.status = "PROPOSED"
+    visit.updated_at = datetime.now(timezone.utc)
+
+    other_user_id = patient.patient_user_id if user.role.name == "nurse" else visit.nurse_id
+    _notify(
+        db,
+        other_user_id,
+        f"{user.role.name.title()} proposed new time {visit.visit_date} {visit.visit_time} ({visit.change_reason}).",
+    )
+
+    db.commit()
+    db.refresh(visit)
+
+    log_audit(
+        db,
+        action="visit_time_proposed",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"date={visit.visit_date}, time={visit.visit_time}, reason={visit.change_reason}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_visit(db, visit)
+
+
+@app.get("/notifications")
+def list_notifications(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List notifications for the logged-in user."""
+    rows = (
+        db.query(Notification)
+        .filter(Notification.user_id == user.id)
+        .order_by(Notification.id.desc())
+        .limit(50)
+        .all()
+    )
+    return [
+        {
+            "id": n.id,
+            "user_id": n.user_id,
+            "text": n.text,
+            "is_read": n.is_read,
+            "created_at": n.created_at.isoformat(),
+        }
+        for n in rows
+    ]
+
+
+@app.post("/notifications/{notif_id}/read")
+def mark_notification_read(
+    notif_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Mark a notification as read."""
+    n = db.query(Notification).filter(Notification.id == notif_id, Notification.user_id == user.id).first()
+    if not n:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    n.is_read = True
+    db.commit()
+    return {"id": n.id, "is_read": n.is_read}

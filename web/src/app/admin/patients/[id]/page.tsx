@@ -10,6 +10,10 @@ const MAX_BYTES = 10 * 1024 * 1024;
 interface PatientDetail {
   id: number;
   care_patient_id: string;
+  assigned_nurse_id: number | null;
+  price_per_visit: number | null;
+  total_price: number | null;
+  visit_count: number;
   name: string;
   sex: string;
   year_of_birth: number | null;
@@ -33,6 +37,21 @@ interface CarePlanItem {
   created_at: string;
 }
 
+interface NurseItem {
+  id: number;
+  email: string;
+  full_name: string;
+}
+
+interface VisitItem {
+  id: number;
+  visit_date: string;
+  visit_time: string;
+  status: string;
+  nurse_name: string;
+  price: number | null;
+}
+
 export default function PatientDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -41,24 +60,27 @@ export default function PatientDetailPage() {
   const [patient, setPatient] = useState<PatientDetail | null>(null);
   const [files, setFiles] = useState<PatientFileItem[]>([]);
   const [plans, setPlans] = useState<CarePlanItem[]>([]);
+  const [nurses, setNurses] = useState<NurseItem[]>([]);
+  const [visits, setVisits] = useState<VisitItem[]>([]);
+  const [selectedNurseId, setSelectedNurseId] = useState<string>("");
+  const [pricePerVisit, setPricePerVisit] = useState<string>("");
+  const [totalPrice, setTotalPrice] = useState<string>("");
+
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [draftingFileId, setDraftingFileId] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
   const loadData = useCallback(async (token: string) => {
     try {
-      const [pRes, fRes, plRes] = await Promise.all([
-        fetch(`${API_URL}/admin/patients/${patientId}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-        fetch(`${API_URL}/patients/${patientId}/files`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-        fetch(`${API_URL}/patients/${patientId}/plans`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
+      const [pRes, fRes, plRes, nRes, vRes] = await Promise.all([
+        fetch(`${API_URL}/admin/patients/${patientId}`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/patients/${patientId}/files`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/patients/${patientId}/plans`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/admin/nurses`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/visits?patient_id=${patientId}`, { headers: { Authorization: `Bearer ${token}` } }),
       ]);
       if (pRes.status === 401 || pRes.status === 403) {
         localStorage.removeItem("vq_token");
@@ -69,9 +91,19 @@ export default function PatientDetailPage() {
         setError("Patient not found");
         return;
       }
-      setPatient(await pRes.json());
+      const pData: PatientDetail = await pRes.json();
+      setPatient(pData);
+      if (pData.assigned_nurse_id) setSelectedNurseId(String(pData.assigned_nurse_id));
+      if (pData.price_per_visit != null) setPricePerVisit(String(pData.price_per_visit));
+      if (pData.total_price != null) setTotalPrice(String(pData.total_price));
       if (fRes.ok) setFiles(await fRes.json());
       if (plRes.ok) setPlans(await plRes.json());
+      if (nRes.ok) {
+        const nList: NurseItem[] = await nRes.json();
+        setNurses(nList);
+        if (!pData.assigned_nurse_id && nList.length > 0) setSelectedNurseId(String(nList[0].id));
+      }
+      if (vRes.ok) setVisits(await vRes.json());
     } catch {
       setError("Could not reach backend");
     }
@@ -89,25 +121,17 @@ export default function PatientDetailPage() {
   async function handleUpload(e: FormEvent) {
     e.preventDefault();
     if (!selectedFile) return;
-
     if (selectedFile.size > MAX_BYTES) {
       setError("File exceeds 10 MB limit");
       return;
     }
-
     const token = localStorage.getItem("vq_token");
-    if (!token) {
-      router.replace("/login");
-      return;
-    }
-
+    if (!token) return;
     setError("");
     setSuccess("");
     setUploading(true);
-
     const formData = new FormData();
     formData.append("file", selectedFile);
-
     try {
       const res = await fetch(`${API_URL}/patients/${patientId}/files`, {
         method: "POST",
@@ -131,10 +155,7 @@ export default function PatientDetailPage() {
 
   async function handleDownload(fileId: number) {
     const token = localStorage.getItem("vq_token");
-    if (!token) {
-      router.replace("/login");
-      return;
-    }
+    if (!token) return;
     setError("");
     try {
       const res = await fetch(`${API_URL}/patients/${patientId}/files/${fileId}/download`, {
@@ -145,8 +166,7 @@ export default function PatientDetailPage() {
         return;
       }
       const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      window.open(url, "_blank", "noopener,noreferrer");
+      window.open(URL.createObjectURL(blob), "_blank", "noopener,noreferrer");
     } catch {
       setError("Could not download file");
     }
@@ -154,10 +174,7 @@ export default function PatientDetailPage() {
 
   async function handleCreateDraft(fileId: number) {
     const token = localStorage.getItem("vq_token");
-    if (!token) {
-      router.replace("/login");
-      return;
-    }
+    if (!token) return;
     setError("");
     setSuccess("");
     setDraftingFileId(fileId);
@@ -171,12 +188,95 @@ export default function PatientDetailPage() {
         setError(data.detail || "Failed to create draft plan");
         return;
       }
-      setSuccess(`Draft plan #${data.id} created (status: ${data.status}). Waiting for doctor review.`);
+      setSuccess(`Draft plan #${data.id} created (status: ${data.status}).`);
       await loadData(token);
     } catch {
       setError("Could not reach backend");
     } finally {
       setDraftingFileId(null);
+    }
+  }
+
+  async function handleCreateVisits(planId: number) {
+    const token = localStorage.getItem("vq_token");
+    if (!token) return;
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/plans/${planId}/create-visits`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Failed to create visits");
+        return;
+      }
+      setSuccess(`Created ${data.length} UNASSIGNED visits from plan #${planId}.`);
+      await loadData(token);
+    } catch {
+      setError("Could not reach backend");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAssignNurse(e: FormEvent) {
+    e.preventDefault();
+    const token = localStorage.getItem("vq_token");
+    if (!token || !selectedNurseId) return;
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/patients/${patientId}/assign-nurse`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ nurse_id: Number(selectedNurseId) }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Failed to assign nurse");
+        return;
+      }
+      setSuccess(`Nurse assigned. ${data.proposed_count} visits moved to PROPOSED.`);
+      await loadData(token);
+    } catch {
+      setError("Could not reach backend");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSavePricing(e: FormEvent) {
+    e.preventDefault();
+    const token = localStorage.getItem("vq_token");
+    if (!token) return;
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const body = {
+        price_per_visit: Number(pricePerVisit || 0),
+        total_price: totalPrice !== "" ? Number(totalPrice) : null,
+      };
+      const res = await fetch(`${API_URL}/admin/patients/${patientId}/pricing`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Failed to update pricing");
+        return;
+      }
+      setSuccess(`Pricing saved: Rs ${data.price_per_visit}/visit, Total Rs ${data.total_price}.`);
+      await loadData(token);
+    } catch {
+      setError("Could not reach backend");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -195,15 +295,19 @@ export default function PatientDetailPage() {
             </div>
           )}
         </div>
+        <Link href="/admin/visits">
+          <button type="button" className="secondary">All Visits</button>
+        </Link>
       </div>
+
+      {error && <div className="error">{error}</div>}
+      {success && <div className="success">{success}</div>}
 
       <div className="card">
         <h2>Upload Discharge Summary</h2>
         <p className="muted" style={{ marginBottom: 12 }}>
           Accepted formats: PDF, JPG, PNG, WEBP (max 10 MB).
         </p>
-        {error && <div className="error">{error}</div>}
-        {success && <div className="success">{success}</div>}
         <form onSubmit={handleUpload}>
           <input
             type="file"
@@ -228,7 +332,6 @@ export default function PatientDetailPage() {
                 <th>File Name</th>
                 <th>Type</th>
                 <th>Size</th>
-                <th>Uploaded At</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -238,7 +341,6 @@ export default function PatientDetailPage() {
                   <td>{f.file_name}</td>
                   <td>{f.mime_type}</td>
                   <td>{(f.size_bytes / 1024).toFixed(1)} KB</td>
-                  <td className="muted">{new Date(f.created_at).toLocaleString()}</td>
                   <td style={{ display: "flex", gap: 8 }}>
                     <button type="button" className="secondary" onClick={() => handleDownload(f.id)}>
                       View / Download
@@ -269,7 +371,7 @@ export default function PatientDetailPage() {
                 <th>Plan ID</th>
                 <th>Status</th>
                 <th>Rejection Reason</th>
-                <th>Created At</th>
+                <th>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -278,7 +380,99 @@ export default function PatientDetailPage() {
                   <td>#{pl.id}</td>
                   <td><strong>{pl.status}</strong></td>
                   <td>{pl.rejection_reason || "-"}</td>
-                  <td className="muted">{new Date(pl.created_at).toLocaleString()}</td>
+                  <td>
+                    {pl.status === "APPROVED" ? (
+                      <button type="button" disabled={busy} onClick={() => handleCreateVisits(pl.id)}>
+                        Create Visits
+                      </button>
+                    ) : (
+                      <span className="muted">Waiting for doctor approval</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <div className="grid">
+        <div className="card">
+          <h2>Assign Nurse</h2>
+          <form onSubmit={handleAssignNurse}>
+            <label htmlFor="nurseSelect">Nurse</label>
+            <select
+              id="nurseSelect"
+              value={selectedNurseId}
+              onChange={(e) => setSelectedNurseId(e.target.value)}
+              required
+            >
+              {nurses.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.full_name} ({n.email})
+                </option>
+              ))}
+            </select>
+            <button type="submit" disabled={busy || nurses.length === 0}>
+              Assign Nurse &amp; Propose Visits
+            </button>
+          </form>
+        </div>
+
+        <div className="card">
+          <h2>Pricing ({visits.length} visits)</h2>
+          <form onSubmit={handleSavePricing}>
+            <label htmlFor="ppv">Price per Visit (Rs)</label>
+            <input
+              id="ppv"
+              type="number"
+              min={0}
+              value={pricePerVisit}
+              onChange={(e) => {
+                const v = e.target.value;
+                setPricePerVisit(v);
+                if (v !== "") setTotalPrice(String(Number(v) * visits.length));
+              }}
+              required
+            />
+            <label htmlFor="tot">Total Price (Rs)</label>
+            <input
+              id="tot"
+              type="number"
+              min={0}
+              value={totalPrice}
+              onChange={(e) => setTotalPrice(e.target.value)}
+            />
+            <button type="submit" disabled={busy}>
+              Save Pricing
+            </button>
+          </form>
+        </div>
+      </div>
+
+      <div className="card">
+        <h2>Patient Visits ({visits.length})</h2>
+        {visits.length === 0 ? (
+          <div className="muted">No visits scheduled yet.</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Time</th>
+                <th>Nurse</th>
+                <th>Status</th>
+                <th>Price</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visits.map((v) => (
+                <tr key={v.id}>
+                  <td>{v.visit_date}</td>
+                  <td>{v.visit_time}</td>
+                  <td>{v.nurse_name || "Unassigned"}</td>
+                  <td><strong>{v.status}</strong></td>
+                  <td>{v.price != null ? `Rs ${v.price}` : "-"}</td>
                 </tr>
               ))}
             </tbody>

@@ -31,7 +31,15 @@ export default function LoginPage() {
       localStorage.setItem("vq_user", JSON.stringify(data.user));
       const role = data.user?.role;
       const dest =
-        role === "doctor" ? "/doctor" : role === "nurse" ? "/nurse" : role === "patient" ? "/patient" : "/admin";
+        role === "doctor"
+          ? "/doctor"
+          : role === "nurse"
+            ? "/nurse"
+            : role === "patient"
+              ? "/patient"
+              : role === "family"
+                ? "/family"
+                : "/admin";
       router.push(dest);
     } catch {
       setError("Could not connect to backend");

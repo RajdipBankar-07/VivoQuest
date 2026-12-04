@@ -141,6 +141,39 @@ class VisitReport(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class FamilyConsent(Base):
+    """Patient consent granting a family user read-only access."""
+
+    __tablename__ = "family_consents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    family_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    granted_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Reminder(Base):
+    """Medicine and nutrition reminders generated strictly from an APPROVED plan."""
+
+    __tablename__ = "reminders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("care_plans.id"), nullable=False, index=True)
+    reminder_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    dose: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    timing: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    duration: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    advice_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_done_date: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class Notification(Base):
     """In-app notification for visit proposals, acceptances, and time changes."""
 

@@ -1,7 +1,500 @@
 "use client";
 
-import VisitHandshakeView from "@/components/VisitHandshakeView";
+import { FormEvent, useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import VisitReportCard from "@/components/VisitReportCard";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+interface VisitItem {
+  id: number;
+  visit_date: string;
+  visit_time: string;
+  status: string;
+  nurse_name: string;
+  nurse_accepted: boolean;
+  patient_accepted: boolean;
+  change_reason: string;
+}
+
+interface ReminderItem {
+  id: number;
+  reminder_type: string;
+  title: string;
+  dose: string;
+  timing: string;
+  duration: string;
+  advice_text: string;
+  done_today: boolean;
+}
+
+interface FamilyItem {
+  id: number;
+  full_name: string;
+  email: string;
+  created_at: string;
+}
+
+interface NotificationItem {
+  id: number;
+  text: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+interface ApprovedPlanItem {
+  id: number;
+  status: string;
+  plan: {
+    visits: { pattern: string };
+    medicines: { name: string; dose: string; timing: string; duration: string }[];
+    nutrition_advice: string[];
+    follow_up: { date: string; doctor: string };
+  };
+}
 
 export default function PatientPage() {
-  return <VisitHandshakeView role="patient" />;
+  const router = useRouter();
+  const [patientId, setPatientId] = useState<number | null>(null);
+  const [visits, setVisits] = useState<VisitItem[]>([]);
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [family, setFamily] = useState<FamilyItem[]>([]);
+  const [plans, setPlans] = useState<ApprovedPlanItem[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [reportVisitId, setReportVisitId] = useState<number | null>(null);
+
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [newDate, setNewDate] = useState("");
+  const [newTime, setNewTime] = useState("");
+  const [reason, setReason] = useState("");
+
+  const [famName, setFamName] = useState("");
+  const [famEmail, setFamEmail] = useState("");
+  const [tempPasswordMsg, setTempPasswordMsg] = useState("");
+
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+
+  const loadAll = useCallback(async (token: string) => {
+    try {
+      const meRes = await fetch(`${API_URL}/patient/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (meRes.status === 401 || meRes.status === 403) {
+        localStorage.removeItem("vq_token");
+        router.replace("/login");
+        return;
+      }
+      if (!meRes.ok) {
+        setError("No patient record is linked to this login yet.");
+        return;
+      }
+      const me = await meRes.json();
+      setPatientId(me.id);
+
+      const [vRes, rRes, fRes, pRes, nRes] = await Promise.all([
+        fetch(`${API_URL}/visits`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/reminders`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/patients/${me.id}/family`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/patients/${me.id}/plans`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/notifications`, { headers: { Authorization: `Bearer ${token}` } }),
+      ]);
+      if (vRes.ok) setVisits(await vRes.json());
+      if (rRes.ok) setReminders(await rRes.json());
+      if (fRes.ok) setFamily(await fRes.json());
+      if (pRes.ok) setPlans(await pRes.json());
+      if (nRes.ok) setNotifications(await nRes.json());
+    } catch {
+      setError("Could not reach backend");
+    }
+  }, [router]);
+
+  useEffect(() => {
+    const token = localStorage.getItem("vq_token");
+    if (!token) {
+      router.replace("/login");
+      return;
+    }
+    loadAll(token);
+  }, [loadAll, router]);
+
+  async function handleAccept(visitId: number) {
+    const token = localStorage.getItem("vq_token");
+    if (!token || busyKey) return;
+    setError("");
+    setSuccess("");
+    setBusyKey(`acc-${visitId}`);
+    try {
+      const res = await fetch(`${API_URL}/visits/${visitId}/accept`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Could not accept");
+        return;
+      }
+      setSuccess(`Visit #${visitId} status: ${data.status}`);
+      await loadAll(token);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handlePropose(e: FormEvent, visitId: number) {
+    e.preventDefault();
+    const token = localStorage.getItem("vq_token");
+    if (!token || busyKey) return;
+    setError("");
+    setSuccess("");
+    setBusyKey(`prop-${visitId}`);
+    try {
+      const res = await fetch(`${API_URL}/visits/${visitId}/propose-time`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ visit_date: newDate, visit_time: newTime, reason }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Could not propose time");
+        return;
+      }
+      setSuccess(`Proposed new time for Visit #${visitId}`);
+      setEditingId(null);
+      setReason("");
+      await loadAll(token);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleDoneReminder(remId: number) {
+    const token = localStorage.getItem("vq_token");
+    if (!token || busyKey) return;
+    setBusyKey(`rem-${remId}`);
+    try {
+      await fetch(`${API_URL}/reminders/${remId}/done`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      await loadAll(token);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleInviteFamily(e: FormEvent) {
+    e.preventDefault();
+    const token = localStorage.getItem("vq_token");
+    if (!token || !patientId || busyKey) return;
+    setError("");
+    setSuccess("");
+    setTempPasswordMsg("");
+    setBusyKey("invite-fam");
+    try {
+      const res = await fetch(`${API_URL}/patients/${patientId}/family`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ full_name: famName, email: famEmail }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Could not add family member");
+        return;
+      }
+      setTempPasswordMsg(
+        `Added ${data.full_name} (${data.email}). Temporary password (shown once): ${data.temporary_password}`
+      );
+      setFamName("");
+      setFamEmail("");
+      await loadAll(token);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleRemoveFamily(consentId: number) {
+    const token = localStorage.getItem("vq_token");
+    if (!token || !patientId || busyKey) return;
+    setError("");
+    setBusyKey(`rem-fam-${consentId}`);
+    try {
+      const res = await fetch(`${API_URL}/patients/${patientId}/family/${consentId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setError("Could not remove family member");
+        return;
+      }
+      setSuccess("Family access removed.");
+      await loadAll(token);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function markRead(notifId: number) {
+    const token = localStorage.getItem("vq_token");
+    if (!token || busyKey) return;
+    setBusyKey(`notif-${notifId}`);
+    try {
+      await fetch(`${API_URL}/notifications/${notifId}/read`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      await loadAll(token);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  function handleLogout() {
+    localStorage.removeItem("vq_token");
+    localStorage.removeItem("vq_user");
+    router.replace("/login");
+  }
+
+  return (
+    <div className="container">
+      <div className="header">
+        <div>
+          <h1>Patient Portal</h1>
+          <div className="muted">Visits, reminders, approved plan, reports, and family consent</div>
+        </div>
+        <button type="button" className="secondary" onClick={handleLogout}>
+          Logout
+        </button>
+      </div>
+
+      {error && <div className="error">{error}</div>}
+      {success && <div className="success">{success}</div>}
+      {tempPasswordMsg && <div className="success">{tempPasswordMsg}</div>}
+
+      {reportVisitId !== null && (
+        <VisitReportCard visitId={reportVisitId} onClose={() => setReportVisitId(null)} />
+      )}
+
+      <div className="card">
+        <h2>Today&apos;s Reminders ({reminders.length})</h2>
+        {reminders.length === 0 ? (
+          <div className="muted">No active reminders yet (created once a plan is approved).</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th>Details</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {reminders.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.reminder_type}</td>
+                  <td>
+                    {r.reminder_type === "medicine" ? (
+                      <>
+                        <strong>{r.title}</strong> — {r.dose}, {r.timing} ({r.duration})
+                      </>
+                    ) : (
+                      r.advice_text
+                    )}
+                  </td>
+                  <td>
+                    {r.done_today ? (
+                      <span style={{ color: "#065f46", fontWeight: 600 }}>Done today</span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busyKey === `rem-${r.id}`}
+                        onClick={() => handleDoneReminder(r.id)}
+                      >
+                        {busyKey === `rem-${r.id}` ? "Please wait..." : "Mark Done"}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <div className="card">
+        <h2>My Visits ({visits.length})</h2>
+        {visits.length === 0 ? (
+          <div className="muted">No visits scheduled yet.</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Date &amp; Time</th>
+                <th>Nurse</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visits.map((v) => (
+                <tr key={v.id}>
+                  <td>
+                    {v.visit_date} at {v.visit_time}
+                  </td>
+                  <td>{v.nurse_name || "-"}</td>
+                  <td><strong>{v.status}</strong></td>
+                  <td>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      {v.status !== "COMPLETED" && v.status !== "CANCELLED" && v.status !== "UNASSIGNED" && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyKey === `acc-${v.id}`}
+                            onClick={() => handleAccept(v.id)}
+                          >
+                            {busyKey === `acc-${v.id}` ? "Please wait..." : "Accept"}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={busyKey === `prop-${v.id}`}
+                            onClick={() => {
+                              setEditingId(editingId === v.id ? null : v.id);
+                              setNewDate(v.visit_date);
+                              setNewTime(v.visit_time);
+                            }}
+                          >
+                            Propose New Time
+                          </button>
+                        </>
+                      )}
+                      {v.status === "COMPLETED" && (
+                        <button type="button" className="secondary" onClick={() => setReportVisitId(v.id)}>
+                          View Report
+                        </button>
+                      )}
+                    </div>
+                    {editingId === v.id && (
+                      <form onSubmit={(e) => handlePropose(e, v.id)} style={{ marginTop: 8 }}>
+                        <input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} required />
+                        <input value={newTime} onChange={(e) => setNewTime(e.target.value)} required />
+                        <input
+                          value={reason}
+                          onChange={(e) => setReason(e.target.value)}
+                          placeholder="Reason for time change"
+                          required
+                        />
+                        <button type="submit" disabled={busyKey === `prop-${v.id}`}>
+                          {busyKey === `prop-${v.id}` ? "Please wait..." : "Send Proposal"}
+                        </button>
+                      </form>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <div className="card">
+        <h2>Approved Care Plan</h2>
+        {plans.length === 0 ? (
+          <div className="muted">No approved care plan yet.</div>
+        ) : (
+          <div>
+            <div><strong>Visits:</strong> {plans[0].plan.visits?.pattern}</div>
+            <div style={{ marginTop: 6 }}>
+              <strong>Follow-up:</strong> {plans[0].plan.follow_up?.date} with {plans[0].plan.follow_up?.doctor}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="card">
+        <h2>Family Members ({family.length}/6)</h2>
+        <form onSubmit={handleInviteFamily} className="grid" style={{ marginBottom: 16 }}>
+          <input
+            placeholder="Family member name"
+            value={famName}
+            onChange={(e) => setFamName(e.target.value)}
+            required
+          />
+          <input
+            type="email"
+            placeholder="Family member email"
+            value={famEmail}
+            onChange={(e) => setFamEmail(e.target.value)}
+            required
+          />
+          <button type="submit" disabled={busyKey === "invite-fam" || family.length >= 6}>
+            {busyKey === "invite-fam" ? "Please wait..." : "Add Family Member"}
+          </button>
+        </form>
+        {family.length === 0 ? (
+          <div className="muted">No family members added.</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Email</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {family.map((f) => (
+                <tr key={f.id}>
+                  <td>{f.full_name}</td>
+                  <td>{f.email}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busyKey === `rem-fam-${f.id}`}
+                      onClick={() => handleRemoveFamily(f.id)}
+                    >
+                      {busyKey === `rem-fam-${f.id}` ? "Please wait..." : "Remove"}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <div className="card">
+        <h2>Notifications ({notifications.filter((n) => !n.is_read).length} unread)</h2>
+        {notifications.length === 0 ? (
+          <div className="muted">No notifications yet.</div>
+        ) : (
+          <table>
+            <tbody>
+              {notifications.map((n) => (
+                <tr key={n.id}>
+                  <td style={{ fontWeight: n.is_read ? 400 : 600 }}>{n.text}</td>
+                  <td>
+                    {!n.is_read ? (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busyKey === `notif-${n.id}`}
+                        onClick={() => markRead(n.id)}
+                      >
+                        {busyKey === `notif-${n.id}` ? "Please wait..." : "Mark Read"}
+                      </button>
+                    ) : (
+                      <span className="muted">Read</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
 }

@@ -152,6 +152,32 @@ class CareClient:
             res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
             return res.json()
 
+    def get_observations(self, care_patient_id: str, care_encounter_id: str) -> list[dict]:
+        """Fetch observations for an encounter from CARE."""
+        with httpx.Client(timeout=20.0) as client:
+            res = self._request(
+                client,
+                "GET",
+                f"/api/v1/patient/{care_patient_id}/observation/?encounter={care_encounter_id}",
+            )
+            return res.json().get("results", [])
+
+    def get_visit_note_text(self, care_note_id: str) -> str:
+        """Download the nurse note PDF from CARE and extract its text lines."""
+        import re
+
+        raw_bytes, _ = self.download_file_bytes(care_note_id)
+        text = raw_bytes.decode("latin-1", errors="replace")
+        matches = re.findall(r"\(([^()]*)\)\s*Tj", text)
+        lines = [
+            m.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+            for m in matches
+        ]
+        # Skip the header line "VivoQuest Nurse Visit #... Notes"
+        if lines and lines[0].startswith("VivoQuest Nurse Visit"):
+            lines = lines[1:]
+        return "\n".join(line for line in lines if line.strip())
+
     def upload_approved_plan(
         self, care_patient_id: str, plan_id: int, plan_data: dict
     ) -> dict:
@@ -180,6 +206,32 @@ class CareClient:
         with httpx.Client(timeout=30.0) as client:
             res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
             return res.json()
+
+    def get_observations(self, care_patient_id: str, care_encounter_id: str) -> list[dict]:
+        """Fetch observations for an encounter from CARE."""
+        with httpx.Client(timeout=20.0) as client:
+            res = self._request(
+                client,
+                "GET",
+                f"/api/v1/patient/{care_patient_id}/observation/?encounter={care_encounter_id}",
+            )
+            return res.json().get("results", [])
+
+    def get_visit_note_text(self, care_note_id: str) -> str:
+        """Download the nurse note PDF from CARE and extract its text lines."""
+        import re
+
+        raw_bytes, _ = self.download_file_bytes(care_note_id)
+        text = raw_bytes.decode("latin-1", errors="replace")
+        matches = re.findall(r"\(([^()]*)\)\s*Tj", text)
+        lines = [
+            m.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+            for m in matches
+        ]
+        # Skip the header line "VivoQuest Nurse Visit #... Notes"
+        if lines and lines[0].startswith("VivoQuest Nurse Visit"):
+            lines = lines[1:]
+        return "\n".join(line for line in lines if line.strip())
 
     def download_file_bytes(self, care_file_id: str) -> tuple[bytes, str]:
         """Fetch signed URL from CARE on the server side and download file bytes."""
@@ -246,6 +298,32 @@ class CareClient:
             res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
             return res.json()
 
+    def get_observations(self, care_patient_id: str, care_encounter_id: str) -> list[dict]:
+        """Fetch observations for an encounter from CARE."""
+        with httpx.Client(timeout=20.0) as client:
+            res = self._request(
+                client,
+                "GET",
+                f"/api/v1/patient/{care_patient_id}/observation/?encounter={care_encounter_id}",
+            )
+            return res.json().get("results", [])
+
+    def get_visit_note_text(self, care_note_id: str) -> str:
+        """Download the nurse note PDF from CARE and extract its text lines."""
+        import re
+
+        raw_bytes, _ = self.download_file_bytes(care_note_id)
+        text = raw_bytes.decode("latin-1", errors="replace")
+        matches = re.findall(r"\(([^()]*)\)\s*Tj", text)
+        lines = [
+            m.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+            for m in matches
+        ]
+        # Skip the header line "VivoQuest Nurse Visit #... Notes"
+        if lines and lines[0].startswith("VivoQuest Nurse Visit"):
+            lines = lines[1:]
+        return "\n".join(line for line in lines if line.strip())
+
     def upload_visit_note(
         self, care_patient_id: str, visit_id: int, notes: str
     ) -> dict:
@@ -263,6 +341,32 @@ class CareClient:
         with httpx.Client(timeout=30.0) as client:
             res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
             return res.json()
+
+    def get_observations(self, care_patient_id: str, care_encounter_id: str) -> list[dict]:
+        """Fetch observations for an encounter from CARE."""
+        with httpx.Client(timeout=20.0) as client:
+            res = self._request(
+                client,
+                "GET",
+                f"/api/v1/patient/{care_patient_id}/observation/?encounter={care_encounter_id}",
+            )
+            return res.json().get("results", [])
+
+    def get_visit_note_text(self, care_note_id: str) -> str:
+        """Download the nurse note PDF from CARE and extract its text lines."""
+        import re
+
+        raw_bytes, _ = self.download_file_bytes(care_note_id)
+        text = raw_bytes.decode("latin-1", errors="replace")
+        matches = re.findall(r"\(([^()]*)\)\s*Tj", text)
+        lines = [
+            m.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+            for m in matches
+        ]
+        # Skip the header line "VivoQuest Nurse Visit #... Notes"
+        if lines and lines[0].startswith("VivoQuest Nurse Visit"):
+            lines = lines[1:]
+        return "\n".join(line for line in lines if line.strip())
 
 
 care_client = CareClient()

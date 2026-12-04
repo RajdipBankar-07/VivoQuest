@@ -13,12 +13,14 @@ def _login_headers(client: TestClient, email: str, password: str) -> dict[str, s
 
 
 def _ensure_user(client: TestClient, admin_headers: dict, email: str, role: str):
-    client.post(
+    res = client.post(
         "/admin/users",
         headers=admin_headers,
         json={"email": email, "full_name": role.title(), "password": "User123!", "role": role},
     )
-    return _login_headers(client, email, "User123!")
+    h = _login_headers(client, email, "User123!")
+    uid = res.json()["id"] if res.status_code == 201 else client.get("/auth/me", headers=h).json()["id"]
+    return uid, h
 
 
 def test_draft_plan_doctor_approval_and_safety():
@@ -37,9 +39,9 @@ def test_draft_plan_doctor_approval_and_safety():
     with TestClient(app) as client:
         admin_h = _login_headers(client, "admin@vivoquest.com", "Admin123!")
         doctor_h = _login_headers(client, "doctor@vivoquest.com", "Doctor123!")
-        nurse_h = _ensure_user(client, admin_h, "nurse_plan@vivoquest.com", "nurse")
-        patient_h = _ensure_user(client, admin_h, "patient_plan@vivoquest.com", "patient")
-        family_h = _ensure_user(client, admin_h, "family_plan@vivoquest.com", "family")
+        _, nurse_h = _ensure_user(client, admin_h, "nurse_plan@vivoquest.com", "nurse")
+        pat_uid, patient_h = _ensure_user(client, admin_h, "patient_plan@vivoquest.com", "patient")
+        _, family_h = _ensure_user(client, admin_h, "family_plan@vivoquest.com", "family")
 
         # Create patient + upload discharge summary
         with patch("app.main.care_client.create_patient", return_value=fake_care_patient):
@@ -56,6 +58,8 @@ def test_draft_plan_doctor_approval_and_safety():
             )
             assert p_res.status_code == 201
             patient_id = p_res.json()["id"]
+
+        client.post(f"/admin/patients/{patient_id}/link-user", headers=admin_h, json={"user_id": pat_uid})
 
         with patch("app.main.care_client.upload_discharge_summary", return_value=fake_care_file):
             f_res = client.post(
@@ -79,11 +83,12 @@ def test_draft_plan_doctor_approval_and_safety():
             plan_id = draft_res.json()["id"]
             assert draft_res.json()["status"] == "DRAFT"
 
-        # 2. Safety: nurse, patient, family MUST NOT see DRAFT plan
-        for h in (nurse_h, patient_h, family_h):
+        # 2. Safety: nurse and patient MUST NOT see DRAFT plan; family gets 403
+        for h in (nurse_h, patient_h):
             res = client.get(f"/patients/{patient_id}/plans", headers=h)
             assert res.status_code == 200
             assert res.json() == []
+        assert client.get(f"/patients/{patient_id}/plans", headers=family_h).status_code == 403
 
         # 3. Only doctor can approve (admin, nurse, patient, family get 403)
         for h in (admin_h, nurse_h, patient_h, family_h):
@@ -109,12 +114,13 @@ def test_draft_plan_doctor_approval_and_safety():
             assert approved["reviewed_by"] is not None
             assert approved["reviewed_at"] is not None
 
-        # 5. Nurse, patient, family now see ONLY the APPROVED plan
-        for h in (nurse_h, patient_h, family_h):
+        # 5. Nurse and patient now see ONLY the APPROVED plan; family still gets 403
+        for h in (nurse_h, patient_h):
             res = client.get(f"/patients/{patient_id}/plans", headers=h)
             assert res.status_code == 200
             assert len(res.json()) == 1
             assert res.json()[0]["status"] == "APPROVED"
+        assert client.get(f"/patients/{patient_id}/plans", headers=family_h).status_code == 403
 
         # 6. Create a second draft and reject it; nurse/patient/family must NOT see REJECTED
         with patch(
@@ -136,7 +142,7 @@ def test_draft_plan_doctor_approval_and_safety():
         assert rej_res.json()["status"] == "REJECTED"
         assert rej_res.json()["rejection_reason"] == "Wrong medicine dosage"
 
-        for h in (nurse_h, patient_h, family_h):
+        for h in (nurse_h, patient_h):
             res = client.get(f"/patients/{patient_id}/plans", headers=h)
             statuses = [p["status"] for p in res.json()]
             assert statuses == ["APPROVED"]

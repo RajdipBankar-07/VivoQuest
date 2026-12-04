@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import secrets
 
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
@@ -22,7 +23,19 @@ from app.auth import (
 from app.care_client import care_client
 from app.database import Base, SessionLocal, engine, get_db
 from app.extractor import extract_plan
-from app.models import AuditLog, CarePlan, Notification, Patient, PatientFile, Role, User, Visit, VisitReport
+from app.models import (
+    AuditLog,
+    CarePlan,
+    FamilyConsent,
+    Notification,
+    Patient,
+    PatientFile,
+    Reminder,
+    Role,
+    User,
+    Visit,
+    VisitReport,
+)
 from app.seed import seed_roles_and_admin
 
 
@@ -456,13 +469,15 @@ async def upload_patient_file(
 def list_patient_files(
     patient_id: int,
     request: Request,
-    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient")),
     db: Session = Depends(get_db),
 ):
-    """List uploaded discharge summary metadata for a patient."""
+    """List uploaded discharge summary metadata for a patient (family excluded)."""
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
+    if user.role.name == "patient" and patient.patient_user_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
 
     rows = (
         db.query(PatientFile)
@@ -501,10 +516,16 @@ def download_patient_file(
     patient_id: int,
     file_id: int,
     request: Request,
-    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient")),
     db: Session = Depends(get_db),
 ):
-    """Protected proxy download: streams file from CARE through our backend."""
+    """Protected proxy download: streams file from CARE through our backend (family excluded)."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    if user.role.name == "patient" and patient.patient_user_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
     file_row = (
         db.query(PatientFile)
         .filter(PatientFile.id == file_id, PatientFile.patient_id == patient_id)
@@ -630,12 +651,18 @@ def create_draft_plan(
 @app.get("/patients/{patient_id}/plans")
 def list_patient_plans(
     patient_id: int,
-    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient")),
     db: Session = Depends(get_db),
 ):
-    """List plans for a patient. Nurse, patient, and family ONLY see APPROVED plans."""
+    """List plans for a patient. Nurse and patient ONLY see APPROVED plans; family excluded."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    if user.role.name == "patient" and patient.patient_user_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
     query = db.query(CarePlan).filter(CarePlan.patient_id == patient_id)
-    if user.role.name in ("nurse", "patient", "family"):
+    if user.role.name in ("nurse", "patient"):
         query = query.filter(CarePlan.status == "APPROVED")
     rows = query.order_by(CarePlan.id.desc()).all()
     return [_serialize_plan(r) for r in rows]
@@ -763,6 +790,38 @@ def doctor_approve_plan(
     row.reviewed_by = doctor.id
     row.reviewed_at = now
     row.updated_at = now
+
+    # Deactivate old reminders for this patient and build new ones strictly from APPROVED plan
+    db.query(Reminder).filter(
+        Reminder.patient_id == row.patient_id, Reminder.is_active.is_(True)
+    ).update({"is_active": False})
+
+    for med in plan_data.get("medicines", []):
+        db.add(
+            Reminder(
+                patient_id=row.patient_id,
+                plan_id=row.id,
+                reminder_type="medicine",
+                title=str(med.get("name", "")).strip(),
+                dose=str(med.get("dose", "")).strip(),
+                timing=str(med.get("timing", "")).strip(),
+                duration=str(med.get("duration", "")).strip(),
+                is_active=True,
+            )
+        )
+    for advice in plan_data.get("nutrition_advice", []):
+        if str(advice).strip():
+            db.add(
+                Reminder(
+                    patient_id=row.patient_id,
+                    plan_id=row.id,
+                    reminder_type="nutrition",
+                    title="Nutrition Advice",
+                    advice_text=str(advice).strip(),
+                    is_active=True,
+                )
+            )
+
     db.commit()
     db.refresh(row)
 
@@ -1093,10 +1152,10 @@ def set_patient_pricing(
 def list_visits(
     status_filter: str | None = None,
     patient_id: int | None = None,
-    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient")),
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """List visits scoped by role: admin/doctor see all, nurse/patient see only their own."""
+    """List visits scoped by role: admin/doctor see all, nurse/patient/family see only their own."""
     query = db.query(Visit)
     if user.role.name == "nurse":
         query = query.filter(Visit.nurse_id == user.id)
@@ -1107,6 +1166,15 @@ def list_visits(
         if not patient_ids:
             return []
         query = query.filter(Visit.patient_id.in_(patient_ids))
+    elif user.role.name == "family":
+        consents = (
+            db.query(FamilyConsent.patient_id)
+            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .all()
+        )
+        if not consents:
+            raise HTTPException(status_code=403, detail="Family access has been revoked or not granted")
+        query = query.filter(Visit.patient_id.in_([c.patient_id for c in consents]))
     elif patient_id is not None:
         query = query.filter(Visit.patient_id == patient_id)
 
@@ -1496,3 +1564,379 @@ async def submit_visit_report(
         "care_photo_ids": photo_ids,
         "care_note_id": note_id,
     }
+
+
+def _check_report_access(db: Session, visit: Visit, user: User) -> Patient:
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    role = user.role.name
+    if role in ("admin", "doctor"):
+        return patient
+    if role == "nurse":
+        if visit.nurse_id != user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+        return patient
+    if role == "patient":
+        if patient.patient_user_id != user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+        return patient
+    if role == "family":
+        consent = (
+            db.query(FamilyConsent)
+            .filter(
+                FamilyConsent.patient_id == patient.id,
+                FamilyConsent.family_user_id == user.id,
+                FamilyConsent.is_active.is_(True),
+            )
+            .first()
+        )
+        if not consent:
+            raise HTTPException(status_code=403, detail="Family access has been revoked or not granted")
+        return patient
+    raise HTTPException(status_code=403, detail="Access denied")
+
+
+@app.get("/visits/{visit_id}/report")
+def get_visit_report(
+    visit_id: int,
+    request: Request,
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Read a completed visit's report from CARE (vitals, notes, proxy photo URLs)."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    patient = _check_report_access(db, visit, user)
+
+    if visit.status != "COMPLETED":
+        raise HTTPException(status_code=400, detail="Report is only available for COMPLETED visits")
+    report = db.query(VisitReport).filter(VisitReport.visit_id == visit.id).first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Visit report not found")
+
+    try:
+        raw_obs = care_client.get_observations(patient.care_patient_id, report.care_encounter_id)
+        notes_text = care_client.get_visit_note_text(report.care_note_id) if report.care_note_id else ""
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Could not read report from CARE: {exc}")
+
+    vitals = []
+    for ob in raw_obs:
+        code_display = (ob.get("main_code") or {}).get("display", "Observation")
+        val_obj = ob.get("value") or {}
+        val_str = val_obj.get("value", "")
+        unit_str = (val_obj.get("unit") or {}).get("display", "")
+        vitals.append({"name": code_display, "value": val_str, "unit": unit_str})
+
+    photo_ids = json.loads(report.care_photo_ids or "[]")
+    nurse = db.query(User).filter(User.id == visit.nurse_id).first() if visit.nurse_id else None
+
+    log_audit(
+        db,
+        action="visit_report_viewed",
+        user_id=user.id,
+        resource=f"visit:{visit.id}:report:{report.id}",
+        details=f"role={user.role.name}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "visit_id": visit.id,
+        "patient_id": patient.id,
+        "visit_date": visit.visit_date,
+        "visit_time": visit.visit_time,
+        "nurse_name": nurse.full_name if nurse else "",
+        "vitals": vitals,
+        "notes": notes_text,
+        "photo_urls": [f"/visits/{visit.id}/report/photos/{pid}" for pid in photo_ids],
+    }
+
+
+@app.get("/visits/{visit_id}/report/photos/{care_file_id}")
+def get_visit_report_photo(
+    visit_id: int,
+    care_file_id: str,
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Proxy a visit report photo through our backend (never expose CARE URLs)."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    _check_report_access(db, visit, user)
+
+    report = db.query(VisitReport).filter(VisitReport.visit_id == visit.id).first()
+    if not report or care_file_id not in json.loads(report.care_photo_ids or "[]"):
+        raise HTTPException(status_code=404, detail="Photo not found")
+
+    try:
+        content, mime_type = care_client.download_file_bytes(care_file_id)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Could not download photo from CARE: {exc}")
+
+    return Response(content=content, media_type=mime_type)
+
+
+class InviteFamilyRequest(BaseModel):
+    full_name: str
+    email: EmailStr
+
+
+def _require_patient_or_admin(db: Session, patient_id: int, user: User) -> Patient:
+    patient = db.query(Patient).filter(Patient.id == patient_id).with_for_update().first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    if user.role.name == "patient" and patient.patient_user_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    return patient
+
+
+@app.get("/patient/me")
+def get_my_patient_record(
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Return the patient record linked to the logged-in patient user."""
+    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="No patient record linked to this login")
+    return {"id": patient.id, "care_patient_id": patient.care_patient_id}
+
+
+@app.get("/family/me")
+def get_my_family_access(
+    user: User = Depends(require_roles("family")),
+    db: Session = Depends(get_db),
+):
+    """Verify active family consent and return linked patient info."""
+    consent = (
+        db.query(FamilyConsent)
+        .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+        .first()
+    )
+    if not consent:
+        raise HTTPException(status_code=403, detail="Family access has been revoked or not granted")
+    patient = db.query(Patient).filter(Patient.id == consent.patient_id).first()
+    patient_name = f"Patient #{consent.patient_id}"
+    if patient:
+        try:
+            patient_name = care_client.get_patient(patient.care_patient_id).get("name", patient_name)
+        except httpx.HTTPError:
+            pass
+    return {"patient_id": consent.patient_id, "patient_name": patient_name, "granted_at": consent.created_at.isoformat()}
+
+
+@app.get("/patients/{patient_id}/family")
+def list_family_members(
+    patient_id: int,
+    user: User = Depends(require_roles("admin", "patient")),
+    db: Session = Depends(get_db),
+):
+    """List active family members with consent for this patient."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    if user.role.name == "patient" and patient.patient_user_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    rows = (
+        db.query(FamilyConsent, User)
+        .join(User, FamilyConsent.family_user_id == User.id)
+        .filter(FamilyConsent.patient_id == patient_id, FamilyConsent.is_active.is_(True))
+        .order_by(FamilyConsent.id.asc())
+        .all()
+    )
+    return [
+        {
+            "id": consent.id,
+            "family_user_id": fam_user.id,
+            "full_name": fam_user.full_name,
+            "email": fam_user.email,
+            "created_at": consent.created_at.isoformat(),
+        }
+        for consent, fam_user in rows
+    ]
+
+
+@app.post("/patients/{patient_id}/family", status_code=status.HTTP_201_CREATED)
+def invite_family_member(
+    patient_id: int,
+    body: InviteFamilyRequest,
+    request: Request,
+    user: User = Depends(require_roles("admin", "patient")),
+    db: Session = Depends(get_db),
+):
+    """Invite a family member (max 6) with consent; returns temporary password once."""
+    patient = _require_patient_or_admin(db, patient_id, user)
+
+    active_count = (
+        db.query(FamilyConsent)
+        .filter(FamilyConsent.patient_id == patient.id, FamilyConsent.is_active.is_(True))
+        .count()
+    )
+    if active_count >= 6:
+        raise HTTPException(status_code=400, detail="Maximum 6 family members allowed per patient")
+
+    existing_user = db.query(User).options(joinedload(User.role)).filter(User.email == body.email).first()
+    temp_password: str | None = None
+
+    if existing_user:
+        if existing_user.role.name != "family":
+            raise HTTPException(status_code=400, detail="Email already belongs to a non-family account")
+        already_active = (
+            db.query(FamilyConsent)
+            .filter(
+                FamilyConsent.patient_id == patient.id,
+                FamilyConsent.family_user_id == existing_user.id,
+                FamilyConsent.is_active.is_(True),
+            )
+            .first()
+        )
+        if already_active:
+            raise HTTPException(status_code=409, detail="Family member already invited")
+        temp_password = secrets.token_urlsafe(8)
+        existing_user.password_hash = hash_password(temp_password)
+        existing_user.full_name = body.full_name.strip()
+        fam_user = existing_user
+    else:
+        family_role = db.query(Role).filter(Role.name == "family").first()
+        if not family_role:
+            raise HTTPException(status_code=500, detail="Family role not seeded")
+        temp_password = secrets.token_urlsafe(8)
+        fam_user = User(
+            email=body.email,
+            full_name=body.full_name.strip(),
+            password_hash=hash_password(temp_password),
+            role_id=family_role.id,
+            is_active=True,
+        )
+        db.add(fam_user)
+        db.flush()
+
+    consent = FamilyConsent(
+        patient_id=patient.id,
+        family_user_id=fam_user.id,
+        granted_by_user_id=user.id,
+        is_active=True,
+    )
+    db.add(consent)
+    db.commit()
+    db.refresh(consent)
+
+    log_audit(
+        db,
+        action="family_invited",
+        user_id=user.id,
+        resource=f"patient:{patient.id}:consent:{consent.id}",
+        details=f"family_email={fam_user.email}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": consent.id,
+        "family_user_id": fam_user.id,
+        "full_name": fam_user.full_name,
+        "email": fam_user.email,
+        "temporary_password": temp_password,
+        "created_at": consent.created_at.isoformat(),
+    }
+
+
+@app.delete("/patients/{patient_id}/family/{consent_id}")
+def revoke_family_member(
+    patient_id: int,
+    consent_id: int,
+    request: Request,
+    user: User = Depends(require_roles("admin", "patient")),
+    db: Session = Depends(get_db),
+):
+    """Revoke a family member's consent immediately."""
+    patient = _require_patient_or_admin(db, patient_id, user)
+    consent = (
+        db.query(FamilyConsent)
+        .filter(
+            FamilyConsent.id == consent_id,
+            FamilyConsent.patient_id == patient.id,
+            FamilyConsent.is_active.is_(True),
+        )
+        .first()
+    )
+    if not consent:
+        raise HTTPException(status_code=404, detail="Active family consent not found")
+
+    consent.is_active = False
+    consent.revoked_at = datetime.now(timezone.utc)
+    db.commit()
+
+    log_audit(
+        db,
+        action="family_removed",
+        user_id=user.id,
+        resource=f"patient:{patient.id}:consent:{consent.id}",
+        details=f"family_user_id={consent.family_user_id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"id": consent.id, "is_active": False}
+
+
+@app.get("/reminders")
+def list_today_reminders(
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: list active reminders generated from the APPROVED plan."""
+    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+    if not patient:
+        return []
+    today_str = datetime.now(timezone.utc).date().isoformat()
+    rows = (
+        db.query(Reminder)
+        .filter(Reminder.patient_id == patient.id, Reminder.is_active.is_(True))
+        .order_by(Reminder.id.asc())
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "reminder_type": r.reminder_type,
+            "title": r.title,
+            "dose": r.dose,
+            "timing": r.timing,
+            "duration": r.duration,
+            "advice_text": r.advice_text,
+            "done_today": r.last_done_date == today_str,
+        }
+        for r in rows
+    ]
+
+
+@app.post("/reminders/{reminder_id}/done")
+def mark_reminder_done(
+    reminder_id: int,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: mark a reminder as done for today."""
+    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+    if not patient:
+        raise HTTPException(status_code=403, detail="No linked patient")
+    reminder = db.query(Reminder).filter(Reminder.id == reminder_id, Reminder.is_active.is_(True)).first()
+    if not reminder:
+        raise HTTPException(status_code=404, detail="Reminder not found")
+    if reminder.patient_id != patient.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    today_str = datetime.now(timezone.utc).date().isoformat()
+    reminder.last_done_date = today_str
+    db.commit()
+
+    log_audit(
+        db,
+        action="reminder_done",
+        user_id=user.id,
+        resource=f"reminder:{reminder.id}",
+        details=f"date={today_str}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"id": reminder.id, "done_today": True}

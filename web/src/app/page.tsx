@@ -16,7 +16,15 @@ export default function HomePage() {
       const user = JSON.parse(localStorage.getItem("vq_user") || "{}");
       const role = user.role;
       const dest =
-        role === "doctor" ? "/doctor" : role === "nurse" ? "/nurse" : role === "patient" ? "/patient" : "/admin";
+        role === "doctor"
+          ? "/doctor"
+          : role === "nurse"
+            ? "/nurse"
+            : role === "patient"
+              ? "/patient"
+              : role === "family"
+                ? "/family"
+                : "/admin";
       router.replace(dest);
     } catch {
       router.replace("/login");

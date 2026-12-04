@@ -1,0 +1,36 @@
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Upstream CARE repositories (cloned separately)
+care/care/
+care/care_fe/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Node / Mobile / Web
+node_modules/
+.expo/
+dist/
+build/
+
+# Uploaded files & database data
+uploads/
+media/
+*.sqlite3
+*.db
+pgdata/
+postgres-data/
+vivoquest_pgdata/
+
+# OS / IDE
+.DS_Store
+Thumbs.db

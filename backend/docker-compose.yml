@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: vivoquest-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-vivoquest}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vivoquest_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-vivoquest}
+    ports:
+      - "5434:5432"
+    volumes:
+      - vivoquest_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vivoquest} -d ${POSTGRES_DB:-vivoquest}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    container_name: vivoquest-api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg2://vivoquest:vivoquest_dev@db:5432/vivoquest
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  vivoquest_pgdata:

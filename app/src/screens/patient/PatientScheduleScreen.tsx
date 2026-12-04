@@ -84,15 +84,32 @@ export default function PatientScheduleScreen({
                 borderWidth: 1,
                 borderColor: theme.colors.border,
                 padding: 16,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 12,
                 ...theme.shadow.card,
               }}
             >
-              <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
-                {plan?.plan?.follow_up?.date || "No follow-up date set"}
-              </Text>
-              <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 4 }}>
-                Doctor: {plan?.plan?.follow_up?.doctor || "—"}
-              </Text>
+              <View
+                style={{
+                  width: 40,
+                  height: 40,
+                  borderRadius: 11,
+                  backgroundColor: theme.colors.primaryTint,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Calendar size={20} color={theme.colors.primary} strokeWidth={2.2} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
+                  {plan?.plan?.follow_up?.date || "No follow-up date set"}
+                </Text>
+                <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 2 }}>
+                  Doctor: {plan?.plan?.follow_up?.doctor || "—"}
+                </Text>
+              </View>
             </View>
 
             <SectionHeader title={`Upcoming Nurse Visits (${upcoming.length})`} />

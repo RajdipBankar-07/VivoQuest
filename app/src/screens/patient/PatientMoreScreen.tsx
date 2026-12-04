@@ -115,6 +115,23 @@ export default function PatientMoreScreen({
                   {item.subtitle}
                 </Text>
               </View>
+              {item.key === "notifications" && unreadCount > 0 ? (
+                <View
+                  style={{
+                    minWidth: 22,
+                    height: 22,
+                    borderRadius: 11,
+                    backgroundColor: "#DC2626",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    paddingHorizontal: 6,
+                  }}
+                >
+                  <Text style={{ color: "#FFFFFF", fontSize: 11, fontWeight: "800" }}>
+                    {unreadCount > 99 ? "99+" : unreadCount}
+                  </Text>
+                </View>
+              ) : null}
               <ChevronRight size={20} color={theme.colors.textSecondary} strokeWidth={2} />
             </TouchableOpacity>
           ))}

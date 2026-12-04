@@ -296,7 +296,9 @@ export function ReportCard({
   pdfBusy?: boolean;
 }) {
   return (
-    <View
+    <TouchableOpacity
+      onPress={onPress}
+      activeOpacity={0.84}
       style={{
         backgroundColor: theme.colors.card,
         borderRadius: theme.radii.lg,
@@ -307,7 +309,7 @@ export function ReportCard({
         ...theme.shadow.card,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
         <View
           style={{
             width: 42,
@@ -325,94 +327,78 @@ export function ReportCard({
             <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, flex: 1 }}>
               Visit #{visit.id} Medical Report
             </Text>
-            <StatusBadge status="COMPLETED" />
+            <ChevronRight size={17} color={theme.colors.primary} strokeWidth={2.3} />
           </View>
           <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 3 }}>
-            {visit.visit_date} • {visit.visit_time} • Nurse: {visit.nurse_name || "Assigned Nurse"}
+            {visit.visit_date} • {visit.visit_time} • {visit.nurse_name || "Assigned Nurse"}
           </Text>
-          <View
-            style={{
-              alignSelf: "flex-start",
-              marginTop: 7,
-              backgroundColor: theme.colors.infoBg,
-              borderRadius: theme.radii.full,
-              paddingHorizontal: 8,
-              paddingVertical: 2,
-            }}
-          >
-            <Text style={{ fontSize: 11, fontWeight: "700", color: theme.colors.infoText }}>
-              PDF Medical Document
-            </Text>
-          </View>
         </View>
       </View>
 
-      <View style={{ flexDirection: "row", gap: 8, marginTop: 14 }}>
-        <TouchableOpacity
-          onPress={onPress}
+      {onDownloadPdf || onSharePdf ? (
+        <View
           style={{
-            flex: 1.2,
             flexDirection: "row",
             alignItems: "center",
-            justifyContent: "center",
-            gap: 4,
-            backgroundColor: theme.colors.primary,
-            borderRadius: theme.radii.md,
-            paddingVertical: 10,
+            justifyContent: "space-between",
+            marginTop: 12,
+            paddingTop: 10,
+            borderTopWidth: 1,
+            borderTopColor: theme.colors.border,
+            gap: 8,
           }}
         >
-          <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>View Report</Text>
-          <ChevronRight size={15} color="#FFFFFF" strokeWidth={2.4} />
-        </TouchableOpacity>
-        {onDownloadPdf ? (
-          <TouchableOpacity
-            disabled={pdfBusy}
-            onPress={onDownloadPdf}
-            style={{
-              flex: 1,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 5,
-              backgroundColor: theme.colors.primaryTint,
-              borderRadius: theme.radii.md,
-              borderWidth: 1,
-              borderColor: theme.colors.primarySoft,
-              paddingVertical: 10,
-              opacity: pdfBusy ? 0.6 : 1,
-            }}
-          >
-            <Download size={14} color={theme.colors.primaryDark} strokeWidth={2.2} />
-            <Text style={{ color: theme.colors.primaryDark, fontSize: 13, fontWeight: "700" }}>
-              {pdfBusy ? "..." : "PDF"}
-            </Text>
-          </TouchableOpacity>
-        ) : null}
-        {onSharePdf ? (
-          <TouchableOpacity
-            disabled={pdfBusy}
-            onPress={onSharePdf}
-            style={{
-              flex: 1,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 5,
-              backgroundColor: "#FFFFFF",
-              borderRadius: theme.radii.md,
-              borderWidth: 1,
-              borderColor: theme.colors.borderStrong,
-              paddingVertical: 10,
-              opacity: pdfBusy ? 0.6 : 1,
-            }}
-          >
-            <Share2 size={14} color={theme.colors.textPrimary} strokeWidth={2.2} />
-            <Text style={{ color: theme.colors.textPrimary, fontSize: 13, fontWeight: "600" }}>
-              Share
-            </Text>
-          </TouchableOpacity>
-        ) : null}
-      </View>
-    </View>
+          <StatusBadge status="COMPLETED" />
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            {onDownloadPdf ? (
+              <TouchableOpacity
+                disabled={pdfBusy}
+                onPress={onDownloadPdf}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  backgroundColor: theme.colors.primaryTint,
+                  borderRadius: theme.radii.md,
+                  borderWidth: 1,
+                  borderColor: theme.colors.primarySoft,
+                  paddingHorizontal: 12,
+                  paddingVertical: 7,
+                  opacity: pdfBusy ? 0.6 : 1,
+                }}
+              >
+                <Download size={14} color={theme.colors.primaryDark} strokeWidth={2.2} />
+                <Text style={{ color: theme.colors.primaryDark, fontSize: 12, fontWeight: "700" }}>
+                  {pdfBusy ? "..." : "Download PDF"}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+            {onSharePdf ? (
+              <TouchableOpacity
+                disabled={pdfBusy}
+                onPress={onSharePdf}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  backgroundColor: "#FFFFFF",
+                  borderRadius: theme.radii.md,
+                  borderWidth: 1,
+                  borderColor: theme.colors.borderStrong,
+                  paddingHorizontal: 12,
+                  paddingVertical: 7,
+                  opacity: pdfBusy ? 0.6 : 1,
+                }}
+              >
+                <Share2 size={14} color={theme.colors.textPrimary} strokeWidth={2.2} />
+                <Text style={{ color: theme.colors.textPrimary, fontSize: 12, fontWeight: "600" }}>
+                  Share
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+    </TouchableOpacity>
   );
 }

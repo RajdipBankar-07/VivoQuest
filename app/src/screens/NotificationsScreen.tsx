@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { Bell, Calendar, Check, CheckCheck, ClipboardList, Pill, X } from "lucide-react-native";
+import { Bell, Calendar, Check, CheckCheck, ChevronRight, ClipboardList, Pill, X } from "lucide-react-native";
 import {
   dismissNotification,
   fetchNotifications,
@@ -158,7 +158,17 @@ export default function NotificationsScreen({
                 enabled={busyId === null}
                 onSwipeDismiss={() => handleDismiss(n.id)}
               >
-                <View
+                <TouchableOpacity
+                  activeOpacity={nav && onNavigateTab ? 0.82 : 1}
+                  onPress={() => {
+                    if (!n.is_read) {
+                      markNotificationRead(token, n.id).catch(() => {});
+                      setItems((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
+                    }
+                    if (nav && onNavigateTab) {
+                      onNavigateTab(nav.target);
+                    }
+                  }}
                   style={{
                     backgroundColor: theme.colors.card,
                     borderRadius: theme.radii.lg,
@@ -189,9 +199,12 @@ export default function NotificationsScreen({
                       </View>
                       <StatusBadge status={n.is_read ? "DONE" : "CONFIRMED"} labelOverride={n.is_read ? "Read" : "New"} />
                     </View>
-                    <Text style={{ fontSize: 11, color: theme.colors.textSecondary }}>
-                      {new Date(n.created_at).toLocaleString()}
-                    </Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                      <Text style={{ fontSize: 11, color: theme.colors.textSecondary }}>
+                        {new Date(n.created_at).toLocaleDateString()}
+                      </Text>
+                      {nav && onNavigateTab ? <ChevronRight size={15} color={theme.colors.textSecondary} /> : null}
+                    </View>
                   </View>
 
                   <Text style={{ fontSize: 15, fontWeight: n.is_read ? "500" : "700", color: theme.colors.textPrimary, lineHeight: 22 }}>
@@ -199,20 +212,6 @@ export default function NotificationsScreen({
                   </Text>
 
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
-                    {nav && onNavigateTab ? (
-                      <TouchableOpacity
-                        onPress={() => onNavigateTab(nav.target)}
-                        style={{
-                          backgroundColor: theme.colors.primary,
-                          borderRadius: theme.radii.md,
-                          paddingHorizontal: 13,
-                          paddingVertical: 8,
-                        }}
-                      >
-                        <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>{nav.label}</Text>
-                      </TouchableOpacity>
-                    ) : null}
-
                     {!n.is_read ? (
                       <TouchableOpacity
                         disabled={busyId !== null}
@@ -253,7 +252,7 @@ export default function NotificationsScreen({
                       <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textSecondary }}>Dismiss</Text>
                     </TouchableOpacity>
                   </View>
-                </View>
+                </TouchableOpacity>
               </SwipeableRow>
             );
           })

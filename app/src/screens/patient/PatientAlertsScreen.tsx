@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { AlertTriangle, Calendar, Check, CheckCircle2, Pill, X } from "lucide-react-native";
+import { AlertTriangle, Calendar, Check, CheckCircle2, ChevronRight, Pill, X } from "lucide-react-native";
 import {
   dismissHealthAlert,
   fetchHealthAlerts,
@@ -206,13 +206,27 @@ export default function PatientAlertsScreen({
             const isFollowUp = a.alert_type === "follow_up";
             const d = a.details || {};
             const visitIdNum = typeof d.visit_id === "number" ? d.visit_id : null;
+            const hasDestination = (isMed && !!onOpenPlan) || (!isMed && !!visitIdNum && !!onOpenReport);
             return (
               <SwipeableRow
                 key={a.id}
                 enabled={!a.is_critical && busyId === null}
                 onSwipeDismiss={() => handleDismiss(a)}
               >
-                <View
+                <TouchableOpacity
+                  activeOpacity={hasDestination ? 0.82 : 1}
+                  onPress={() => {
+                    if (!a.is_read) {
+                      markHealthAlertRead(token, a.id).catch(() => {});
+                      setAlerts((prev) =>
+                        filter === "unread"
+                          ? prev.filter((x) => x.id !== a.id)
+                          : prev.map((x) => (x.id === a.id ? { ...x, is_read: true } : x))
+                      );
+                    }
+                    if (isMed && onOpenPlan) onOpenPlan();
+                    else if (!isMed && visitIdNum && onOpenReport) onOpenReport(visitIdNum);
+                  }}
                   style={{
                     backgroundColor: theme.colors.card,
                     borderRadius: theme.radii.lg,
@@ -246,9 +260,12 @@ export default function PatientAlertsScreen({
                       <StatusBadge status={pStyle.badgeStatus} labelOverride={pStyle.label} />
                       {!a.is_read ? <StatusBadge status="CONFIRMED" labelOverride="New" /> : null}
                     </View>
-                    <Text style={{ fontSize: 11, color: theme.colors.textSecondary }}>
-                      {new Date(a.created_at).toLocaleDateString()}
-                    </Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                      <Text style={{ fontSize: 11, color: theme.colors.textSecondary }}>
+                        {new Date(a.created_at).toLocaleDateString()}
+                      </Text>
+                      {hasDestination ? <ChevronRight size={15} color={theme.colors.textSecondary} /> : null}
+                    </View>
                   </View>
 
                   <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 10 }}>
@@ -300,34 +317,6 @@ export default function PatientAlertsScreen({
 
                   {/* Action Buttons */}
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
-                    {isMed && onOpenPlan ? (
-                      <TouchableOpacity
-                        onPress={onOpenPlan}
-                        style={{
-                          backgroundColor: theme.colors.primary,
-                          borderRadius: theme.radii.md,
-                          paddingHorizontal: 14,
-                          paddingVertical: 9,
-                        }}
-                      >
-                        <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>Open My Plan</Text>
-                      </TouchableOpacity>
-                    ) : null}
-
-                    {!isMed && visitIdNum && onOpenReport ? (
-                      <TouchableOpacity
-                        onPress={() => onOpenReport(visitIdNum)}
-                        style={{
-                          backgroundColor: theme.colors.primary,
-                          borderRadius: theme.radii.md,
-                          paddingHorizontal: 14,
-                          paddingVertical: 9,
-                        }}
-                      >
-                        <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>Open Report</Text>
-                      </TouchableOpacity>
-                    ) : null}
-
                     {!a.is_read ? (
                       <TouchableOpacity
                         disabled={busyId === a.id}
@@ -380,7 +369,7 @@ export default function PatientAlertsScreen({
                       </Text>
                     )}
                   </View>
-                </View>
+                </TouchableOpacity>
               </SwipeableRow>
             );
           })

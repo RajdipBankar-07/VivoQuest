@@ -127,12 +127,15 @@ class CareClient:
             meta = meta_res.json()
             signed_url = meta["read_signed_url"]
 
-            # When backend runs inside Docker, CARE's MinIO URL may say localhost:9100
+            # When backend runs inside Docker, CARE's MinIO URL may say localhost:9100.
+            # Keep the original Host header so the S3 presigned signature remains valid.
+            download_headers = {}
             care_host = urlparse(self.base_url).hostname
-            if care_host and care_host not in ("localhost", "127.0.0.1"):
+            if care_host and care_host not in ("localhost", "127.0.0.1") and "://localhost:9100" in signed_url:
                 signed_url = signed_url.replace("http://localhost:9100", f"http://{care_host}:9100")
+                download_headers["Host"] = "localhost:9100"
 
-            file_res = client.get(signed_url)
+            file_res = client.get(signed_url, headers=download_headers)
             file_res.raise_for_status()
             return file_res.content, meta.get("mime_type") or "application/octet-stream"
 

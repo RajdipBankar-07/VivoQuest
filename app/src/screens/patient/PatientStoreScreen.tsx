@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Image, Linking, RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { ExternalLink, ShoppingBag } from "lucide-react-native";
 import { fetchStoreProducts, StoreProduct, trackStoreProductClick } from "../../api";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
@@ -136,7 +137,7 @@ export default function PatientStoreScreen({
           <LoadingState count={3} />
         ) : products.length === 0 ? (
           <EmptyState
-            icon="🛒"
+            icon={<ShoppingBag size={26} color={theme.colors.primary} strokeWidth={2} />}
             title="No products in this category"
             description="Try selecting All or another category above."
           />
@@ -205,16 +206,20 @@ export default function PatientStoreScreen({
                     disabled={busyId === p.id}
                     onPress={() => handleBuy(p)}
                     style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
                       backgroundColor: theme.colors.primary,
                       borderRadius: theme.radii.md,
-                      paddingHorizontal: 20,
+                      paddingHorizontal: 18,
                       paddingVertical: 11,
                       opacity: busyId === p.id ? 0.6 : 1,
                     }}
                   >
                     <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "700" }}>
-                      {busyId === p.id ? "Please wait..." : "Buy →"}
+                      {busyId === p.id ? "Please wait..." : "Buy"}
                     </Text>
+                    {busyId !== p.id ? <ExternalLink size={15} color="#FFFFFF" strokeWidth={2.2} /> : null}
                   </TouchableOpacity>
                 </View>
               </View>

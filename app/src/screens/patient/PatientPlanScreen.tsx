@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, View } from "react-native";
+import { Bell, Calendar, Pill, Utensils } from "lucide-react-native";
 import {
   ApprovedPlanItem,
   fetchApprovedPlans,
@@ -12,6 +13,7 @@ import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { SectionHeader } from "../../components/SectionHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { StatusBadge } from "../../components/StatusBadge";
+import { getSlotScheduleInfo, syncMedicineNotifications } from "../../notifications";
 import { theme } from "../../theme";
 
 const TIME_SLOTS = ["morning", "afternoon", "evening", "night", "when needed", "daily"];
@@ -35,6 +37,7 @@ export default function PatientPlanScreen({
 }) {
   const [planItem, setPlanItem] = useState<ApprovedPlanItem | null>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [notifScheduled, setNotifScheduled] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -51,13 +54,16 @@ export default function PatientPlanScreen({
       ]);
       setPlanItem(plans[0] || null);
       setReminders(rems);
+      if (!readOnlyChecklist && rems.length > 0) {
+        syncMedicineNotifications(rems).then(setNotifScheduled);
+      }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not load treatment plan");
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [token, patientId]);
+  }, [token, patientId, readOnlyChecklist]);
 
   useEffect(() => {
     load(false);
@@ -82,7 +88,7 @@ export default function PatientPlanScreen({
 
   const groupedReminders: Record<string, ReminderItem[]> = {};
   for (const r of reminders) {
-    const slot = (r.time_of_day || "daily").toLowerCase();
+    const slot = (r.time_of_day || "daily").toLowerCase().trim();
     if (!groupedReminders[slot]) groupedReminders[slot] = [];
     groupedReminders[slot].push(r);
   }
@@ -111,7 +117,7 @@ export default function PatientPlanScreen({
           <LoadingState count={3} />
         ) : !planItem ? (
           <EmptyState
-            icon="💊"
+            icon={<Pill size={24} color={theme.colors.primary} />}
             title="No approved care plan yet"
             description="Once your doctor reviews and approves your discharge plan, your medicines and advice will appear here."
           />
@@ -143,6 +149,25 @@ export default function PatientPlanScreen({
 
             {/* Daily Medication Tracking */}
             <SectionHeader title={`Today's Medication Tracking (${doneCount}/${reminders.length})`} />
+            {notifScheduled ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  backgroundColor: theme.colors.infoBg,
+                  borderRadius: theme.radii.md,
+                  padding: 10,
+                  marginBottom: 10,
+                }}
+              >
+                <Bell size={15} color={theme.colors.infoText} />
+                <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.infoText, flex: 1 }}>
+                  Daily reminders scheduled at 8:00 AM, 1:00 PM, 6:00 PM &amp; 9:00 PM for your active doses.
+                </Text>
+              </View>
+            ) : null}
+
             {reminders.length > 0 ? (
               <View
                 style={{
@@ -167,31 +192,38 @@ export default function PatientPlanScreen({
             ) : null}
 
             {orderedSlots.length === 0 ? (
-              <EmptyState icon="💊" title="No daily doses scheduled" description="No active medicine reminders for today." />
+              <EmptyState
+                icon={<Pill size={24} color={theme.colors.primary} />}
+                title="No daily doses scheduled"
+                description="No active medicine reminders for today."
+              />
             ) : (
-              orderedSlots.map((slot) => (
-                <View key={slot} style={{ marginBottom: 8 }}>
-                  <Text
-                    style={{
-                      fontSize: 13,
-                      fontWeight: "700",
-                      color: theme.colors.textSecondary,
-                      textTransform: "uppercase",
-                      marginBottom: 6,
-                    }}
-                  >
-                    {slot}
-                  </Text>
-                  {groupedReminders[slot].map((r) => (
-                    <MedicineCard
-                      key={r.id}
-                      reminder={r}
-                      busy={busyId === r.id}
-                      onMarkDone={readOnlyChecklist ? undefined : () => handleDone(r.id)}
-                    />
-                  ))}
-                </View>
-              ))
+              orderedSlots.map((slot) => {
+                const info = getSlotScheduleInfo(slot, "", false);
+                return (
+                  <View key={slot} style={{ marginBottom: 8 }}>
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: "700",
+                        color: theme.colors.textSecondary,
+                        textTransform: "uppercase",
+                        marginBottom: 6,
+                      }}
+                    >
+                      {info.slotLabel} ({info.timeText})
+                    </Text>
+                    {groupedReminders[slot].map((r) => (
+                      <MedicineCard
+                        key={r.id}
+                        reminder={r}
+                        busy={busyId === r.id}
+                        onMarkDone={readOnlyChecklist ? undefined : () => handleDone(r.id)}
+                      />
+                    ))}
+                  </View>
+                );
+              })
             )}
 
             {/* Prescribed Medicines Reference */}
@@ -239,6 +271,10 @@ export default function PatientPlanScreen({
                 ...theme.shadow.card,
               }}
             >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                <Utensils size={16} color={theme.colors.primary} />
+                <Text style={{ fontSize: 14, fontWeight: "700", color: theme.colors.textPrimary }}>Dietary Guidance</Text>
+              </View>
               {(planItem.plan?.nutrition_advice || []).length === 0 ? (
                 <Text style={{ fontSize: 14, color: theme.colors.textSecondary }}>No nutrition advice listed.</Text>
               ) : (
@@ -259,15 +295,21 @@ export default function PatientPlanScreen({
                 borderWidth: 1,
                 borderColor: theme.colors.border,
                 padding: 16,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 12,
                 ...theme.shadow.card,
               }}
             >
-              <Text style={{ fontSize: 15, fontWeight: "600", color: theme.colors.textPrimary }}>
-                Date: {planItem.plan?.follow_up?.date || "Not specified"}
-              </Text>
-              <Text style={{ fontSize: 15, color: theme.colors.textSecondary, marginTop: 4 }}>
-                Doctor: {planItem.plan?.follow_up?.doctor || "—"}
-              </Text>
+              <Calendar size={22} color={theme.colors.primary} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
+                  Date: {planItem.plan?.follow_up?.date || "Not specified"}
+                </Text>
+                <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 2 }}>
+                  Doctor: {planItem.plan?.follow_up?.doctor || "—"}
+                </Text>
+              </View>
             </View>
 
             <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 14, textAlign: "center" }}>

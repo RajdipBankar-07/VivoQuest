@@ -1,15 +1,20 @@
 import React from "react";
 import { Platform, Text, TouchableOpacity, View } from "react-native";
+import { Calendar, ClipboardList, Home, Menu, Pill } from "lucide-react-native";
 import { theme } from "../theme";
 
 export type PatientTabKey = "home" | "visits" | "reports" | "plan" | "more";
 
-const TABS: { key: PatientTabKey; label: string; icon: string }[] = [
-  { key: "home", label: "Home", icon: "⌂" },
-  { key: "visits", label: "Visits", icon: "📅" },
-  { key: "reports", label: "Reports", icon: "📋" },
-  { key: "plan", label: "My Plan", icon: "💊" },
-  { key: "more", label: "More", icon: "☰" },
+const TABS: {
+  key: PatientTabKey;
+  label: string;
+  Icon: React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>;
+}[] = [
+  { key: "home", label: "Home", Icon: Home },
+  { key: "visits", label: "Visits", Icon: Calendar },
+  { key: "reports", label: "Reports", Icon: ClipboardList },
+  { key: "plan", label: "My Plan", Icon: Pill },
+  { key: "more", label: "More", Icon: Menu },
 ];
 
 export function BottomNavigation({
@@ -31,12 +36,13 @@ export function BottomNavigation({
         paddingHorizontal: 4,
       }}
     >
-      {TABS.map((t) => {
-        const active = activeTab === t.key;
+      {TABS.map(({ key, label, Icon }) => {
+        const active = activeTab === key;
+        const color = active ? theme.colors.primaryDark : theme.colors.textSecondary;
         return (
           <TouchableOpacity
-            key={t.key}
-            onPress={() => onSelectTab(t.key)}
+            key={key}
+            onPress={() => onSelectTab(key)}
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
             style={{
@@ -49,16 +55,14 @@ export function BottomNavigation({
           >
             <View
               style={{
-                paddingHorizontal: 12,
-                paddingVertical: 3,
+                paddingHorizontal: 14,
+                paddingVertical: 4,
                 borderRadius: theme.radii.full,
                 backgroundColor: active ? theme.colors.primarySoft : "transparent",
                 marginBottom: 2,
               }}
             >
-              <Text style={{ fontSize: 17, color: active ? theme.colors.primaryDark : theme.colors.textSecondary }}>
-                {t.icon}
-              </Text>
+              <Icon size={20} color={color} strokeWidth={active ? 2.4 : 2} />
             </View>
             <Text
               style={{
@@ -67,7 +71,7 @@ export function BottomNavigation({
                 color: active ? theme.colors.primary : theme.colors.textSecondary,
               }}
             >
-              {t.label}
+              {label}
             </Text>
           </TouchableOpacity>
         );

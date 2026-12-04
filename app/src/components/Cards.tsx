@@ -1,6 +1,8 @@
 import React from "react";
 import { Text, TouchableOpacity, View } from "react-native";
+import { Check, ChevronRight, Clock } from "lucide-react-native";
 import { ReminderItem, Visit } from "../api";
+import { getSlotScheduleInfo } from "../notifications";
 import { theme } from "../theme";
 import { StatusBadge } from "./StatusBadge";
 
@@ -174,13 +176,17 @@ export function MedicineCard({
   busy?: boolean;
   onMarkDone?: () => void;
 }) {
+  const sched = getSlotScheduleInfo(reminder.time_of_day, reminder.timing, reminder.done_today);
+  const isDone = sched.doseState === "COMPLETED";
+  const isMissed = sched.doseState === "MISSED";
+
   return (
     <View
       style={{
-        backgroundColor: reminder.done_today ? "#F0FDF4" : theme.colors.card,
+        backgroundColor: isDone ? "#F0FDF4" : isMissed ? "#FEF2F2" : theme.colors.card,
         borderRadius: theme.radii.lg,
         borderWidth: 1,
-        borderColor: reminder.done_today ? theme.colors.successBorder : theme.colors.border,
+        borderColor: isDone ? theme.colors.successBorder : isMissed ? theme.colors.dangerBorder : theme.colors.border,
         padding: 14,
         marginBottom: 10,
         flexDirection: "row",
@@ -191,32 +197,50 @@ export function MedicineCard({
       }}
     >
       <View style={{ flex: 1 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
           <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
             {reminder.title}
           </Text>
-          {reminder.time_of_day ? (
-            <View
-              style={{
-                backgroundColor: theme.colors.infoBg,
-                borderRadius: theme.radii.full,
-                paddingHorizontal: 8,
-                paddingVertical: 2,
-              }}
-            >
-              <Text style={{ fontSize: 11, fontWeight: "700", color: theme.colors.infoText, textTransform: "capitalize" }}>
-                {reminder.time_of_day}
-              </Text>
-            </View>
-          ) : null}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              backgroundColor: theme.colors.infoBg,
+              borderRadius: theme.radii.full,
+              paddingHorizontal: 8,
+              paddingVertical: 2,
+            }}
+          >
+            <Clock size={11} color={theme.colors.infoText} strokeWidth={2.2} />
+            <Text style={{ fontSize: 11, fontWeight: "700", color: theme.colors.infoText }}>
+              {sched.slotLabel} • {sched.timeText}
+            </Text>
+          </View>
+          {isMissed ? <StatusBadge status="MISSED" /> : null}
         </View>
-        <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 3 }}>
+        <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 4 }}>
           {[reminder.dose, reminder.timing, reminder.duration].filter(Boolean).join(" • ")}
         </Text>
       </View>
 
-      {reminder.done_today ? (
-        <StatusBadge status="DONE" labelOverride="✓ Done" />
+      {isDone ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 4,
+            backgroundColor: theme.colors.successBg,
+            borderColor: theme.colors.successBorder,
+            borderWidth: 1,
+            borderRadius: theme.radii.full,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+          }}
+        >
+          <Check size={13} color={theme.colors.successText} strokeWidth={2.5} />
+          <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.successText }}>Done</Text>
+        </View>
       ) : onMarkDone ? (
         <TouchableOpacity
           disabled={busy}
@@ -234,7 +258,7 @@ export function MedicineCard({
           </Text>
         </TouchableOpacity>
       ) : (
-        <StatusBadge status="PENDING" />
+        <StatusBadge status={sched.doseState} />
       )}
     </View>
   );
@@ -276,7 +300,10 @@ export function ReportCard({
           <StatusBadge status="COMPLETED" />
         </View>
       </View>
-      <Text style={{ fontSize: 14, fontWeight: "700", color: theme.colors.primary }}>View →</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+        <Text style={{ fontSize: 14, fontWeight: "700", color: theme.colors.primary }}>View</Text>
+        <ChevronRight size={16} color={theme.colors.primary} strokeWidth={2.4} />
+      </View>
     </TouchableOpacity>
   );
 }

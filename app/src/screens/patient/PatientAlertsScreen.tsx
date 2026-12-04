@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, View } from "react-native";
+import { AlertTriangle, CheckCircle2 } from "lucide-react-native";
 import {
   ApprovedPlanItem,
   fetchApprovedPlans,
@@ -81,9 +82,12 @@ export default function PatientAlertsScreen({
                 marginBottom: 8,
               }}
             >
-              <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.warningText }}>
-                Important Care Instruction
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <AlertTriangle size={18} color={theme.colors.warningText} strokeWidth={2.2} />
+                <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.warningText }}>
+                  Important Care Instruction
+                </Text>
+              </View>
               <Text style={{ fontSize: 14, color: theme.colors.textPrimary, marginTop: 6, lineHeight: 20 }}>
                 Follow your doctor&apos;s instructions. Contact the hospital immediately if you feel worse.
               </Text>
@@ -98,7 +102,7 @@ export default function PatientAlertsScreen({
             <SectionHeader title={`Unread Care Updates (${unread.length})`} />
             {unread.length === 0 ? (
               <EmptyState
-                icon="✅"
+                icon={<CheckCircle2 size={26} color={theme.colors.successText} strokeWidth={2} />}
                 title="No unread alerts"
                 description="All visit and care-team updates have been reviewed."
               />

@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Image, Modal, RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { File, Paths } from "expo-file-system";
+import * as Sharing from "expo-sharing";
+import { Activity, Download, FileText, Share2 } from "lucide-react-native";
 import { fetchVisitReport, VisitReportData } from "../api";
 import { PatientAppHeader } from "../components/PatientAppHeader";
 import { SectionHeader } from "../components/SectionHeader";
@@ -23,6 +26,9 @@ export default function ReportDetailScreen({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [pdfBusy, setPdfBusy] = useState<"download" | "share" | null>(null);
+  const [pdfMsg, setPdfMsg] = useState("");
+  const [pdfErr, setPdfErr] = useState("");
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const load = useCallback(async (isRefresh = false) => {
@@ -43,6 +49,41 @@ export default function ReportDetailScreen({
     load(false);
   }, [load]);
 
+  async function downloadReportPdf(): Promise<File> {
+    const filename = `VivoQuest_Visit_${visitId}_Report.pdf`;
+    const dest = new File(Paths.cache, filename);
+    const url = `${API_BASE_URL}/visits/${visitId}/report/pdf`;
+    return File.downloadFileAsync(url, dest, {
+      headers: { Authorization: `Bearer ${token}` },
+      idempotent: true,
+    });
+  }
+
+  async function handlePdfAction(mode: "download" | "share") {
+    if (pdfBusy !== null) return;
+    setPdfBusy(mode);
+    setPdfMsg("");
+    setPdfErr("");
+    try {
+      const file = await downloadReportPdf();
+      const canShare = await Sharing.isAvailableAsync();
+      if (mode === "share" || canShare) {
+        await Sharing.shareAsync(file.uri, {
+          mimeType: "application/pdf",
+          UTI: "com.adobe.pdf",
+          dialogTitle: `VivoQuest Visit #${visitId} Report`,
+        });
+        setPdfMsg(mode === "download" ? "Report PDF downloaded and ready." : "Report PDF shared.");
+      } else {
+        setPdfMsg(`Saved PDF to ${file.name}.`);
+      }
+    } catch (e: unknown) {
+      setPdfErr(e instanceof Error ? e.message : "Could not download report PDF");
+    } finally {
+      setPdfBusy(null);
+    }
+  }
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
       <PatientAppHeader title={`Visit #${visitId} Report`} patientName={patientName} onBack={onBack} />
@@ -56,9 +97,105 @@ export default function ReportDetailScreen({
         {loading ? (
           <LoadingState count={3} />
         ) : !report ? (
-          <EmptyState icon="📋" title="Report unavailable" description="Could not find details for this visit." />
+          <EmptyState
+            icon={<FileText size={24} color={theme.colors.primary} />}
+            title="Report unavailable"
+            description="Could not find details for this visit."
+          />
         ) : (
           <>
+            {/* PDF Attachment Card (Primary Action) */}
+            <View
+              style={{
+                backgroundColor: theme.colors.card,
+                borderRadius: theme.radii.lg,
+                borderWidth: 1,
+                borderColor: theme.colors.primarySoft,
+                padding: 16,
+                marginBottom: 12,
+                ...theme.shadow.card,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                <View
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 12,
+                    backgroundColor: theme.colors.primaryTint,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <FileText size={22} color={theme.colors.primary} strokeWidth={2.2} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
+                    Visit #{visitId} Medical Report.pdf
+                  </Text>
+                  <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2 }}>
+                    {report.visit_date} • {report.nurse_name || "Nurse"} • PDF Document
+                  </Text>
+                </View>
+              </View>
+
+              {pdfErr ? (
+                <Text style={{ fontSize: 13, color: theme.colors.dangerText, marginTop: 10, fontWeight: "600" }}>
+                  {pdfErr}
+                </Text>
+              ) : null}
+              {pdfMsg ? (
+                <Text style={{ fontSize: 13, color: theme.colors.successText, marginTop: 10, fontWeight: "600" }}>
+                  {pdfMsg}
+                </Text>
+              ) : null}
+
+              <View style={{ flexDirection: "row", gap: 10, marginTop: 14 }}>
+                <TouchableOpacity
+                  disabled={pdfBusy !== null}
+                  onPress={() => handlePdfAction("download")}
+                  style={{
+                    flex: 1,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 6,
+                    backgroundColor: theme.colors.primary,
+                    borderRadius: theme.radii.md,
+                    paddingVertical: 11,
+                    opacity: pdfBusy !== null ? 0.6 : 1,
+                  }}
+                >
+                  <Download size={16} color="#FFFFFF" strokeWidth={2.2} />
+                  <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "700" }}>
+                    {pdfBusy === "download" ? "Preparing..." : "Download PDF"}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={pdfBusy !== null}
+                  onPress={() => handlePdfAction("share")}
+                  style={{
+                    flex: 1,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 6,
+                    backgroundColor: "#FFFFFF",
+                    borderWidth: 1,
+                    borderColor: theme.colors.borderStrong,
+                    borderRadius: theme.radii.md,
+                    paddingVertical: 11,
+                    opacity: pdfBusy !== null ? 0.6 : 1,
+                  }}
+                >
+                  <Share2 size={16} color={theme.colors.textPrimary} strokeWidth={2.2} />
+                  <Text style={{ color: theme.colors.textPrimary, fontSize: 14, fontWeight: "600" }}>
+                    {pdfBusy === "share" ? "Sharing..." : "Share PDF"}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
             {/* Visit Metadata Card */}
             <View
               style={{
@@ -85,7 +222,11 @@ export default function ReportDetailScreen({
             {/* Vitals Grid */}
             <SectionHeader title="Vital Measurements" />
             {report.vitals.length === 0 ? (
-              <EmptyState icon="🩺" title="No vitals recorded" description="No vital sign measurements were attached to this report." />
+              <EmptyState
+                icon={<Activity size={24} color={theme.colors.primary} />}
+                title="No vitals recorded"
+                description="No vital sign measurements were attached to this report."
+              />
             ) : (
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
                 {report.vitals.map((v, idx) => (
@@ -115,7 +256,7 @@ export default function ReportDetailScreen({
             {/* Condition-Specific Care Checks */}
             {report.answers && report.answers.length > 0 ? (
               <>
-                <SectionHeader title="Care Checks" />
+                <SectionHeader title="Condition Care Checks" />
                 <View
                   style={{
                     backgroundColor: theme.colors.card,

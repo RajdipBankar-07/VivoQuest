@@ -13,7 +13,8 @@
           "cameraPermission": "VivoQuest needs camera access to attach visit photos.",
           "photosPermission": "VivoQuest needs photo library access to attach visit photos."
         }
-      ]
+      ],
+      "expo-sharing"
     ]
   }
 }

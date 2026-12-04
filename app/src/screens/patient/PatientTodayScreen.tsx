@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { Calendar, ClipboardList, Pill } from "lucide-react-native";
+import { syncMedicineNotifications } from "../../notifications";
 import {
   acceptVisit,
   ApprovedPlanItem,
@@ -65,6 +67,7 @@ export default function PatientTodayScreen({
       setReminders(r);
       setVisits(v);
       setNotifs(n);
+      syncMedicineNotifications(r).catch(() => {});
       if (me?.id) {
         const plans = await fetchApprovedPlans(token, me.id).catch(() => []);
         setLatestPlan(plans[0] || null);
@@ -173,7 +176,7 @@ export default function PatientTodayScreen({
             <SectionHeader title="Today's Visit" actionLabel="All Visits →" onAction={onOpenVisits} />
             {todaysVisits.length === 0 ? (
               <EmptyState
-                icon="📅"
+                icon={<Calendar size={26} color={theme.colors.primary} strokeWidth={2} />}
                 title="No visit scheduled today"
                 description="View your Visits calendar to check upcoming appointments."
                 actionLabel="Open Visits"
@@ -196,7 +199,7 @@ export default function PatientTodayScreen({
             <SectionHeader title="Today's Medicines" actionLabel="My Plan →" onAction={onOpenPlan} />
             {reminders.length === 0 ? (
               <EmptyState
-                icon="💊"
+                icon={<Pill size={26} color={theme.colors.primary} strokeWidth={2} />}
                 title="No medicine reminders today"
                 description="Daily medicine checklists appear once your care plan is approved."
               />
@@ -247,7 +250,7 @@ export default function PatientTodayScreen({
             <SectionHeader title="Recent Report" actionLabel="All Reports →" onAction={onOpenReports} />
             {!latestCompleted ? (
               <EmptyState
-                icon="📋"
+                icon={<ClipboardList size={26} color={theme.colors.primary} strokeWidth={2} />}
                 title="No completed reports yet"
                 description="After your nurse completes a visit, your report will appear here."
               />

@@ -25,6 +25,7 @@ from app.care_client import care_client
 from app.config import settings
 from app.database import Base, SessionLocal, engine, get_db
 from app.extractor import extract_plan
+from app.pdf_util import build_visit_report_pdf
 from app.models import (
     AuditLog,
     CarePlan,
@@ -2183,6 +2184,64 @@ def get_visit_report_photo(
         raise HTTPException(status_code=502, detail=f"Could not download photo from CARE: {exc}")
 
     return Response(content=content, media_type=mime_type)
+
+
+@app.get("/visits/{visit_id}/report/pdf")
+def get_visit_report_pdf(
+    visit_id: int,
+    request: Request,
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Generate and stream a downloadable PDF for a completed visit report (authenticated & audited)."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    patient = _check_report_access(db, visit, user)
+    if visit.status != "COMPLETED":
+        raise HTTPException(status_code=400, detail="Report is only available for completed visits")
+
+    report = db.query(VisitReport).filter(VisitReport.visit_id == visit.id).first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Visit report not found")
+
+    try:
+        payload = _build_report_from_care(db, visit, patient, report)
+        care_pat = care_client.get_patient(patient.care_patient_id)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Could not read report from CARE: {exc}")
+
+    yob = care_pat.get("year_of_birth")
+    age = (datetime.now(timezone.utc).year - yob) if isinstance(yob, int) else None
+
+    pdf_bytes = build_visit_report_pdf(
+        visit_id=visit.id,
+        patient_name=care_pat.get("name") or f"Patient #{patient.id}",
+        patient_age=age,
+        patient_sex=care_pat.get("gender", ""),
+        visit_date=visit.visit_date,
+        visit_time=visit.visit_time,
+        nurse_name=payload.get("nurse_name", ""),
+        completed_at=visit.completed_at.isoformat() if visit.completed_at else None,
+        vitals=payload.get("vitals", []),
+        answers=payload.get("answers", []),
+        notes=payload.get("notes", ""),
+        photo_count=len(payload.get("photo_urls", [])),
+    )
+
+    log_audit(
+        db,
+        action="visit_report_pdf_downloaded",
+        user_id=user.id,
+        resource=f"visit:{visit.id}:report:{report.id}",
+        details=f"role={user.role.name}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="VivoQuest_Visit_{visit.id}_Report.pdf"'},
+    )
 
 
 class InviteFamilyRequest(BaseModel):

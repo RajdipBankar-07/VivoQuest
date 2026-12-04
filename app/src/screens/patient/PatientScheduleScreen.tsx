@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, View } from "react-native";
+import { Calendar, CheckCircle2 } from "lucide-react-native";
 import {
   ApprovedPlanItem,
   fetchApprovedPlans,
@@ -96,14 +97,22 @@ export default function PatientScheduleScreen({
 
             <SectionHeader title={`Upcoming Nurse Visits (${upcoming.length})`} />
             {upcoming.length === 0 ? (
-              <EmptyState icon="🗓" title="No upcoming visits" description="New scheduled visits will appear here." />
+              <EmptyState
+                icon={<Calendar size={26} color={theme.colors.primary} strokeWidth={2} />}
+                title="No upcoming visits"
+                description="New scheduled visits will appear here."
+              />
             ) : (
               upcoming.map((v) => <VisitCard key={v.id} visit={v} />)
             )}
 
             <SectionHeader title={`Completed Visits (${completed.length})`} />
             {completed.length === 0 ? (
-              <EmptyState icon="✅" title="No completed visits yet" description="Completed visits will appear here." />
+              <EmptyState
+                icon={<CheckCircle2 size={26} color={theme.colors.successText} strokeWidth={2} />}
+                title="No completed visits yet"
+                description="Completed visits will appear here."
+              />
             ) : (
               completed.map((v) => (
                 <VisitCard key={v.id} visit={v} onViewReport={() => onSelectReport(v)} />

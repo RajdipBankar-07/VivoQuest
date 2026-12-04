@@ -1,15 +1,16 @@
 import React from "react";
 import { Text, TouchableOpacity, View } from "react-native";
+import { Inbox } from "lucide-react-native";
 import { theme } from "../theme";
 
 export function EmptyState({
-  icon = "📋",
+  icon,
   title,
   description,
   actionLabel,
   onAction,
 }: {
-  icon?: string;
+  icon?: React.ReactNode;
   title: string;
   description: string;
   actionLabel?: string;
@@ -39,7 +40,7 @@ export function EmptyState({
           marginBottom: 10,
         }}
       >
-        <Text style={{ fontSize: 22 }}>{icon}</Text>
+        {icon || <Inbox size={24} color={theme.colors.primary} strokeWidth={2} />}
       </View>
       <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, textAlign: "center" }}>
         {title}

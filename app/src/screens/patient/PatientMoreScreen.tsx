@@ -1,5 +1,14 @@
 import React from "react";
 import { ScrollView, Text, TouchableOpacity, View } from "react-native";
+import {
+  AlertTriangle,
+  Bell,
+  Calendar,
+  ChevronRight,
+  Settings,
+  ShoppingBag,
+  Users,
+} from "lucide-react-native";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { theme } from "../../theme";
 
@@ -11,14 +20,32 @@ export type MoreDestination =
   | "store"
   | "settings";
 
-const MENU_ITEMS: { key: MoreDestination; icon: string; title: string; subtitle: string }[] = [
-  { key: "alerts", icon: "⚠", title: "Health Alerts", subtitle: "Important care guidance & follow-up reminders" },
-  { key: "notifications", icon: "🔔", title: "Notifications", subtitle: "Visit proposals, confirmations & updates" },
-  { key: "schedule", icon: "🗓", title: "Schedule", subtitle: "Upcoming visits, completed visits & follow-up" },
-  { key: "family", icon: "👥", title: "Family Management", subtitle: "Invite family & manage read-only permissions" },
-  { key: "store", icon: "🛒", title: "VivoQuest Store", subtitle: "Browse recommended home-care equipment" },
-  { key: "settings", icon: "⚙", title: "Settings", subtitle: "Account details, app info & logout" },
+const MENU_ITEMS: { key: MoreDestination; title: string; subtitle: string }[] = [
+  { key: "alerts", title: "Health Alerts", subtitle: "Important care guidance & follow-up reminders" },
+  { key: "notifications", title: "Notifications", subtitle: "Visit proposals, confirmations & updates" },
+  { key: "schedule", title: "Schedule", subtitle: "Upcoming visits, completed visits & follow-up" },
+  { key: "family", title: "Family Management", subtitle: "Invite family & manage read-only permissions" },
+  { key: "store", title: "VivoQuest Store", subtitle: "Browse recommended home-care equipment" },
+  { key: "settings", title: "Settings", subtitle: "Account details, app info & logout" },
 ];
+
+function renderMenuIcon(key: MoreDestination) {
+  const color = theme.colors.primary;
+  switch (key) {
+    case "alerts":
+      return <AlertTriangle size={20} color={color} strokeWidth={2} />;
+    case "notifications":
+      return <Bell size={20} color={color} strokeWidth={2} />;
+    case "schedule":
+      return <Calendar size={20} color={color} strokeWidth={2} />;
+    case "family":
+      return <Users size={20} color={color} strokeWidth={2} />;
+    case "store":
+      return <ShoppingBag size={20} color={color} strokeWidth={2} />;
+    case "settings":
+      return <Settings size={20} color={color} strokeWidth={2} />;
+  }
+}
 
 export default function PatientMoreScreen({
   patientName,
@@ -78,7 +105,7 @@ export default function PatientMoreScreen({
                   justifyContent: "center",
                 }}
               >
-                <Text style={{ fontSize: 20 }}>{item.icon}</Text>
+                {renderMenuIcon(item.key)}
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
@@ -88,7 +115,7 @@ export default function PatientMoreScreen({
                   {item.subtitle}
                 </Text>
               </View>
-              <Text style={{ fontSize: 18, color: theme.colors.textSecondary }}>›</Text>
+              <ChevronRight size={20} color={theme.colors.textSecondary} strokeWidth={2} />
             </TouchableOpacity>
           ))}
         </View>

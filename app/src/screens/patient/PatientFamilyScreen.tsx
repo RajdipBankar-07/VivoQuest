@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshControl, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { KeyboardAvoidingView, Platform, RefreshControl, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Users } from "lucide-react-native";
 import {
   FamilyMemberItem,
   fetchFamilyMembers,
@@ -127,10 +128,14 @@ export default function PatientFamilyScreen({
   }
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: theme.colors.background }}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
       <PatientAppHeader title={`Family (${members.length}/6)`} patientName={patientName} onBack={onBack} />
 
       <ScrollView
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
       >
@@ -238,7 +243,7 @@ export default function PatientFamilyScreen({
           <LoadingState count={2} />
         ) : members.length === 0 ? (
           <EmptyState
-            icon="👥"
+            icon={<Users size={26} color={theme.colors.primary} strokeWidth={2} />}
             title="No family members added"
             description="Invite up to 6 family members with read-only access to your visits and reports."
           />
@@ -313,6 +318,6 @@ export default function PatientFamilyScreen({
         onConfirm={confirmRemove}
         onCancel={() => setRevokeTarget(null)}
       />
-    </View>
+    </KeyboardAvoidingView>
   );
 }

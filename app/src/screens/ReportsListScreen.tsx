@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshControl, ScrollView, View } from "react-native";
+import { RefreshControl, ScrollView, Text, View } from "react-native";
+import { ClipboardList, FileText } from "lucide-react-native";
 import { fetchVisits, Visit } from "../api";
 import { ReportCard } from "../components/Cards";
 import { PatientAppHeader } from "../components/PatientAppHeader";
@@ -69,12 +70,31 @@ export default function ReportsListScreen({
           <LoadingState count={3} />
         ) : visits.length === 0 ? (
           <EmptyState
-            icon="📋"
+            icon={<ClipboardList size={24} color={theme.colors.primary} />}
             title="No completed visit reports yet"
-            description="Once a nurse completes a home visit, your vitals, notes, and photos will appear here."
+            description="Once a nurse completes a home visit, your vitals, notes, and downloadable PDF report will appear here."
           />
         ) : (
           <>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                backgroundColor: theme.colors.primaryTint,
+                borderRadius: theme.radii.md,
+                borderWidth: 1,
+                borderColor: theme.colors.primarySoft,
+                padding: 12,
+                marginBottom: 4,
+              }}
+            >
+              <FileText size={16} color={theme.colors.primary} />
+              <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.primaryDark, flex: 1 }}>
+                Open any report below to view vitals and download or share the PDF.
+              </Text>
+            </View>
+
             {latest ? (
               <>
                 <SectionHeader title="Latest Report" />

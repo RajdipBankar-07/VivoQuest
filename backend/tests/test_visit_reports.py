@@ -124,3 +124,34 @@ def test_visit_report_validation_rbac_and_care_save():
         # Audit log recorded visit_report_submitted
         logs = client.get("/admin/audit-logs", headers=admin_h).json()
         assert any(e["action"] == "visit_report_submitted" for e in logs)
+
+        # 5. Downloadable PDF medical report endpoint (RBAC + PDF output + audit log)
+        sample_report = {
+            "visit_id": visit_id,
+            "patient_id": patient_id,
+            "patient_name": "Report Patient",
+            "visit_date": body.get("visit_date", "2026-04-01"),
+            "visit_time": body.get("visit_time", "10:00"),
+            "nurse_name": "nurse",
+            "status": "COMPLETED",
+            "completed_at": body.get("completed_at"),
+            "vitals": [
+                {"key": "bp_systolic", "label": "BP Systolic", "value": "120", "unit": "mmHg", "flag": "normal"},
+                {"key": "pulse", "label": "Pulse", "value": "76", "unit": "bpm", "flag": "normal"},
+            ],
+            "answers": [{"question": "Wound clean", "answer": "Yes"}],
+            "notes": "Patient stable",
+            "photo_ids": [],
+        }
+        with patch("app.main._build_report_from_care", return_value=sample_report):
+            pdf_ok = client.get(f"/visits/{visit_id}/report/pdf", headers=pat_h)
+            assert pdf_ok.status_code == 200
+            assert pdf_ok.headers["content-type"].startswith("application/pdf")
+            assert pdf_ok.content.startswith(b"%PDF-1.4")
+
+            # Unrelated nurse / unauthorized user is rejected
+            pdf_forbidden = client.get(f"/visits/{visit_id}/report/pdf", headers=nurse2_h)
+            assert pdf_forbidden.status_code == 403
+
+        logs_after_pdf = client.get("/admin/audit-logs", headers=admin_h).json()
+        assert any(e["action"] == "visit_report_pdf_downloaded" for e in logs_after_pdf)

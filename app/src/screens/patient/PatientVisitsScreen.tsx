@@ -10,6 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { Calendar, ChevronLeft, ChevronRight } from "lucide-react-native";
 import { acceptVisit, fetchVisits, getLocalIsoDate, proposeVisitTime, Visit } from "../../api";
 import { VisitCard } from "../../components/Cards";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
@@ -195,14 +196,22 @@ export default function PatientVisitsScreen({
               }}
             >
               <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                <TouchableOpacity onPress={prevMonth} style={{ padding: 8 }}>
-                  <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.primary }}>← Prev</Text>
+                <TouchableOpacity
+                  onPress={prevMonth}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 4, padding: 8 }}
+                >
+                  <ChevronLeft size={18} color={theme.colors.primary} strokeWidth={2.2} />
+                  <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.primary }}>Prev</Text>
                 </TouchableOpacity>
                 <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
                   {MONTHS[calMonth]} {calYear}
                 </Text>
-                <TouchableOpacity onPress={nextMonth} style={{ padding: 8 }}>
-                  <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.primary }}>Next →</Text>
+                <TouchableOpacity
+                  onPress={nextMonth}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 4, padding: 8 }}
+                >
+                  <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.primary }}>Next</Text>
+                  <ChevronRight size={18} color={theme.colors.primary} strokeWidth={2.2} />
                 </TouchableOpacity>
               </View>
 
@@ -276,7 +285,7 @@ export default function PatientVisitsScreen({
 
             {(showAllUpcoming ? visits : dayVisits).length === 0 ? (
               <EmptyState
-                icon="📅"
+                icon={<Calendar size={26} color={theme.colors.primary} strokeWidth={2} />}
                 title={showAllUpcoming ? "No visits scheduled" : `No visits on ${selectedDate}`}
                 description="Select another date on the calendar or tap Show All."
               />

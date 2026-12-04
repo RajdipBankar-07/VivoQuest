@@ -9,12 +9,17 @@
   },
   "dependencies": {
     "expo": "^58.1.1",
+    "expo-file-system": "~58.0.16",
     "expo-image-manipulator": "~58.0.16",
     "expo-image-picker": "~58.0.10",
+    "expo-notifications": "~58.1.11",
     "expo-secure-store": "~58.0.3",
+    "expo-sharing": "~58.0.24",
     "expo-status-bar": "~58.0.5",
+    "lucide-react-native": "^1.87.0",
     "react": "19.3.0",
-    "react-native": "0.88.1"
+    "react-native": "0.88.1",
+    "react-native-svg": "15.16.0"
   },
   "devDependencies": {
     "@types/react": "~19.3.0",

@@ -1,5 +1,6 @@
 import React from "react";
 import { Text, TouchableOpacity, View } from "react-native";
+import { ArrowLeft, Bell, Plus } from "lucide-react-native";
 import { theme } from "../theme";
 
 function getGreeting(): string {
@@ -64,7 +65,7 @@ export function PatientAppHeader({
               justifyContent: "center",
             }}
           >
-            <Text style={{ fontSize: 18, fontWeight: "700", color: theme.colors.textPrimary }}>←</Text>
+            <ArrowLeft size={20} color={theme.colors.textPrimary} strokeWidth={2.2} />
           </TouchableOpacity>
         ) : (
           <View
@@ -77,7 +78,7 @@ export function PatientAppHeader({
               justifyContent: "center",
             }}
           >
-            <Text style={{ color: "#FFFFFF", fontSize: 18, fontWeight: "800" }}>+</Text>
+            <Plus size={20} color="#FFFFFF" strokeWidth={2.8} />
           </View>
         )}
 
@@ -119,7 +120,7 @@ export function PatientAppHeader({
               justifyContent: "center",
             }}
           >
-            <Text style={{ fontSize: 17 }}>🔔</Text>
+            <Bell size={19} color={theme.colors.textPrimary} strokeWidth={2} />
             {unreadCount > 0 ? (
               <View
                 style={{

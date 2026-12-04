@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { Bell } from "lucide-react-native";
 import { fetchNotifications, markNotificationRead, NotificationItem } from "../api";
 import { PatientAppHeader } from "../components/PatientAppHeader";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
@@ -72,7 +73,7 @@ export default function NotificationsScreen({
           <LoadingState count={3} />
         ) : items.length === 0 ? (
           <EmptyState
-            icon="🔔"
+            icon={<Bell size={26} color={theme.colors.primary} strokeWidth={2} />}
             title="No notifications yet"
             description="Visit assignments, confirmations, and reschedule updates will appear here."
           />

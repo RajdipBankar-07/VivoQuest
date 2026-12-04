@@ -1,141 +1,369 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const STATUSES = [
-  "ALL",
-  "UNASSIGNED",
-  "PROPOSED",
-  "NURSE_ACCEPTED",
-  "PATIENT_ACCEPTED",
-  "CONFIRMED",
-  "CANCELLED",
-  "COMPLETED",
-];
+import { Calendar, CheckCircle2, Table as TableIcon, UserCheck } from "lucide-react";
+import AppShell from "@/components/AppShell";
+import VisitReportCard from "@/components/VisitReportCard";
+import {
+  Button,
+  Card,
+  EmptyState,
+  Input,
+  Modal,
+  Select,
+  Skeleton,
+  StatusChip,
+  Toast,
+} from "@/components/ui";
+import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
 
 interface VisitRow {
   id: number;
   patient_id: number;
-  plan_id: number;
+  patient_name: string;
+  nurse_id: number | null;
   nurse_name: string;
   visit_date: string;
   visit_time: string;
   status: string;
-  nurse_accepted: boolean;
-  patient_accepted: boolean;
-  price: number | null;
+  completed_at?: string | null;
+}
+
+interface NurseOption {
+  id: number;
+  full_name: string;
+  email: string;
 }
 
 export default function AdminVisitsPage() {
   const router = useRouter();
+  const [userName, setUserName] = useState("VivoQuest Admin");
   const [visits, setVisits] = useState<VisitRow[]>([]);
-  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [nurses, setNurses] = useState<NurseOption[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [viewMode, setViewMode] = useState<"table" | "calendar">("table");
 
-  const loadVisits = useCallback(async (token: string, filter: string) => {
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [nurseFilter, setNurseFilter] = useState("ALL");
+  const [patientFilter, setPatientFilter] = useState("ALL");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [assignNurseId, setAssignNurseId] = useState("");
+  const [assignBusy, setAssignBusy] = useState(false);
+  const [reportVisitId, setReportVisitId] = useState<number | null>(null);
+  const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
+    open: false,
+    msg: "",
+    tone: "success",
+  });
+
+  const loadData = useCallback(async (token: string) => {
     setLoading(true);
     try {
-      const qs = filter && filter !== "ALL" ? `?status_filter=${filter}` : "";
-      const res = await fetch(`${API_URL}/visits${qs}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.status === 401 || res.status === 403) {
-        localStorage.removeItem("vq_token");
-        router.replace("/login");
+      const headers = { Authorization: `Bearer ${token}` };
+      const [vRes, nRes] = await Promise.all([
+        fetch(`${API_URL}/visits`, { headers }),
+        fetch(`${API_URL}/admin/nurses`, { headers }),
+      ]);
+      if (vRes.status === 401 || vRes.status === 403) {
+        clearSessionAndRedirect(router);
         return;
       }
-      if (!res.ok) {
-        setError("Failed to load visits");
-        return;
-      }
-      setVisits(await res.json());
+      if (vRes.ok) setVisits(await vRes.json());
+      if (nRes.ok) setNurses(await nRes.json());
     } catch {
-      setError("Could not reach backend");
+      setToast({ open: true, msg: "Could not load visits.", tone: "error" });
     } finally {
       setLoading(false);
     }
   }, [router]);
 
   useEffect(() => {
-    const token = localStorage.getItem("vq_token");
-    if (!token) {
+    const sess = getAdminSession();
+    if (!sess) {
       router.replace("/login");
       return;
     }
-    loadVisits(token, statusFilter);
-  }, [loadVisits, router, statusFilter]);
+    setUserName(sess.name);
+    loadData(sess.token);
+  }, [loadData, router]);
+
+  const uniquePatients = Array.from(
+    new Map(visits.map((v) => [v.patient_id, v.patient_name || `Patient #${v.patient_id}`])).entries()
+  );
+
+  const filtered = visits.filter((v) => {
+    if (statusFilter !== "ALL" && v.status !== statusFilter) return false;
+    if (nurseFilter === "UNASSIGNED" && v.nurse_id !== null) return false;
+    if (nurseFilter !== "ALL" && nurseFilter !== "UNASSIGNED" && String(v.nurse_id) !== nurseFilter) return false;
+    if (patientFilter !== "ALL" && String(v.patient_id) !== patientFilter) return false;
+    if (fromDate && v.visit_date < fromDate) return false;
+    if (toDate && v.visit_date > toDate) return false;
+    return true;
+  });
+
+  const unassignedVisits = visits.filter((v) => v.status === "UNASSIGNED");
+  const selectedVisits = visits.filter((v) => selectedIds.includes(v.id));
+  const selectedPatientIds = Array.from(new Set(selectedVisits.map((v) => v.patient_id)));
+
+  function toggleSelect(v: VisitRow) {
+    if (v.status !== "UNASSIGNED") return;
+    setSelectedIds((prev) =>
+      prev.includes(v.id) ? prev.filter((id) => id !== v.id) : [...prev, v.id]
+    );
+  }
+
+  async function handleBulkAssign() {
+    if (assignBusy || selectedIds.length === 0 || !assignNurseId) return;
+    if (selectedPatientIds.length > 1) {
+      setToast({ open: true, msg: "Please select unassigned visits for one patient at a time.", tone: "error" });
+      return;
+    }
+    const sess = getAdminSession();
+    if (!sess) return;
+    setAssignBusy(true);
+    try {
+      const pid = selectedPatientIds[0];
+      const res = await fetch(`${API_URL}/admin/patients/${pid}/assign-nurse`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+        body: JSON.stringify({ nurse_id: Number(assignNurseId) }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Assignment failed");
+      setSelectedIds([]);
+      setToast({ open: true, msg: `Assigned nurse to ${data.updated_count ?? selectedIds.length} visit(s).`, tone: "success" });
+      await loadData(sess.token);
+    } catch (e: unknown) {
+      setToast({ open: true, msg: e instanceof Error ? e.message : "Assignment failed", tone: "error" });
+    } finally {
+      setAssignBusy(false);
+    }
+  }
+
+  // Simple 7-day calendar starting from today
+  const weekDays = Array.from({ length: 7 }).map((_, idx) => {
+    const d = new Date();
+    d.setDate(d.getDate() + idx);
+    return d.toISOString().slice(0, 10);
+  });
 
   return (
-    <div className="container">
-      <div className="header">
-        <div>
-          <Link href="/admin" style={{ color: "#0f766e", fontSize: 14 }}>
-            &larr; Back to Patients
-          </Link>
-          <h1 style={{ marginTop: 8 }}>Admin — All Visits ({visits.length})</h1>
-        </div>
-        <div style={{ width: 220 }}>
-          <label htmlFor="statusFilter">Filter by Status</label>
-          <select
-            id="statusFilter"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            style={{ marginBottom: 0 }}
-          >
-            {STATUSES.map((s) => (
-              <option key={s} value={s}>{s}</option>
-            ))}
-          </select>
-        </div>
+    <AppShell
+      title="Visits & Nurse Assignment"
+      userName={userName}
+      role="admin"
+      onLogout={() => clearSessionAndRedirect(router)}
+    >
+      <div className="space-y-6">
+        {/* Bulk Assignment Bar */}
+        <Card title="Nurse Assignment" subtitle="Select unassigned visits of a patient below and assign a nurse">
+          {unassignedVisits.length === 0 ? (
+            <div className="flex items-center gap-2.5 text-sm font-medium text-emerald-800">
+              <CheckCircle2 className="h-5 w-5 text-emerald-700" />
+              All scheduled visits already have a nurse assigned. Nothing needs assigning right now.
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="rounded-lg bg-amber-50 px-3.5 py-2 text-sm font-semibold text-amber-800">
+                {unassignedVisits.length} unassigned • {selectedIds.length} selected
+              </div>
+              <div className="w-60">
+                <Select
+                  label="Select Nurse"
+                  value={assignNurseId}
+                  onChange={(e) => setAssignNurseId(e.target.value)}
+                  options={[
+                    { value: "", label: "Choose a nurse..." },
+                    ...nurses.map((n) => ({ value: String(n.id), label: n.full_name })),
+                  ]}
+                />
+              </div>
+              <Button
+                variant="primary"
+                disabled={selectedIds.length === 0 || !assignNurseId}
+                loading={assignBusy}
+                loadingText="Please wait..."
+                onClick={handleBulkAssign}
+              >
+                <UserCheck className="h-4 w-4" />
+                Assign Nurse ({selectedIds.length})
+              </Button>
+            </div>
+          )}
+        </Card>
+
+        {/* Filters & View Switch */}
+        <Card
+          title={`All Visits (${filtered.length})`}
+          action={
+            <div className="flex items-center gap-2">
+              <Button
+                variant={viewMode === "table" ? "primary" : "secondary"}
+                size="sm"
+                onClick={() => setViewMode("table")}
+              >
+                <TableIcon className="h-4 w-4" />
+                Table
+              </Button>
+              <Button
+                variant={viewMode === "calendar" ? "primary" : "secondary"}
+                size="sm"
+                onClick={() => setViewMode("calendar")}
+              >
+                <Calendar className="h-4 w-4" />
+                Week Calendar
+              </Button>
+            </div>
+          }
+        >
+          <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <Select
+              label="Status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              options={[
+                { value: "ALL", label: "All Statuses" },
+                { value: "UNASSIGNED", label: "Unassigned" },
+                { value: "PROPOSED", label: "Proposed" },
+                { value: "NURSE_ACCEPTED", label: "Nurse Accepted" },
+                { value: "PATIENT_ACCEPTED", label: "Patient Accepted" },
+                { value: "CONFIRMED", label: "Confirmed" },
+                { value: "COMPLETED", label: "Completed" },
+                { value: "CANCELLED", label: "Cancelled" },
+              ]}
+            />
+            <Select
+              label="Nurse"
+              value={nurseFilter}
+              onChange={(e) => setNurseFilter(e.target.value)}
+              options={[
+                { value: "ALL", label: "All Nurses" },
+                { value: "UNASSIGNED", label: "Unassigned Only" },
+                ...nurses.map((n) => ({ value: String(n.id), label: n.full_name })),
+              ]}
+            />
+            <Select
+              label="Patient"
+              value={patientFilter}
+              onChange={(e) => setPatientFilter(e.target.value)}
+              options={[
+                { value: "ALL", label: "All Patients" },
+                ...uniquePatients.map(([id, name]) => ({ value: String(id), label: name })),
+              ]}
+            />
+            <Input label="From Date" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+            <Input label="To Date" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+          </div>
+
+          {loading ? (
+            <div className="space-y-3">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+            </div>
+          ) : filtered.length === 0 ? (
+            <EmptyState
+              title="No visits match your filters"
+              description="Try clearing the date range or status filter to see more visits."
+            />
+          ) : viewMode === "table" ? (
+            <div className="overflow-auto rounded-lg border border-slate-200 max-h-[500px]">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead className="sticky top-0 z-10 bg-slate-50 shadow-[inset_0_-1px_0_#E2E8F0]">
+                  <tr>
+                    <th className="px-3 py-3">Select</th>
+                    <th className="px-4 py-3">Patient</th>
+                    <th className="px-4 py-3">Date &amp; Time</th>
+                    <th className="px-4 py-3">Nurse</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Report</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 bg-white">
+                  {filtered.map((v) => (
+                    <tr key={v.id} className="hover:bg-slate-50/80">
+                      <td className="px-3 py-3">
+                        {v.status === "UNASSIGNED" ? (
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(v.id)}
+                            onChange={() => toggleSelect(v)}
+                            className="h-4 w-4 accent-teal-700"
+                          />
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-slate-900">
+                        {v.patient_name || `Patient #${v.patient_id}`}
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">
+                        {v.visit_date} • {v.visit_time}
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">{v.nurse_name || "Unassigned"}</td>
+                      <td className="px-4 py-3">
+                        <StatusChip status={v.status} />
+                        {v.status === "COMPLETED" && v.completed_at && (
+                          <span className="ml-2 text-xs text-slate-500">
+                            {new Date(v.completed_at).toLocaleDateString()}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        {v.status === "COMPLETED" ? (
+                          <Button variant="secondary" size="sm" onClick={() => setReportVisitId(v.id)}>
+                            View Report
+                          </Button>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-7">
+              {weekDays.map((day) => {
+                const dayVisits = filtered.filter((v) => v.visit_date === day);
+                return (
+                  <div key={day} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="mb-2 text-xs font-bold text-slate-600">{day}</div>
+                    {dayVisits.length === 0 ? (
+                      <div className="text-xs text-slate-400">No visits</div>
+                    ) : (
+                      <div className="space-y-2">
+                        {dayVisits.map((dv) => (
+                          <div key={dv.id} className="rounded-lg border border-slate-200 bg-white p-2 text-xs">
+                            <div className="font-semibold text-slate-900">{dv.patient_name}</div>
+                            <div className="text-slate-500">{dv.visit_time}</div>
+                            <div className="mt-1">
+                              <StatusChip status={dv.status} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
       </div>
 
-      <div className="card">
-        {error && <div className="error">{error}</div>}
-        {loading ? (
-          <div className="muted">Loading visits...</div>
-        ) : visits.length === 0 ? (
-          <div className="muted">No visits found.</div>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Patient</th>
-                <th>Nurse</th>
-                <th>Date</th>
-                <th>Time</th>
-                <th>Status</th>
-                <th>Handshake</th>
-                <th>Price</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visits.map((v) => (
-                <tr key={v.id}>
-                  <td>#{v.id}</td>
-                  <td>
-                    <Link href={`/admin/patients/${v.patient_id}`} style={{ color: "#0f766e" }}>
-                      Patient #{v.patient_id}
-                    </Link>
-                  </td>
-                  <td>{v.nurse_name || "Unassigned"}</td>
-                  <td>{v.visit_date}</td>
-                  <td>{v.visit_time}</td>
-                  <td><strong>{v.status}</strong></td>
-                  <td className="muted">
-                    Nurse: {v.nurse_accepted ? "Yes" : "No"} | Patient: {v.patient_accepted ? "Yes" : "No"}
-                  </td>
-                  <td>{v.price != null ? `Rs ${v.price}` : "-"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <Modal open={reportVisitId !== null} title={`Visit #${reportVisitId} Report`} onClose={() => setReportVisitId(null)}>
+        {reportVisitId !== null && (
+          <VisitReportCard visitId={reportVisitId} onClose={() => setReportVisitId(null)} />
         )}
-      </div>
-    </div>
+      </Modal>
+
+      <Toast open={toast.open} tone={toast.tone} message={toast.msg} onClose={() => setToast((t) => ({ ...t, open: false }))} />
+    </AppShell>
   );
 }

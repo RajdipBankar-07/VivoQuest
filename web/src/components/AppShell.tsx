@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  BarChart3,
   Bell,
   CalendarCheck,
   ClipboardList,
@@ -12,6 +13,7 @@ import {
   LogOut,
   Menu,
   ShoppingBag,
+  UserCheck,
   Users,
   X,
 } from "lucide-react";
@@ -57,17 +59,19 @@ export function VivoQuestLogo({ light = false }: { light?: boolean }) {
 export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
   admin: [
     {
-      group: "Operations",
+      group: "Dashboard",
       items: [
-        { label: "Patients", href: "/admin", icon: <Users className="h-4 w-4" /> },
-        { label: "All Visits", href: "/admin/visits", icon: <CalendarCheck className="h-4 w-4" /> },
+        { label: "Overview", href: "/admin", icon: <Home className="h-4 w-4" /> },
+        { label: "Patients", href: "/admin/patients", icon: <Users className="h-4 w-4" /> },
+        { label: "Visits & Assignment", href: "/admin/visits", icon: <CalendarCheck className="h-4 w-4" /> },
+        { label: "Nurses", href: "/admin/nurses", icon: <UserCheck className="h-4 w-4" /> },
       ],
     },
     {
-      group: "Store",
+      group: "Commerce & Insights",
       items: [
-        { label: "Manage Store", href: "/admin/store", icon: <ShoppingBag className="h-4 w-4" /> },
-        { label: "View Store", href: "/store", icon: <ShoppingBag className="h-4 w-4" /> },
+        { label: "Store", href: "/admin/store", icon: <ShoppingBag className="h-4 w-4" /> },
+        { label: "Reports", href: "/admin/reports", icon: <BarChart3 className="h-4 w-4" /> },
       ],
     },
   ],

@@ -1,261 +1,303 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import {
+  AlertTriangle,
+  CalendarCheck,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  FileText,
+  ShoppingBag,
+  Users,
+} from "lucide-react";
+import AppShell from "@/components/AppShell";
+import { Badge, Button, Card, EmptyState, Skeleton, StatCard, StatusChip } from "@/components/ui";
+import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
-interface PatientItem {
-  id: number;
-  care_patient_id: string;
-  name: string;
-  sex: string;
-  year_of_birth: number | null;
-  phone: string;
-  address: string;
-  created_at: string;
+interface OverviewData {
+  stats: {
+    total_patients: number;
+    plans_waiting_approval: number;
+    visits_today: number;
+    unassigned_visits: number;
+    confirmed_visits_this_week: number;
+    completed_visits_this_month: number;
+    store_clicks: number;
+  };
+  needs_attention: {
+    unassigned_visits: {
+      visit_id: number;
+      patient_id: number;
+      patient_name: string;
+      visit_date: string;
+      visit_time: string;
+    }[];
+    plans_waiting: {
+      plan_id: number;
+      patient_id: number;
+      patient_name: string;
+      created_at: string;
+    }[];
+    stale_proposed_visits: {
+      visit_id: number;
+      patient_id: number;
+      patient_name: string;
+      visit_date: string;
+      status: string;
+      updated_at: string;
+    }[];
+  };
+  recent_activity: {
+    id: number;
+    action: string;
+    message: string;
+    created_at: string;
+  }[];
 }
 
-export default function AdminPage() {
+export default function AdminOverviewPage() {
   const router = useRouter();
-  const [patients, setPatients] = useState<PatientItem[]>([]);
-  const [loadingList, setLoadingList] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
+  const [userName, setUserName] = useState("VivoQuest Admin");
+  const [data, setData] = useState<OverviewData | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
 
-  const [name, setName] = useState("");
-  const [ageOrYear, setAgeOrYear] = useState("");
-  const [ageMode, setAgeMode] = useState<"age" | "year">("age");
-  const [sex, setSex] = useState("female");
-  const [phone, setPhone] = useState("+91");
-  const [address, setAddress] = useState("");
-
-  const loadPatients = useCallback(async (token: string) => {
-    setLoadingList(true);
+  const loadOverview = useCallback(async (token: string) => {
+    setLoading(true);
+    setError("");
     try {
-      const res = await fetch(`${API_URL}/admin/patients`, {
+      const res = await fetch(`${API_URL}/admin/overview`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 401 || res.status === 403) {
-        localStorage.removeItem("vq_token");
-        router.replace("/login");
+        clearSessionAndRedirect(router);
         return;
       }
-      const data = await res.json();
       if (!res.ok) {
-        setError(data.detail || "Failed to load patients");
+        setError("Could not load overview statistics.");
         return;
       }
-      setPatients(data);
+      setData(await res.json());
     } catch {
-      setError("Could not reach backend");
+      setError("Could not connect to backend.");
     } finally {
-      setLoadingList(false);
+      setLoading(false);
     }
   }, [router]);
 
   useEffect(() => {
-    const token = localStorage.getItem("vq_token");
-    if (!token) {
+    const sess = getAdminSession();
+    if (!sess) {
       router.replace("/login");
       return;
     }
-    loadPatients(token);
-  }, [loadPatients, router]);
+    setUserName(sess.name);
+    loadOverview(sess.token);
+  }, [loadOverview, router]);
 
-  async function handleRegister(e: FormEvent) {
-    e.preventDefault();
-    const token = localStorage.getItem("vq_token");
-    if (!token) {
-      router.replace("/login");
-      return;
-    }
-    setError("");
-    setSuccess("");
-    setSubmitting(true);
-
-    const numVal = Number(ageOrYear);
-    const body = {
-      name,
-      sex,
-      phone,
-      address,
-      ...(ageMode === "age" ? { age: numVal } : { year_of_birth: numVal }),
-    };
-
-    try {
-      const res = await fetch(`${API_URL}/admin/patients`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "Failed to register patient");
-        return;
-      }
-      setSuccess(`Patient "${data.name}" registered (CARE ID: ${data.care_patient_id})`);
-      setName("");
-      setAgeOrYear("");
-      setPhone("+91");
-      setAddress("");
-      await loadPatients(token);
-    } catch {
-      setError("Could not reach backend");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  function handleLogout() {
-    localStorage.removeItem("vq_token");
-    localStorage.removeItem("vq_user");
-    router.replace("/login");
-  }
+  const stats = data?.stats;
+  const attention = data?.needs_attention;
+  const totalAttention =
+    (attention?.unassigned_visits?.length || 0) +
+    (attention?.plans_waiting?.length || 0) +
+    (attention?.stale_proposed_visits?.length || 0);
 
   return (
-    <div className="container">
-      <div className="header">
-        <div>
-          <h1>Admin — Patients</h1>
-          <div className="muted">Register patients in CARE EMR and view registered patients</div>
+    <AppShell
+      title="Admin Overview"
+      userName={userName}
+      role="admin"
+      unreadCount={totalAttention}
+      onLogout={() => clearSessionAndRedirect(router)}
+    >
+      {error && (
+        <div className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">
+          {error}
         </div>
-        <div style={{ display: "flex", gap: 10 }}>
-          <Link href="/admin/visits">
-            <button type="button" className="secondary">All Visits</button>
-          </Link>
-          <Link href="/admin/store">
-            <button type="button" className="secondary">Manage Store</button>
-          </Link>
-          <button type="button" className="secondary" onClick={handleLogout}>
-            Logout
-          </button>
-        </div>
-      </div>
+      )}
 
-      <div className="card">
-        <h2>Register Patient</h2>
-        {error && <div className="error">{error}</div>}
-        {success && <div className="success">{success}</div>}
-        <form onSubmit={handleRegister}>
-          <div className="grid">
-            <div>
-              <label htmlFor="name">Full Name</label>
-              <input
-                id="name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Asha Devi"
-                required
-              />
-            </div>
-            <div>
-              <label htmlFor="sex">Sex</label>
-              <select id="sex" value={sex} onChange={(e) => setSex(e.target.value)}>
-                <option value="female">Female</option>
-                <option value="male">Male</option>
-                <option value="non_binary">Non-binary</option>
-                <option value="transgender">Transgender</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="ageMode">Age / Year of Birth</label>
-              <div style={{ display: "flex", gap: 8 }}>
-                <select
-                  id="ageMode"
-                  value={ageMode}
-                  onChange={(e) => setAgeMode(e.target.value as "age" | "year")}
-                  style={{ width: "45%" }}
-                >
-                  <option value="age">Age</option>
-                  <option value="year">Birth Year</option>
-                </select>
-                <input
-                  type="number"
-                  value={ageOrYear}
-                  onChange={(e) => setAgeOrYear(e.target.value)}
-                  placeholder={ageMode === "age" ? "54" : "1972"}
-                  required
-                />
+      {loading ? (
+        <div className="space-y-6">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {Array.from({ length: 7 }).map((_, i) => (
+              <div key={i} className="rounded-xl border border-slate-200 bg-white p-5">
+                <Skeleton className="h-4 w-1/2" />
+                <Skeleton className="mt-3 h-8 w-1/3" />
               </div>
-            </div>
-            <div>
-              <label htmlFor="phone">Phone (+91...)</label>
-              <input
-                id="phone"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+919876543210"
-                required
-              />
-            </div>
+            ))}
+          </div>
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Card title="Needs Attention">
+              <Skeleton className="h-24 w-full" />
+            </Card>
+            <Card title="Recent Activity">
+              <Skeleton className="h-24 w-full" />
+            </Card>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {/* 7 Stat Cards */}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <StatCard label="Total Patients" value={stats?.total_patients ?? 0} icon={<Users className="h-5 w-5" />} />
+            <StatCard
+              label="Plans Waiting Approval"
+              value={stats?.plans_waiting_approval ?? 0}
+              icon={<FileText className="h-5 w-5" />}
+            />
+            <StatCard label="Visits Today" value={stats?.visits_today ?? 0} icon={<Clock className="h-5 w-5" />} />
+            <StatCard
+              label="Unassigned Visits"
+              value={stats?.unassigned_visits ?? 0}
+              icon={<AlertTriangle className="h-5 w-5" />}
+            />
+            <StatCard
+              label="Confirmed This Week"
+              value={stats?.confirmed_visits_this_week ?? 0}
+              icon={<CalendarCheck className="h-5 w-5" />}
+            />
+            <StatCard
+              label="Completed This Month"
+              value={stats?.completed_visits_this_month ?? 0}
+              icon={<CheckCircle2 className="h-5 w-5" />}
+            />
+            <StatCard label="Store Clicks" value={stats?.store_clicks ?? 0} icon={<ShoppingBag className="h-5 w-5" />} />
           </div>
 
-          <label htmlFor="address">Address</label>
-          <textarea
-            id="address"
-            rows={2}
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            placeholder="Street, City, Pincode"
-          />
+          <div className="grid gap-6 lg:grid-cols-2">
+            {/* Needs Attention */}
+            <Card
+              title="Needs Attention"
+              subtitle="Items waiting for assignment, doctor review, or patient/nurse response"
+              action={
+                <Link href="/admin/visits">
+                  <Button variant="secondary" size="sm">
+                    Open Visits
+                  </Button>
+                </Link>
+              }
+            >
+              {totalAttention === 0 ? (
+                <EmptyState
+                  icon={<CheckCircle2 className="h-6 w-6" />}
+                  title="Everything is on track"
+                  description="No unassigned visits, pending plans, or overdue proposals right now."
+                />
+              ) : (
+                <div className="space-y-4">
+                  {(attention?.unassigned_visits || []).length > 0 && (
+                    <div>
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="text-sm font-semibold text-slate-800">Unassigned Visits</span>
+                        <Badge tone="warning">{attention!.unassigned_visits.length}</Badge>
+                      </div>
+                      <ul className="space-y-2">
+                        {attention!.unassigned_visits.slice(0, 5).map((u) => (
+                          <li
+                            key={u.visit_id}
+                            className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm"
+                          >
+                            <div>
+                              <span className="font-semibold text-slate-900">{u.patient_name}</span>
+                              <span className="ml-2 text-slate-500">
+                                {u.visit_date} • {u.visit_time}
+                              </span>
+                            </div>
+                            <Link href="/admin/visits" className="font-semibold text-teal-700 hover:underline">
+                              Assign
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
-          <button type="submit" disabled={submitting}>
-            {submitting ? "Registering..." : "Register Patient"}
-          </button>
-        </form>
-      </div>
+                  {(attention?.plans_waiting || []).length > 0 && (
+                    <div>
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="text-sm font-semibold text-slate-800">Plans Waiting for Doctor</span>
+                        <Badge tone="info">{attention!.plans_waiting.length}</Badge>
+                      </div>
+                      <ul className="space-y-2">
+                        {attention!.plans_waiting.slice(0, 5).map((p) => (
+                          <li
+                            key={p.plan_id}
+                            className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm"
+                          >
+                            <div>
+                              <span className="font-semibold text-slate-900">{p.patient_name}</span>
+                              <span className="ml-2 text-slate-500">Draft Plan #{p.plan_id}</span>
+                            </div>
+                            <Link
+                              href={`/admin/patients/${p.patient_id}`}
+                              className="font-semibold text-teal-700 hover:underline"
+                            >
+                              View Patient
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
-      <div className="card">
-        <h2>Patients ({patients.length})</h2>
-        {loadingList ? (
-          <div className="muted">Loading patients...</div>
-        ) : patients.length === 0 ? (
-          <div className="muted">No patients registered yet.</div>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Name</th>
-                <th>Sex</th>
-                <th>Birth Year</th>
-                <th>Phone</th>
-                <th>Address</th>
-                <th>CARE ID</th>
-                <th>Files</th>
-              </tr>
-            </thead>
-            <tbody>
-              {patients.map((p) => (
-                <tr key={p.id}>
-                  <td>{p.id}</td>
-                  <td>
-                    <Link href={`/admin/patients/${p.id}`} style={{ color: "#0f766e", fontWeight: 500 }}>
-                      {p.name}
-                    </Link>
-                  </td>
-                  <td>{p.sex}</td>
-                  <td>{p.year_of_birth ?? "-"}</td>
-                  <td>{p.phone}</td>
-                  <td>{p.address || "-"}</td>
-                  <td className="muted">{p.care_patient_id}</td>
-                  <td>
-                    <Link href={`/admin/patients/${p.id}`} style={{ color: "#0f766e" }}>
-                      Open
-                    </Link>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-    </div>
+                  {(attention?.stale_proposed_visits || []).length > 0 && (
+                    <div>
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="text-sm font-semibold text-slate-800">
+                          Proposed &gt; 24 Hours Without Acceptance
+                        </span>
+                        <Badge tone="danger">{attention!.stale_proposed_visits.length}</Badge>
+                      </div>
+                      <ul className="space-y-2">
+                        {attention!.stale_proposed_visits.slice(0, 5).map((s) => (
+                          <li
+                            key={s.visit_id}
+                            className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50/50 px-3.5 py-2.5 text-sm"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-slate-900">{s.patient_name}</span>
+                              <span className="text-slate-600">{s.visit_date}</span>
+                              <StatusChip status={s.status} />
+                            </div>
+                            <Link href="/admin/visits" className="font-semibold text-teal-700 hover:underline">
+                              Check
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+            </Card>
+
+            {/* Recent Activity */}
+            <Card title="Recent Activity" subtitle="Latest actions recorded in the audit log">
+              {(data?.recent_activity || []).length === 0 ? (
+                <EmptyState
+                  icon={<ClipboardList className="h-6 w-6" />}
+                  title="No activity yet"
+                  description="Actions such as patient registration, plan approvals, and visit updates will appear here."
+                />
+              ) : (
+                <ul className="divide-y divide-slate-100">
+                  {data!.recent_activity.map((item) => (
+                    <li key={item.id} className="py-3 first:pt-0 last:pb-0">
+                      <p className="text-sm font-medium text-slate-800">{item.message}</p>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        {new Date(item.created_at).toLocaleString()}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          </div>
+        </div>
+      )}
+    </AppShell>
   );
 }

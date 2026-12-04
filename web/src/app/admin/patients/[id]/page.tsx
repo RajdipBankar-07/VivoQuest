@@ -3,29 +3,40 @@
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const MAX_BYTES = 10 * 1024 * 1024;
+import { ArrowLeft, Download, FileUp, ShieldAlert, UploadCloud } from "lucide-react";
+import AppShell from "@/components/AppShell";
+import SectionErrorBoundary from "@/components/SectionErrorBoundary";
+import {
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  Input,
+  Select,
+  Skeleton,
+  StatusChip,
+  Tabs,
+  Toast,
+} from "@/components/ui";
+import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
 
 interface PatientDetail {
   id: number;
   care_patient_id: string;
-  patient_user_id: number | null;
-  patient_user_email: string | null;
-  patient_user_name: string | null;
-  assigned_nurse_id: number | null;
-  price_per_visit: number | null;
-  total_price: number | null;
-  visit_count: number;
-  template_ids: number[];
   name: string;
   sex: string;
-  year_of_birth: number | null;
+  year_of_birth?: number;
   phone: string;
   address: string;
+  patient_user_id?: number | null;
+  assigned_nurse_id?: number | null;
+  price_per_visit?: number | null;
+  total_price?: number | null;
+  template_ids?: number[];
 }
 
-interface PatientFileItem {
+interface PatientFile {
   id: number;
   file_name: string;
   mime_type: string;
@@ -33,600 +44,747 @@ interface PatientFileItem {
   created_at: string;
 }
 
-interface CarePlanItem {
+interface CarePlanRow {
   id: number;
   file_id: number;
   status: string;
-  rejection_reason: string;
+  rejection_reason?: string;
   created_at: string;
 }
 
-interface NurseItem {
-  id: number;
-  email: string;
-  full_name: string;
-}
-
-interface PatientUserItem {
-  id: number;
-  email: string;
-  full_name: string;
-}
-
-interface VisitItem {
+interface VisitRow {
   id: number;
   visit_date: string;
   visit_time: string;
   status: string;
-  nurse_name: string;
-  price: number | null;
+  nurse_name?: string;
+  completed_at?: string | null;
+}
+
+interface UserOption {
+  id: number;
+  full_name: string;
+  email: string;
 }
 
 interface CareTemplateItem {
   id: number;
-  slug: string;
   name: string;
   description: string;
 }
 
-export default function PatientDetailPage() {
+interface FamilyRow {
+  consent_id: number;
+  family_user_id: number;
+  full_name: string;
+  email: string;
+  can_view_plan: boolean;
+  can_tick_reminders: boolean;
+  consented_at: string;
+}
+
+export default function AdminPatientDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const patientId = params.id;
+  const patientId = Number(params?.id);
+
+  const [userName, setUserName] = useState("VivoQuest Admin");
+  const [activeTab, setActiveTab] = useState("overview");
+  const [loading, setLoading] = useState(true);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
+    open: false,
+    msg: "",
+    tone: "success",
+  });
 
   const [patient, setPatient] = useState<PatientDetail | null>(null);
-  const [files, setFiles] = useState<PatientFileItem[]>([]);
-  const [plans, setPlans] = useState<CarePlanItem[]>([]);
-  const [nurses, setNurses] = useState<NurseItem[]>([]);
-  const [patientUsers, setPatientUsers] = useState<PatientUserItem[]>([]);
+  const [files, setFiles] = useState<PatientFile[]>([]);
+  const [plans, setPlans] = useState<CarePlanRow[]>([]);
+  const [visits, setVisits] = useState<VisitRow[]>([]);
+  const [patientUsers, setPatientUsers] = useState<UserOption[]>([]);
   const [templates, setTemplates] = useState<CareTemplateItem[]>([]);
+  const [family, setFamily] = useState<FamilyRow[]>([]);
+
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<number[]>([]);
-  const [visits, setVisits] = useState<VisitItem[]>([]);
-  const [selectedNurseId, setSelectedNurseId] = useState<string>("");
-  const [selectedPatientUserId, setSelectedPatientUserId] = useState<string>("");
-  const [pricePerVisit, setPricePerVisit] = useState<string>("");
-  const [totalPrice, setTotalPrice] = useState<string>("");
-
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [draftingFileId, setDraftingFileId] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
+  const [dragOver, setDragOver] = useState(false);
+  const [selectedUserId, setSelectedUserId] = useState("");
+  const [pricePerVisit, setPricePerVisit] = useState("");
 
-  const loadData = useCallback(async (token: string) => {
+  const [famName, setFamName] = useState("");
+  const [famEmail, setFamEmail] = useState("");
+  const [famTempPw, setFamTempPw] = useState("");
+  const [revokeTarget, setRevokeTarget] = useState<FamilyRow | null>(null);
+
+  const loadAll = useCallback(async (token: string) => {
+    setLoading(true);
+    setError("");
     try {
-      const [pRes, fRes, plRes, nRes, puRes, tRes, vRes] = await Promise.all([
-        fetch(`${API_URL}/admin/patients/${patientId}`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/patients/${patientId}/files`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/patients/${patientId}/plans`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/admin/nurses`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/admin/patient-users`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/care-templates`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/visits?patient_id=${patientId}`, { headers: { Authorization: `Bearer ${token}` } }),
+      const headers = { Authorization: `Bearer ${token}` };
+      const [pRes, fRes, plRes, puRes, tRes, vRes, famRes] = await Promise.all([
+        fetch(`${API_URL}/admin/patients/${patientId}`, { headers }),
+        fetch(`${API_URL}/patients/${patientId}/files`, { headers }),
+        fetch(`${API_URL}/patients/${patientId}/plans`, { headers }),
+        fetch(`${API_URL}/admin/patient-users`, { headers }),
+        fetch(`${API_URL}/care-templates`, { headers }),
+        fetch(`${API_URL}/visits?patient_id=${patientId}`, { headers }),
+        fetch(`${API_URL}/patients/${patientId}/family`, { headers }),
       ]);
       if (pRes.status === 401 || pRes.status === 403) {
-        localStorage.removeItem("vq_token");
-        router.replace("/login");
+        clearSessionAndRedirect(router);
         return;
       }
       if (!pRes.ok) {
-        setError("Patient not found");
+        setError("Patient not found.");
         return;
       }
       const pData: PatientDetail = await pRes.json();
       setPatient(pData);
-      setSelectedTemplateIds(pData.template_ids || []);
-      if (pData.assigned_nurse_id) setSelectedNurseId(String(pData.assigned_nurse_id));
-      if (pData.patient_user_id) setSelectedPatientUserId(String(pData.patient_user_id));
-      if (pData.price_per_visit != null) setPricePerVisit(String(pData.price_per_visit));
-      if (pData.total_price != null) setTotalPrice(String(pData.total_price));
+      setSelectedTemplateIds(Array.isArray(pData.template_ids) ? pData.template_ids : []);
+      setSelectedUserId(pData.patient_user_id ? String(pData.patient_user_id) : "");
+      setPricePerVisit(pData.price_per_visit ? String(pData.price_per_visit) : "");
+
       if (fRes.ok) setFiles(await fRes.json());
       if (plRes.ok) setPlans(await plRes.json());
-      if (nRes.ok) {
-        const nList: NurseItem[] = await nRes.json();
-        setNurses(nList);
-        if (!pData.assigned_nurse_id && nList.length > 0) setSelectedNurseId(String(nList[0].id));
-      }
-      if (puRes.ok) {
-        const puList: PatientUserItem[] = await puRes.json();
-        setPatientUsers(puList);
-        if (!pData.patient_user_id && puList.length > 0) setSelectedPatientUserId(String(puList[0].id));
-      }
+      if (puRes.ok) setPatientUsers(await puRes.json());
       if (tRes.ok) setTemplates(await tRes.json());
       if (vRes.ok) setVisits(await vRes.json());
+      if (famRes.ok) setFamily(await famRes.json());
     } catch {
-      setError("Could not reach backend");
+      setError("Could not load patient details.");
+    } finally {
+      setLoading(false);
     }
   }, [patientId, router]);
 
   useEffect(() => {
-    const token = localStorage.getItem("vq_token");
-    if (!token) {
+    const sess = getAdminSession();
+    if (!sess) {
       router.replace("/login");
       return;
     }
-    loadData(token);
-  }, [loadData, router]);
+    setUserName(sess.name);
+    if (patientId) loadAll(sess.token);
+  }, [loadAll, patientId, router]);
 
-  async function handleUpload(e: FormEvent) {
-    e.preventDefault();
-    if (!selectedFile) return;
-    if (selectedFile.size > MAX_BYTES) {
-      setError("File exceeds 10 MB limit");
-      return;
-    }
-    const token = localStorage.getItem("vq_token");
-    if (!token) return;
-    setError("");
-    setSuccess("");
-    setUploading(true);
-    const formData = new FormData();
-    formData.append("file", selectedFile);
+  function showToast(msg: string, tone: "success" | "error" = "success") {
+    setToast({ open: true, msg, tone });
+  }
+
+  async function handleSaveTemplates() {
+    if (busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("templates");
     try {
-      const res = await fetch(`${API_URL}/patients/${patientId}/files`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: formData,
+      const res = await fetch(`${API_URL}/patients/${patientId}/templates`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+        body: JSON.stringify({ template_ids: selectedTemplateIds }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "Upload failed");
-        return;
-      }
-      setSuccess(`Uploaded "${data.file_name}"`);
-      setSelectedFile(null);
-      await loadData(token);
-    } catch {
-      setError("Could not reach backend");
+      if (!res.ok) throw new Error("Failed to save care templates");
+      showToast("Care templates saved.");
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Save failed", "error");
     } finally {
-      setUploading(false);
+      setBusyKey(null);
     }
   }
 
-  async function handleDownload(fileId: number) {
-    const token = localStorage.getItem("vq_token");
-    if (!token) return;
-    setError("");
+  async function handleUploadFile(fileToUpload: File | null) {
+    if (!fileToUpload || busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("upload");
     try {
-      const res = await fetch(`${API_URL}/patients/${patientId}/files/${fileId}/download`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const fd = new FormData();
+      fd.append("file", fileToUpload);
+      const res = await fetch(`${API_URL}/patients/${patientId}/files`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sess.token}` },
+        body: fd,
       });
-      if (!res.ok) {
-        setError("Failed to download file");
-        return;
-      }
-      const blob = await res.blob();
-      window.open(URL.createObjectURL(blob), "_blank", "noopener,noreferrer");
-    } catch {
-      setError("Could not download file");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Upload failed");
+      setSelectedFile(null);
+      showToast(`Uploaded "${fileToUpload.name}" to CARE.`);
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Upload failed", "error");
+    } finally {
+      setBusyKey(null);
     }
+  }
+
+  async function handleDownloadFile(fileId: number, fileName: string) {
+    const sess = getAdminSession();
+    if (!sess) return;
+    const res = await fetch(`${API_URL}/patients/${patientId}/files/${fileId}/download`, {
+      headers: { Authorization: `Bearer ${sess.token}` },
+    });
+    if (!res.ok) {
+      showToast("Could not download file.", "error");
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   async function handleCreateDraft(fileId: number) {
-    const token = localStorage.getItem("vq_token");
-    if (!token) return;
-    setError("");
-    setSuccess("");
-    setDraftingFileId(fileId);
+    if (busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey(`draft-${fileId}`);
     try {
       const res = await fetch(`${API_URL}/patients/${patientId}/files/${fileId}/draft-plan`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${sess.token}` },
       });
       const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "Failed to create draft plan");
-        return;
-      }
-      setSuccess(`Draft plan #${data.id} created (status: ${data.status}).`);
-      await loadData(token);
-    } catch {
-      setError("Could not reach backend");
+      if (!res.ok) throw new Error(data.detail || "Could not create draft plan");
+      showToast(`Draft Plan #${data.id} created.`);
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Failed", "error");
     } finally {
-      setDraftingFileId(null);
+      setBusyKey(null);
     }
   }
 
   async function handleCreateVisits(planId: number) {
-    const token = localStorage.getItem("vq_token");
-    if (!token) return;
-    setError("");
-    setSuccess("");
-    setBusy(true);
+    if (busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey(`visits-${planId}`);
     try {
       const res = await fetch(`${API_URL}/admin/plans/${planId}/create-visits`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${sess.token}` },
       });
       const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "Failed to create visits");
-        return;
-      }
-      setSuccess(`Created ${data.length} UNASSIGNED visits from plan #${planId}.`);
-      await loadData(token);
-    } catch {
-      setError("Could not reach backend");
+      if (!res.ok) throw new Error(data.detail || "Could not create visits");
+      showToast(`Created ${Array.isArray(data) ? data.length : 0} scheduled visits.`);
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Failed", "error");
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   }
 
-  async function handleAssignNurse(e: FormEvent) {
+  async function handleLinkUser(e: FormEvent) {
     e.preventDefault();
-    const token = localStorage.getItem("vq_token");
-    if (!token || !selectedNurseId) return;
-    setError("");
-    setSuccess("");
-    setBusy(true);
-    try {
-      const res = await fetch(`${API_URL}/admin/patients/${patientId}/assign-nurse`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ nurse_id: Number(selectedNurseId) }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "Failed to assign nurse");
-        return;
-      }
-      if (data.proposed_count === 0) {
-        setSuccess("No visits created yet. Create visits first.");
-      } else {
-        setSuccess(`Nurse assigned. ${data.proposed_count} visits moved to PROPOSED.`);
-      }
-      await loadData(token);
-    } catch {
-      setError("Could not reach backend");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleLinkPatientUser(e: FormEvent) {
-    e.preventDefault();
-    const token = localStorage.getItem("vq_token");
-    if (!token || !selectedPatientUserId) return;
-    setError("");
-    setSuccess("");
-    setBusy(true);
+    if (!selectedUserId || busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("link-user");
     try {
       const res = await fetch(`${API_URL}/admin/patients/${patientId}/link-user`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ user_id: Number(selectedPatientUserId) }),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+        body: JSON.stringify({ user_id: Number(selectedUserId) }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "Failed to link patient login");
-        return;
-      }
-      setSuccess("Patient login linked.");
-      await loadData(token);
-    } catch {
-      setError("Could not reach backend");
+      if (!res.ok) throw new Error("Could not link login user");
+      showToast("Patient login linked.");
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Failed", "error");
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   }
 
-  async function handleSaveTemplates(e: FormEvent) {
+  async function handleInviteFamily(e: FormEvent) {
     e.preventDefault();
-    const token = localStorage.getItem("vq_token");
-    if (!token || busy) return;
-    setError("");
-    setSuccess("");
-    setBusy(true);
+    if (!famName.trim() || !famEmail.trim() || busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("invite-fam");
+    setFamTempPw("");
     try {
-      const res = await fetch(`${API_URL}/patients/${patientId}/templates`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ template_ids: selectedTemplateIds }),
+      const res = await fetch(`${API_URL}/patients/${patientId}/family`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+        body: JSON.stringify({ full_name: famName.trim(), email: famEmail.trim() }),
       });
-      if (!res.ok) {
-        setError("Failed to save care templates");
-        return;
-      }
-      setSuccess("Care templates updated.");
-      await loadData(token);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not add family member");
+      setFamTempPw(`Temporary password for ${data.email}: ${data.temporary_password}`);
+      setFamName("");
+      setFamEmail("");
+      showToast("Family member added.");
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Failed", "error");
     } finally {
-      setBusy(false);
+      setBusyKey(null);
+    }
+  }
+
+  async function handleRevokeFamily() {
+    if (!revokeTarget || busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("revoke-fam");
+    try {
+      const res = await fetch(`${API_URL}/patients/${patientId}/family/${revokeTarget.consent_id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${sess.token}` },
+      });
+      if (!res.ok) throw new Error("Could not revoke access");
+      setRevokeTarget(null);
+      showToast("Family access revoked.");
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Failed", "error");
+    } finally {
+      setBusyKey(null);
     }
   }
 
   async function handleSavePricing(e: FormEvent) {
     e.preventDefault();
-    const token = localStorage.getItem("vq_token");
-    if (!token) return;
-    setError("");
-    setSuccess("");
-    setBusy(true);
+    if (busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("pricing");
     try {
-      const body = {
-        price_per_visit: Number(pricePerVisit || 0),
-        total_price: totalPrice !== "" ? Number(totalPrice) : null,
-      };
       const res = await fetch(`${API_URL}/admin/patients/${patientId}/pricing`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+        body: JSON.stringify({ price_per_visit: Number(pricePerVisit) }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "Failed to update pricing");
-        return;
-      }
-      setSuccess(`Pricing saved: Rs ${data.price_per_visit}/visit, Total Rs ${data.total_price}.`);
-      await loadData(token);
-    } catch {
-      setError("Could not reach backend");
+      if (!res.ok) throw new Error(data.detail || "Could not update pricing");
+      showToast("Pricing updated.");
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Failed", "error");
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   }
 
+  const approvedPlan = plans.find((p) => p.status === "APPROVED");
+
   return (
-    <div className="container">
-      <div className="header">
-        <div>
-          <Link href="/admin" style={{ color: "#0f766e", fontSize: 14 }}>
-            &larr; Back to Patients
+    <AppShell
+      title={patient?.name || `Patient #${patientId}`}
+      userName={userName}
+      role="admin"
+      onLogout={() => clearSessionAndRedirect(router)}
+    >
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Link href="/admin/patients">
+              <Button variant="secondary" size="sm">
+                <ArrowLeft className="h-4 w-4" />
+                Patients
+              </Button>
+            </Link>
+            {patient?.care_patient_id && (
+              <Badge tone="neutral">CARE ID: {patient.care_patient_id.slice(0, 8)}…</Badge>
+            )}
+          </div>
+          <Link href="/admin/visits">
+            <Button variant="secondary" size="sm">
+              Assign Nurse / Visits
+            </Button>
           </Link>
-          <h1 style={{ marginTop: 8 }}>{patient ? patient.name : "Patient"}</h1>
-          {patient && (
-            <div className="muted">
-              Sex: {patient.sex} | Birth Year: {patient.year_of_birth ?? "-"} | Phone: {patient.phone} | CARE ID:{" "}
-              {patient.care_patient_id}
-            </div>
-          )}
         </div>
-        <Link href="/admin/visits">
-          <button type="button" className="secondary">All Visits</button>
-        </Link>
-      </div>
 
-      {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
+        {error && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">
+            {error}
+          </div>
+        )}
 
-      <div className="card">
-        <h2>Upload Discharge Summary</h2>
-        <p className="muted" style={{ marginBottom: 12 }}>
-          Accepted formats: PDF, JPG, PNG, WEBP (max 10 MB).
-        </p>
-        <form onSubmit={handleUpload}>
-          <input
-            type="file"
-            accept=".pdf,.jpg,.jpeg,.png,.webp"
-            onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
-            required
-          />
-          <button type="submit" disabled={uploading || !selectedFile}>
-            {uploading ? "Please wait..." : "Upload File"}
-          </button>
-        </form>
-      </div>
-
-      <div className="card">
-        <h2>Uploaded Files ({files.length})</h2>
-        {files.length === 0 ? (
-          <div className="muted">No files uploaded yet.</div>
+        {loading ? (
+          <Card title="Loading Patient">
+            <Skeleton className="h-32 w-full" />
+          </Card>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>File Name</th>
-                <th>Type</th>
-                <th>Size</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {files.map((f) => (
-                <tr key={f.id}>
-                  <td>{f.file_name}</td>
-                  <td>{f.mime_type}</td>
-                  <td>{(f.size_bytes / 1024).toFixed(1)} KB</td>
-                  <td style={{ display: "flex", gap: 8 }}>
-                    <button type="button" className="secondary" onClick={() => handleDownload(f.id)}>
-                      View / Download
-                    </button>
-                    <button
-                      type="button"
-                      disabled={draftingFileId === f.id}
-                      onClick={() => handleCreateDraft(f.id)}
+          <>
+            <Tabs
+              tabs={[
+                { key: "overview", label: "Overview" },
+                { key: "files", label: `Discharge Files (${files.length})` },
+                { key: "plan", label: `Care Plan (${plans.length})` },
+                { key: "visits", label: `Visits (${visits.length})` },
+                { key: "family", label: "Family & Login" },
+                { key: "pricing", label: "Pricing" },
+              ]}
+              activeKey={activeTab}
+              onChange={setActiveTab}
+            />
+
+            {activeTab === "overview" && (
+              <SectionErrorBoundary title="Overview">
+                <div className="grid gap-6 lg:grid-cols-2">
+                  <Card title="Patient Details">
+                    <dl className="space-y-2.5 text-[15px]">
+                      <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
+                        <dt className="text-slate-500">Name</dt>
+                        <dd className="font-semibold text-slate-900">{patient?.name || "—"}</dd>
+                      </div>
+                      <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
+                        <dt className="text-slate-500">Sex / Birth Year</dt>
+                        <dd className="font-medium capitalize text-slate-900">
+                          {patient?.sex || "—"} / {patient?.year_of_birth ?? "—"}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
+                        <dt className="text-slate-500">Phone</dt>
+                        <dd className="font-medium text-slate-900">{patient?.phone || "—"}</dd>
+                      </div>
+                      <div className="flex justify-between gap-4">
+                        <dt className="text-slate-500">Address</dt>
+                        <dd className="text-right font-medium text-slate-900">{patient?.address || "—"}</dd>
+                      </div>
+                    </dl>
+                  </Card>
+
+                  <Card title="Care Templates" subtitle="Condition-based visit checklists for the nurse app">
+                    <div className="space-y-2.5">
+                      {templates.map((t) => (
+                        <label
+                          key={t.id}
+                          className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-3 hover:bg-slate-50"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedTemplateIds.includes(t.id)}
+                            onChange={(e) =>
+                              setSelectedTemplateIds((prev) =>
+                                e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id)
+                              )
+                            }
+                            className="mt-1 h-4 w-4 accent-teal-700"
+                          />
+                          <div>
+                            <div className="text-sm font-semibold text-slate-900">{t.name}</div>
+                            <div className="text-xs text-slate-500">{t.description}</div>
+                          </div>
+                        </label>
+                      ))}
+                    </div>
+                    <div className="mt-4">
+                      <Button
+                        variant="primary"
+                        loading={busyKey === "templates"}
+                        loadingText="Please wait..."
+                        onClick={handleSaveTemplates}
+                      >
+                        Save Care Templates
+                      </Button>
+                    </div>
+                  </Card>
+                </div>
+              </SectionErrorBoundary>
+            )}
+
+            {activeTab === "files" && (
+              <SectionErrorBoundary title="Discharge Files">
+                <div className="space-y-6">
+                  <Card title="Upload Discharge Summary" subtitle="Drag and drop a PDF, JPG, or PNG file (stored in CARE)">
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setDragOver(true);
+                      }}
+                      onDragLeave={() => setDragOver(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDragOver(false);
+                        const dropped = e.dataTransfer.files?.[0];
+                        if (dropped) {
+                          setSelectedFile(dropped);
+                          handleUploadFile(dropped);
+                        }
+                      }}
+                      className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition-colors ${
+                        dragOver ? "border-teal-600 bg-teal-50/50" : "border-slate-300 bg-slate-50/70"
+                      }`}
                     >
-                      {draftingFileId === f.id ? "Please wait..." : "Create Draft Plan"}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+                      <UploadCloud className="mb-2 h-8 w-8 text-teal-700" />
+                      <p className="text-sm font-semibold text-slate-800">
+                        {selectedFile ? selectedFile.name : "Drop discharge summary here, or choose a file"}
+                      </p>
+                      <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
+                        <input
+                          type="file"
+                          accept=".pdf,.jpg,.jpeg,.png"
+                          onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                          className="text-sm text-slate-600"
+                        />
+                        <Button
+                          variant="primary"
+                          disabled={!selectedFile}
+                          loading={busyKey === "upload"}
+                          loadingText="Please wait..."
+                          onClick={() => handleUploadFile(selectedFile)}
+                        >
+                          <FileUp className="h-4 w-4" />
+                          Upload File
+                        </Button>
+                      </div>
+                    </div>
+                  </Card>
 
-      <div className="card">
-        <h2>Care Plans ({plans.length})</h2>
-        {!plans.some((pl) => pl.status === "APPROVED") && (
-          <div className="muted" style={{ marginBottom: 10 }}>
-            Create visits needs an approved plan. Waiting for doctor approval.
-          </div>
-        )}
-        {plans.length === 0 ? (
-          <div className="muted">No plans created yet.</div>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Plan ID</th>
-                <th>Status</th>
-                <th>Rejection Reason</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {plans.map((pl) => (
-                <tr key={pl.id}>
-                  <td>#{pl.id}</td>
-                  <td><strong>{pl.status}</strong></td>
-                  <td>{pl.rejection_reason || "-"}</td>
-                  <td>
-                    {pl.status === "APPROVED" ? (
-                      <button type="button" disabled={busy} onClick={() => handleCreateVisits(pl.id)}>
-                        {busy ? "Please wait..." : "Create Visits"}
-                      </button>
+                  <Card title="Uploaded Files">
+                    {files.length === 0 ? (
+                      <EmptyState title="No files uploaded" description="Upload a discharge summary above to get started." />
                     ) : (
-                      <span className="muted">Waiting for doctor approval</span>
+                      <ul className="divide-y divide-slate-200">
+                        {files.map((f) => (
+                          <li key={f.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                            <div>
+                              <div className="font-semibold text-slate-900">{f.file_name}</div>
+                              <div className="text-xs text-slate-500">
+                                {f.mime_type} • {Math.round(f.size_bytes / 1024)} KB •{" "}
+                                {new Date(f.created_at).toLocaleString()}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <Button variant="secondary" size="sm" onClick={() => handleDownloadFile(f.id, f.file_name)}>
+                                <Download className="h-4 w-4" />
+                                View
+                              </Button>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                loading={busyKey === `draft-${f.id}`}
+                                loadingText="Please wait..."
+                                onClick={() => handleCreateDraft(f.id)}
+                              >
+                                Create Draft Plan
+                              </Button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
                     )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+                  </Card>
+                </div>
+              </SectionErrorBoundary>
+            )}
 
-      <div className="grid">
-        <div className="card">
-          <h2>Link Patient Login</h2>
-          <div className="muted" style={{ marginBottom: 10 }}>
-            Currently linked:{" "}
-            {patient?.patient_user_email
-              ? `${patient.patient_user_name} (${patient.patient_user_email})`
-              : "Not linked yet"}
-          </div>
-          <form onSubmit={handleLinkPatientUser}>
-            <label htmlFor="patientUserSelect">Patient Login</label>
-            <select
-              id="patientUserSelect"
-              value={selectedPatientUserId}
-              onChange={(e) => setSelectedPatientUserId(e.target.value)}
-              required
-            >
-              {patientUsers.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.full_name} ({u.email})
-                </option>
-              ))}
-            </select>
-            <button type="submit" disabled={busy || patientUsers.length === 0}>
-              {busy ? "Please wait..." : "Save Patient Login"}
-            </button>
-          </form>
-        </div>
+            {activeTab === "plan" && (
+              <SectionErrorBoundary title="Care Plan">
+                <Card title="Care Plans" subtitle="Draft plans are reviewed and approved by a doctor">
+                  {plans.length === 0 ? (
+                    <EmptyState
+                      title="No care plans yet"
+                      description="Go to the Discharge Files tab and click Create Draft Plan on an uploaded file."
+                    />
+                  ) : (
+                    <ul className="divide-y divide-slate-200">
+                      {plans.map((pl) => (
+                        <li key={pl.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                          <div className="flex items-center gap-3">
+                            <span className="font-semibold text-slate-900">Plan #{pl.id}</span>
+                            <StatusChip status={pl.status} />
+                            <span className="text-xs text-slate-500">
+                              Created {new Date(pl.created_at).toLocaleString()}
+                            </span>
+                          </div>
+                          <Link href={`/doctor/plans/${pl.id}`}>
+                            <Button variant="secondary" size="sm">
+                              Doctor Review Link
+                            </Button>
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
+              </SectionErrorBoundary>
+            )}
 
-        <div className="card">
-          <h2>Assign Nurse</h2>
-          <form onSubmit={handleAssignNurse}>
-            <label htmlFor="nurseSelect">Nurse</label>
-            <select
-              id="nurseSelect"
-              value={selectedNurseId}
-              onChange={(e) => setSelectedNurseId(e.target.value)}
-              required
-            >
-              {nurses.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.full_name} ({n.email})
-                </option>
-              ))}
-            </select>
-            <button type="submit" disabled={busy || nurses.length === 0}>
-              {busy ? "Please wait..." : "Assign Nurse & Propose Visits"}
-            </button>
-          </form>
-        </div>
-
-        <div className="card">
-          <h2>Pricing ({visits.length} visits)</h2>
-          <form onSubmit={handleSavePricing}>
-            <label htmlFor="ppv">Price per Visit (Rs)</label>
-            <input
-              id="ppv"
-              type="number"
-              min={0}
-              value={pricePerVisit}
-              onChange={(e) => {
-                const v = e.target.value;
-                setPricePerVisit(v);
-                if (v !== "") setTotalPrice(String(Number(v) * visits.length));
-              }}
-              required
-            />
-            <label htmlFor="tot">Total Price (Rs)</label>
-            <input
-              id="tot"
-              type="number"
-              min={0}
-              value={totalPrice}
-              onChange={(e) => setTotalPrice(e.target.value)}
-            />
-            <button type="submit" disabled={busy}>
-              {busy ? "Please wait..." : "Save Pricing"}
-            </button>
-          </form>
-        </div>
-      </div>
-
-      <div className="card">
-        <h2>Care Templates (Visit Form)</h2>
-        <div className="muted" style={{ marginBottom: 10 }}>
-          If none selected, the nurse gets the General template.
-        </div>
-        <form onSubmit={handleSaveTemplates}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 8, marginBottom: 12 }}>
-            {templates.map((t) => (
-              <label key={t.id} style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 400 }}>
-                <input
-                  type="checkbox"
-                  checked={selectedTemplateIds.includes(t.id)}
-                  onChange={(e) =>
-                    setSelectedTemplateIds((prev) =>
-                      e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id)
-                    )
+            {activeTab === "visits" && (
+              <SectionErrorBoundary title="Visits">
+                <Card
+                  title="Scheduled Visits"
+                  subtitle="Create visits once a care plan is APPROVED"
+                  action={
+                    approvedPlan ? (
+                      <Button
+                        variant="primary"
+                        loading={busyKey === `visits-${approvedPlan.id}`}
+                        loadingText="Please wait..."
+                        onClick={() => handleCreateVisits(approvedPlan.id)}
+                      >
+                        Create Visits from Plan #{approvedPlan.id}
+                      </Button>
+                    ) : undefined
                   }
-                  style={{ width: "auto", marginBottom: 0 }}
-                />
-                <span><strong>{t.name}</strong></span>
-              </label>
-            ))}
-          </div>
-          <button type="submit" disabled={busy}>
-            {busy ? "Please wait..." : "Save Care Templates"}
-          </button>
-        </form>
-      </div>
+                >
+                  {visits.length === 0 ? (
+                    <EmptyState
+                      title="No visits created"
+                      description={
+                        approvedPlan
+                          ? "Click Create Visits above to generate the visit schedule."
+                          : "Visits can be created once a doctor approves a care plan."
+                      }
+                    />
+                  ) : (
+                    <ul className="divide-y divide-slate-200">
+                      {visits.map((v) => (
+                        <li key={v.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                          <div>
+                            <span className="font-semibold text-slate-900">
+                              Visit #{v.id} — {v.visit_date} at {v.visit_time}
+                            </span>
+                            <div className="text-sm text-slate-500">
+                              Nurse: {v.nurse_name || "Unassigned"}
+                              {v.status === "COMPLETED" && v.completed_at
+                                ? ` • Completed ${new Date(v.completed_at).toLocaleDateString()}`
+                                : ""}
+                            </div>
+                          </div>
+                          <StatusChip status={v.status} />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
+              </SectionErrorBoundary>
+            )}
 
-      <div className="card">
-        <h2>Patient Visits ({visits.length})</h2>
-        {visits.length === 0 ? (
-          <div className="muted">No visits scheduled yet.</div>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Time</th>
-                <th>Nurse</th>
-                <th>Status</th>
-                <th>Price</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visits.map((v) => (
-                <tr key={v.id}>
-                  <td>{v.visit_date}</td>
-                  <td>{v.visit_time}</td>
-                  <td>{v.nurse_name || "Unassigned"}</td>
-                  <td><strong>{v.status}</strong></td>
-                  <td>{v.price != null ? `Rs ${v.price}` : "-"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+            {activeTab === "family" && (
+              <SectionErrorBoundary title="Family and Login">
+                <div className="grid gap-6 lg:grid-cols-2">
+                  <Card title="Link Patient Login" subtitle="Connect this patient record to a patient user account">
+                    <form onSubmit={handleLinkUser} className="space-y-4">
+                      <Select
+                        label="Patient User Account"
+                        value={selectedUserId}
+                        onChange={(e) => setSelectedUserId(e.target.value)}
+                        options={[
+                          { value: "", label: "Select patient user..." },
+                          ...patientUsers.map((u) => ({ value: String(u.id), label: `${u.full_name} (${u.email})` })),
+                        ]}
+                      />
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        disabled={!selectedUserId}
+                        loading={busyKey === "link-user"}
+                        loadingText="Please wait..."
+                      >
+                        Link Patient Login
+                      </Button>
+                    </form>
+                  </Card>
+
+                  <Card title={`Family Members (${family.length}/6)`} subtitle="Invite or revoke read-only family access">
+                    {famTempPw && (
+                      <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900">
+                        {famTempPw}
+                      </div>
+                    )}
+                    <form onSubmit={handleInviteFamily} className="mb-5 space-y-3">
+                      <Input label="Family Member Name" value={famName} onChange={(e) => setFamName(e.target.value)} required />
+                      <Input label="Email" type="email" value={famEmail} onChange={(e) => setFamEmail(e.target.value)} required />
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        disabled={family.length >= 6}
+                        loading={busyKey === "invite-fam"}
+                        loadingText="Please wait..."
+                      >
+                        Add Family Member
+                      </Button>
+                    </form>
+
+                    {family.length === 0 ? (
+                      <EmptyState title="No family members" description="Add up to 6 family members with read-only access." />
+                    ) : (
+                      <ul className="divide-y divide-slate-200">
+                        {family.map((f) => (
+                          <li key={f.consent_id} className="flex items-center justify-between gap-3 py-2.5">
+                            <div>
+                              <div className="font-semibold text-slate-900">{f.full_name}</div>
+                              <div className="text-xs text-slate-500">{f.email}</div>
+                            </div>
+                            <Button variant="danger" size="sm" onClick={() => setRevokeTarget(f)}>
+                              <ShieldAlert className="h-4 w-4" />
+                              Revoke
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Card>
+                </div>
+              </SectionErrorBoundary>
+            )}
+
+            {activeTab === "pricing" && (
+              <SectionErrorBoundary title="Pricing">
+                <Card title="Visit Pricing" subtitle="Set per-visit fee in rupees; total updates automatically">
+                  <div className="mb-4 grid gap-4 sm:grid-cols-3">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                      <div className="text-xs font-semibold uppercase text-slate-500">Per Visit</div>
+                      <div className="mt-1 text-xl font-bold text-slate-900">
+                        {patient?.price_per_visit ? `₹${patient.price_per_visit}` : "Not set"}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                      <div className="text-xs font-semibold uppercase text-slate-500">Scheduled Visits</div>
+                      <div className="mt-1 text-xl font-bold text-slate-900">{visits.length}</div>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                      <div className="text-xs font-semibold uppercase text-slate-500">Total Package</div>
+                      <div className="mt-1 text-xl font-bold text-teal-700">
+                        {patient?.total_price ? `₹${patient.total_price}` : "—"}
+                      </div>
+                    </div>
+                  </div>
+                  <form onSubmit={handleSavePricing} className="flex flex-wrap items-end gap-3">
+                    <div className="w-56">
+                      <Input
+                        label="Price per Visit (₹)"
+                        type="number"
+                        min={1}
+                        value={pricePerVisit}
+                        onChange={(e) => setPricePerVisit(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <Button type="submit" variant="primary" loading={busyKey === "pricing"} loadingText="Please wait...">
+                      Save Pricing
+                    </Button>
+                  </form>
+                </Card>
+              </SectionErrorBoundary>
+            )}
+          </>
         )}
       </div>
-    </div>
+
+      <ConfirmDialog
+        open={!!revokeTarget}
+        title="Revoke Family Access?"
+        message={`${revokeTarget?.full_name || "This family member"} will immediately lose access to visits and reports.`}
+        confirmLabel="Revoke Access"
+        danger
+        loading={busyKey === "revoke-fam"}
+        onConfirm={handleRevokeFamily}
+        onCancel={() => setRevokeTarget(null)}
+      />
+
+      <Toast open={toast.open} tone={toast.tone} message={toast.msg} onClose={() => setToast((t) => ({ ...t, open: false }))} />
+    </AppShell>
   );
 }

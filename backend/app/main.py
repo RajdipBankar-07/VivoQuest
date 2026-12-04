@@ -381,6 +381,17 @@ def list_patients(
         except httpx.HTTPError:
             care_data = {"name": "(CARE unavailable)", "gender": "", "phone_number": "", "address": ""}
 
+        yob = care_data.get("year_of_birth")
+        age = (datetime.now(timezone.utc).year - yob) if isinstance(yob, int) else None
+        latest_plan = db.query(CarePlan).filter(CarePlan.patient_id == row.id).order_by(CarePlan.id.desc()).first()
+        nurse_user = db.query(User).filter(User.id == row.assigned_nurse_id).first() if row.assigned_nurse_id else None
+        today_str = datetime.now(timezone.utc).date().isoformat()
+        next_visit = (
+            db.query(Visit)
+            .filter(Visit.patient_id == row.id, Visit.visit_date >= today_str, Visit.status != "CANCELLED")
+            .order_by(Visit.visit_date.asc(), Visit.id.asc())
+            .first()
+        )
         items.append(
             {
                 "id": row.id,
@@ -389,9 +400,14 @@ def list_patients(
                 "created_at": row.created_at.isoformat(),
                 "name": care_data.get("name", ""),
                 "sex": care_data.get("gender", ""),
-                "year_of_birth": care_data.get("year_of_birth"),
+                "year_of_birth": yob,
+                "age": age,
                 "phone": care_data.get("phone_number", ""),
                 "address": care_data.get("address", ""),
+                "latest_plan_status": latest_plan.status if latest_plan else None,
+                "assigned_nurse_name": nurse_user.full_name if nurse_user else None,
+                "next_visit_date": next_visit.visit_date if next_visit else None,
+                "next_visit_status": next_visit.status if next_visit else None,
             }
         )
 
@@ -1018,7 +1034,27 @@ def list_nurses(
         .filter(User.role_id == nurse_role.id, User.is_active.is_(True))
         .all()
     )
-    return [{"id": n.id, "email": n.email, "full_name": n.full_name} for n in nurses]
+    today_d = datetime.now(timezone.utc).date()
+    week_start = (today_d - timedelta(days=today_d.weekday())).isoformat()
+    week_end = (today_d + timedelta(days=6 - today_d.weekday())).isoformat()
+    today_s = today_d.isoformat()
+    out = []
+    for n in nurses:
+        v_today = db.query(Visit).filter(Visit.nurse_id == n.id, Visit.visit_date == today_s, Visit.status != "CANCELLED").count()
+        v_week = db.query(Visit).filter(
+            Visit.nurse_id == n.id,
+            Visit.visit_date >= week_start,
+            Visit.visit_date <= week_end,
+            Visit.status != "CANCELLED",
+        ).count()
+        out.append({
+            "id": n.id,
+            "email": n.email,
+            "full_name": n.full_name,
+            "visits_today": v_today,
+            "visits_this_week": v_week,
+        })
+    return out
 
 
 @app.get("/admin/patient-users")
@@ -3131,3 +3167,237 @@ def admin_update_store_product(
         ip_address=request.client.host if request.client else "",
     )
     return _serialize_product(p, click_count=click_count)
+
+
+# ---------------------------------------------------------------------------
+# Phase 10C: Admin Overview, Reports, and Store Image Upload
+# ---------------------------------------------------------------------------
+
+STORE_IMAGE_DIR = Path(__file__).resolve().parent.parent / "uploads" / "store_images"
+STORE_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _friendly_audit_message(entry: AuditLog, user_name: str) -> str:
+    actor = user_name or "System"
+    a = entry.action
+    if a == "patient_created":
+        return f"{actor} registered a new patient ({entry.resource})."
+    if a == "file_uploaded":
+        return f"{actor} uploaded a discharge file ({entry.resource})."
+    if a == "draft_plan_created":
+        return f"{actor} created a draft care plan ({entry.resource})."
+    if a == "plan_approved":
+        return f"{actor} approved care plan ({entry.resource})."
+    if a == "plan_rejected":
+        return f"{actor} rejected care plan ({entry.resource})."
+    if a == "visits_created":
+        return f"{actor} created scheduled visits ({entry.resource})."
+    if a == "nurse_assigned":
+        return f"{actor} assigned a nurse to patient visits ({entry.resource})."
+    if a == "visit_accepted":
+        return f"{actor} accepted a visit ({entry.resource})."
+    if a == "visit_time_proposed":
+        return f"{actor} proposed a new visit time ({entry.resource})."
+    if a == "visit_report_submitted":
+        return f"{actor} submitted a visit report ({entry.resource})."
+    if a == "product_created":
+        return f"{actor} added a store product ({entry.resource})."
+    if a == "product_updated":
+        return f"{actor} updated a store product ({entry.resource})."
+    if a == "login_success":
+        return f"{actor} signed in."
+    if a == "login_rate_limited":
+        return f"Login rate limit triggered ({entry.details})."
+    return f"{actor} performed {a.replace('_', ' ')} ({entry.resource})."
+
+
+def _patient_name_map(db: Session, patient_ids: set[int]) -> dict[int, str]:
+    names: dict[int, str] = {}
+    if not patient_ids:
+        return names
+    rows = db.query(Patient).filter(Patient.id.in_(list(patient_ids))).all()
+    for p in rows:
+        try:
+            names[p.id] = care_client.get_patient(p.care_patient_id).get("name") or f"Patient #{p.id}"
+        except httpx.HTTPError:
+            names[p.id] = f"Patient #{p.id}"
+    return names
+
+
+@app.get("/admin/overview")
+def admin_overview(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only overview statistics, needs-attention items, and recent activity."""
+    now = datetime.now(timezone.utc)
+    today_d = now.date()
+    today_s = today_d.isoformat()
+    week_start = (today_d - timedelta(days=today_d.weekday())).isoformat()
+    week_end = (today_d + timedelta(days=6 - today_d.weekday())).isoformat()
+    month_prefix = today_d.strftime("%Y-%m")
+    stale_cutoff = now - timedelta(hours=24)
+
+    total_patients = db.query(Patient).count()
+    plans_waiting = db.query(CarePlan).filter(CarePlan.status == "DRAFT").order_by(CarePlan.id.desc()).all()
+    visits_today = db.query(Visit).filter(Visit.visit_date == today_s, Visit.status != "CANCELLED").count()
+    unassigned_rows = db.query(Visit).filter(Visit.status == "UNASSIGNED").order_by(Visit.visit_date.asc()).all()
+    confirmed_week = db.query(Visit).filter(
+        Visit.status == "CONFIRMED",
+        Visit.visit_date >= week_start,
+        Visit.visit_date <= week_end,
+    ).count()
+    completed_month = db.query(Visit).filter(
+        Visit.status == "COMPLETED",
+        Visit.visit_date.startswith(month_prefix),
+    ).count()
+    store_clicks = db.query(ProductClick).count()
+
+    stale_rows = (
+        db.query(Visit)
+        .filter(
+            Visit.status.in_(["PROPOSED", "NURSE_ACCEPTED", "PATIENT_ACCEPTED"]),
+            Visit.updated_at <= stale_cutoff,
+        )
+        .order_by(Visit.updated_at.asc())
+        .all()
+    )
+
+    pids = {v.patient_id for v in unassigned_rows} | {p.patient_id for p in plans_waiting} | {v.patient_id for v in stale_rows}
+    pnames = _patient_name_map(db, pids)
+
+    audit_rows = db.query(AuditLog).order_by(AuditLog.id.desc()).limit(15).all()
+    user_ids = {a.user_id for a in audit_rows if a.user_id}
+    users_by_id = {u.id: u.full_name for u in db.query(User).filter(User.id.in_(list(user_ids))).all()} if user_ids else {}
+
+    return {
+        "stats": {
+            "total_patients": total_patients,
+            "plans_waiting_approval": len(plans_waiting),
+            "visits_today": visits_today,
+            "unassigned_visits": len(unassigned_rows),
+            "confirmed_visits_this_week": confirmed_week,
+            "completed_visits_this_month": completed_month,
+            "store_clicks": store_clicks,
+        },
+        "needs_attention": {
+            "unassigned_visits": [
+                {
+                    "visit_id": v.id,
+                    "patient_id": v.patient_id,
+                    "patient_name": pnames.get(v.patient_id, f"Patient #{v.patient_id}"),
+                    "visit_date": v.visit_date,
+                    "visit_time": v.visit_time,
+                }
+                for v in unassigned_rows[:20]
+            ],
+            "plans_waiting": [
+                {
+                    "plan_id": p.id,
+                    "patient_id": p.patient_id,
+                    "patient_name": pnames.get(p.patient_id, f"Patient #{p.patient_id}"),
+                    "created_at": p.created_at.isoformat(),
+                }
+                for p in plans_waiting[:20]
+            ],
+            "stale_proposed_visits": [
+                {
+                    "visit_id": v.id,
+                    "patient_id": v.patient_id,
+                    "patient_name": pnames.get(v.patient_id, f"Patient #{v.patient_id}"),
+                    "visit_date": v.visit_date,
+                    "status": v.status,
+                    "updated_at": v.updated_at.isoformat(),
+                }
+                for v in stale_rows[:20]
+            ],
+        },
+        "recent_activity": [
+            {
+                "id": a.id,
+                "action": a.action,
+                "message": _friendly_audit_message(a, users_by_id.get(a.user_id, "") if a.user_id else ""),
+                "created_at": a.created_at.isoformat(),
+            }
+            for a in audit_rows
+        ],
+    }
+
+
+@app.get("/admin/reports")
+def admin_reports(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only analytics for Recharts: visits/week, store clicks/product, new patients/month."""
+    visits = db.query(Visit).all()
+    by_week: dict[str, dict] = {}
+    for v in visits:
+        try:
+            d = datetime.strptime(v.visit_date, "%Y-%m-%d").date()
+            iso = d.isocalendar()
+            wk = f"{iso.year}-W{iso.week:02d}"
+        except ValueError:
+            wk = "Unknown"
+        bucket = by_week.setdefault(
+            wk,
+            {"week": wk, "COMPLETED": 0, "CONFIRMED": 0, "PROPOSED": 0, "UNASSIGNED": 0, "CANCELLED": 0},
+        )
+        st = v.status if v.status in bucket else "PROPOSED"
+        bucket[st] += 1
+
+    products = db.query(Product).order_by(Product.id.asc()).all()
+    clicks_by_pid = dict(
+        db.query(ProductClick.product_id, func.count(ProductClick.id))
+        .group_by(ProductClick.product_id)
+        .all()
+    )
+    store_clicks = [
+        {"name": p.name[:22], "clicks": int(clicks_by_pid.get(p.id, 0))}
+        for p in products
+    ]
+
+    patients = db.query(Patient).all()
+    by_month: dict[str, int] = {}
+    for p in patients:
+        m = p.created_at.strftime("%Y-%m")
+        by_month[m] = by_month.get(m, 0) + 1
+
+    return {
+        "visits_per_week": [by_week[k] for k in sorted(by_week.keys())],
+        "store_clicks_by_product": store_clicks,
+        "new_patients_per_month": [{"month": m, "count": by_month[m]} for m in sorted(by_month.keys())],
+    }
+
+
+@app.post("/admin/store/upload-image", status_code=status.HTTP_201_CREATED)
+async def admin_upload_store_image(
+    file: UploadFile = File(...),
+    _admin: User = Depends(require_roles("admin")),
+):
+    """Admin-only: upload a JPG or PNG product image (max 2 MB) served through our backend."""
+    mime = (file.content_type or "").lower()
+    if mime not in ("image/jpeg", "image/jpg", "image/png"):
+        raise HTTPException(status_code=400, detail="Product image must be JPG or PNG")
+    raw = await file.read()
+    if len(raw) == 0:
+        raise HTTPException(status_code=400, detail="Uploaded image is empty")
+    if len(raw) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Product image must be 2 MB or smaller")
+
+    ext = ".png" if mime == "image/png" else ".jpg"
+    fname = f"{secrets.token_hex(12)}{ext}"
+    (STORE_IMAGE_DIR / fname).write_bytes(raw)
+    return {"image_url": f"/store/images/{fname}"}
+
+
+@app.get("/store/images/{filename}")
+def get_store_image(filename: str):
+    """Serve uploaded store product images safely from backend storage."""
+    if Path(filename).name != filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    path = STORE_IMAGE_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Image not found")
+    media = "image/png" if filename.lower().endswith(".png") else "image/jpeg"
+    return Response(content=path.read_bytes(), media_type=media)

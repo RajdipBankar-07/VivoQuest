@@ -28,7 +28,7 @@ export default function LoginScreen({
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={[styles.container, { paddingTop: 60 }]}>
-      <Text style={styles.title}>VivoQuest Nurse</Text>
+      <Text style={styles.title}>VivoQuest</Text>
       <Text style={styles.subtitle}>Sign in with your VivoQuest account</Text>
 
       {error ? (

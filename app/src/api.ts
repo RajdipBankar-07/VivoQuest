@@ -15,6 +15,7 @@ export interface Visit {
   id: number;
   patient_id: number;
   patient_name: string;
+  nurse_name: string;
   visit_date: string;
   visit_time: string;
   status: string;
@@ -28,6 +29,36 @@ export interface NotificationItem {
   text: string;
   is_read: boolean;
   created_at: string;
+}
+
+export interface ReminderItem {
+  id: number;
+  reminder_type: string;
+  title: string;
+  dose: string;
+  timing: string;
+  duration: string;
+  advice_text: string;
+  done_today: boolean;
+}
+
+export interface FamilyMemberItem {
+  id: number;
+  family_user_id: number;
+  full_name: string;
+  email: string;
+  created_at: string;
+}
+
+export interface VisitReportData {
+  visit_id: number;
+  patient_id: number;
+  visit_date: string;
+  visit_time: string;
+  nurse_name: string;
+  vitals: { name: string; value: string; unit: string }[];
+  notes: string;
+  photo_urls: string[];
 }
 
 export async function saveSession(token: string, user: AuthUser) {
@@ -138,4 +169,47 @@ export async function submitVisitReport(
     body.append("photos", p as unknown as Blob);
   }
   return apiFetch(`/visits/${visitId}/report`, token, { method: "POST", body });
+}
+
+export function fetchPatientMe(token: string): Promise<{ id: number; care_patient_id: string }> {
+  return apiFetch("/patient/me", token);
+}
+
+export function fetchReminders(token: string): Promise<ReminderItem[]> {
+  return apiFetch("/reminders", token);
+}
+
+export function markReminderDone(token: string, reminderId: number) {
+  return apiFetch(`/reminders/${reminderId}/done`, token, { method: "POST" });
+}
+
+export function fetchVisitReport(token: string, visitId: number): Promise<VisitReportData> {
+  return apiFetch(`/visits/${visitId}/report`, token);
+}
+
+export function fetchFamilyMe(
+  token: string
+): Promise<{ patient_id: number; patient_name: string; granted_at: string }> {
+  return apiFetch("/family/me", token);
+}
+
+export function fetchFamilyMembers(token: string, patientId: number): Promise<FamilyMemberItem[]> {
+  return apiFetch(`/patients/${patientId}/family`, token);
+}
+
+export function inviteFamilyMember(
+  token: string,
+  patientId: number,
+  fullName: string,
+  email: string
+): Promise<FamilyMemberItem & { temporary_password: string }> {
+  return apiFetch(`/patients/${patientId}/family`, token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ full_name: fullName, email }),
+  });
+}
+
+export function removeFamilyMember(token: string, patientId: number, consentId: number) {
+  return apiFetch(`/patients/${patientId}/family/${consentId}`, token, { method: "DELETE" });
 }

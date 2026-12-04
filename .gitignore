@@ -18,6 +18,7 @@ env/
 
 # Node / Mobile / Web
 node_modules/
+.next/
 .expo/
 dist/
 build/

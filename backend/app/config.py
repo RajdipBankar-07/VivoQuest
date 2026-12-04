@@ -9,5 +9,9 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60
 
+    care_base_url: str = "http://localhost:9000"
+    care_username: str = "vivoquest_admin"
+    care_password: str = "TestPassword123!"
+
 
 settings = Settings()

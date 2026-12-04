@@ -1,6 +1,9 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import text
 from sqlalchemy.orm import Session, joinedload
@@ -13,8 +16,9 @@ from app.auth import (
     require_roles,
     verify_password,
 )
+from app.care_client import care_client
 from app.database import Base, SessionLocal, engine, get_db
-from app.models import AuditLog, Role, User
+from app.models import AuditLog, Patient, Role, User
 from app.seed import seed_roles_and_admin
 
 
@@ -30,6 +34,14 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="VivoQuest Backend", version="0.1.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class LoginRequest(BaseModel):
@@ -175,3 +187,115 @@ def list_audit_logs(
 def doctor_ping(current_user: User = Depends(require_roles("doctor"))):
     """Doctor-only endpoint for verifying role-based access."""
     return {"status": "ok", "doctor": current_user.email}
+
+
+class CreatePatientRequest(BaseModel):
+    name: str
+    age: int | None = None
+    year_of_birth: int | None = None
+    sex: str
+    phone: str
+    address: str = ""
+
+
+@app.post("/admin/patients", status_code=status.HTTP_201_CREATED)
+def create_patient(
+    body: CreatePatientRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: create a patient in CARE and store only our reference in PostgreSQL."""
+    if body.age is None and body.year_of_birth is None:
+        raise HTTPException(status_code=400, detail="Provide either age or year_of_birth")
+
+    age = body.age if body.age is not None else max(0, datetime.now(timezone.utc).year - body.year_of_birth)
+    care_payload = {
+        "name": body.name,
+        "gender": body.sex,
+        "phone_number": body.phone,
+        "age": age,
+        "address": body.address,
+    }
+
+    try:
+        care_patient = care_client.create_patient(care_payload)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"CARE rejected patient creation: {exc.response.text}",
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not reach CARE: {exc}",
+        )
+
+    patient_row = Patient(care_patient_id=str(care_patient["id"]), created_by=admin.id)
+    db.add(patient_row)
+    db.commit()
+    db.refresh(patient_row)
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        action="patient_created",
+        user_id=admin.id,
+        resource=f"patient:{patient_row.id}",
+        details=f"care_patient_id={patient_row.care_patient_id}",
+        ip_address=ip,
+    )
+
+    return {
+        "id": patient_row.id,
+        "care_patient_id": patient_row.care_patient_id,
+        "created_by": patient_row.created_by,
+        "created_at": patient_row.created_at.isoformat(),
+        "name": care_patient.get("name"),
+        "sex": care_patient.get("gender"),
+        "year_of_birth": care_patient.get("year_of_birth"),
+        "phone": care_patient.get("phone_number"),
+        "address": care_patient.get("address", ""),
+    }
+
+
+@app.get("/admin/patients")
+def list_patients(
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: list patients from our DB enriched with CARE patient details."""
+    rows = db.query(Patient).order_by(Patient.id.desc()).all()
+    items = []
+    for row in rows:
+        care_data = {}
+        try:
+            care_data = care_client.get_patient(row.care_patient_id)
+        except httpx.HTTPError:
+            care_data = {"name": "(CARE unavailable)", "gender": "", "phone_number": "", "address": ""}
+
+        items.append(
+            {
+                "id": row.id,
+                "care_patient_id": row.care_patient_id,
+                "created_by": row.created_by,
+                "created_at": row.created_at.isoformat(),
+                "name": care_data.get("name", ""),
+                "sex": care_data.get("gender", ""),
+                "year_of_birth": care_data.get("year_of_birth"),
+                "phone": care_data.get("phone_number", ""),
+                "address": care_data.get("address", ""),
+            }
+        )
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        action="patients_listed",
+        user_id=admin.id,
+        resource="patients",
+        details=f"count={len(items)}",
+        ip_address=ip,
+    )
+    return items

@@ -25,6 +25,9 @@ services:
       DATABASE_URL: postgresql+psycopg2://vivoquest:vivoquest_dev@db:5432/vivoquest
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+      CARE_BASE_URL: ${CARE_BASE_URL:-http://host.docker.internal:9000}
+      CARE_USERNAME: ${CARE_USERNAME:-vivoquest_admin}
+      CARE_PASSWORD: ${CARE_PASSWORD:-TestPassword123!}
     ports:
       - "8000:8000"
     depends_on:

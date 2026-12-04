@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshControl, ScrollView, Text, View } from "react-native";
-import { Bell, Calendar, Pill, Utensils } from "lucide-react-native";
+import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { Bell, Calendar, ChevronDown, ChevronUp, Pill, Utensils } from "lucide-react-native";
 import {
   ApprovedPlanItem,
   fetchApprovedPlans,
@@ -41,6 +41,7 @@ export default function PatientPlanScreen({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [showPrescribedList, setShowPrescribedList] = useState(false);
   const [error, setError] = useState("");
 
   const load = useCallback(async (isRefresh = false) => {
@@ -226,38 +227,65 @@ export default function PatientPlanScreen({
               })
             )}
 
-            {/* Prescribed Medicines Reference */}
-            <SectionHeader title="Prescribed Medicines" />
-            <View
+            {/* Compact Expandable Prescribed Medicines Reference */}
+            <TouchableOpacity
+              onPress={() => setShowPrescribedList((s) => !s)}
+              activeOpacity={0.8}
               style={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
                 backgroundColor: theme.colors.card,
                 borderRadius: theme.radii.lg,
                 borderWidth: 1,
                 borderColor: theme.colors.border,
-                padding: 16,
+                padding: 14,
+                marginTop: 12,
                 ...theme.shadow.card,
               }}
             >
-              {(planItem.plan?.medicines || []).length === 0 ? (
-                <Text style={{ fontSize: 14, color: theme.colors.textSecondary }}>No medicines listed.</Text>
+              <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
+                Full Prescribed Medicine List ({(planItem.plan?.medicines || []).length})
+              </Text>
+              {showPrescribedList ? (
+                <ChevronUp size={18} color={theme.colors.textSecondary} />
               ) : (
-                (planItem.plan?.medicines || []).map((m, i) => (
-                  <View
-                    key={i}
-                    style={{
-                      paddingVertical: 10,
-                      borderBottomWidth: i < (planItem.plan?.medicines || []).length - 1 ? 1 : 0,
-                      borderBottomColor: theme.colors.border,
-                    }}
-                  >
-                    <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>{m.name}</Text>
-                    <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 2 }}>
-                      {[m.dose, m.timing, m.duration].filter(Boolean).join(" • ")}
-                    </Text>
-                  </View>
-                ))
+                <ChevronDown size={18} color={theme.colors.textSecondary} />
               )}
-            </View>
+            </TouchableOpacity>
+            {showPrescribedList ? (
+              <View
+                style={{
+                  backgroundColor: theme.colors.card,
+                  borderRadius: theme.radii.lg,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  padding: 16,
+                  marginTop: 8,
+                  ...theme.shadow.card,
+                }}
+              >
+                {(planItem.plan?.medicines || []).length === 0 ? (
+                  <Text style={{ fontSize: 14, color: theme.colors.textSecondary }}>No medicines listed.</Text>
+                ) : (
+                  (planItem.plan?.medicines || []).map((m, i) => (
+                    <View
+                      key={i}
+                      style={{
+                        paddingVertical: 10,
+                        borderBottomWidth: i < (planItem.plan?.medicines || []).length - 1 ? 1 : 0,
+                        borderBottomColor: theme.colors.border,
+                      }}
+                    >
+                      <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>{m.name}</Text>
+                      <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2 }}>
+                        {[m.dose, m.timing, m.duration].filter(Boolean).join(" • ")}
+                      </Text>
+                    </View>
+                  ))
+                )}
+              </View>
+            ) : null}
 
             {/* Nutrition Advice */}
             <SectionHeader title="Nutrition & Care Advice" />

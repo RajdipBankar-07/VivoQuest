@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { Calendar, ClipboardList, Pill } from "lucide-react-native";
+import { AlertTriangle, Calendar, ClipboardList, Pill } from "lucide-react-native";
 import { syncMedicineNotifications } from "../../notifications";
+import { downloadAndShareVisitReportPdf } from "../../pdfReport";
 import {
   acceptVisit,
   ApprovedPlanItem,
   fetchApprovedPlans,
+  fetchHealthAlerts,
   fetchNotifications,
   fetchPatientMe,
   fetchReminders,
   fetchVisits,
   getLocalIsoDate,
+  HealthAlertItem,
   markReminderDone,
   NotificationItem,
   ReminderItem,
@@ -46,11 +49,13 @@ export default function PatientTodayScreen({
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [visits, setVisits] = useState<Visit[]>([]);
   const [notifs, setNotifs] = useState<NotificationItem[]>([]);
+  const [healthAlerts, setHealthAlerts] = useState<HealthAlertItem[]>([]);
   const [latestPlan, setLatestPlan] = useState<ApprovedPlanItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [busyVisitId, setBusyVisitId] = useState<number | null>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [error, setError] = useState("");
 
   const load = useCallback(async (isRefresh = false) => {
@@ -58,15 +63,17 @@ export default function PatientTodayScreen({
     else setLoading(true);
     setError("");
     try {
-      const [r, v, n, me] = await Promise.all([
+      const [r, v, n, a, me] = await Promise.all([
         fetchReminders(token),
         fetchVisits(token),
         fetchNotifications(token),
+        fetchHealthAlerts(token, "unread").catch(() => []),
         fetchPatientMe(token).catch(() => null),
       ]);
       setReminders(r);
       setVisits(v);
       setNotifs(n);
+      setHealthAlerts(a);
       syncMedicineNotifications(r).catch(() => {});
       if (me?.id) {
         const plans = await fetchApprovedPlans(token, me.id).catch(() => []);
@@ -122,6 +129,31 @@ export default function PatientTodayScreen({
   const unreadNotifs = notifs.filter((n) => !n.is_read);
   const pendingMeds = reminders.filter((r) => !r.done_today);
   const doneMeds = reminders.filter((r) => r.done_today);
+
+  const TIME_SLOTS = ["morning", "afternoon", "evening", "night", "when needed", "daily"];
+  const groupedMeds: Record<string, ReminderItem[]> = {};
+  for (const r of reminders) {
+    const slot = (r.time_of_day || "daily").toLowerCase().trim();
+    if (!groupedMeds[slot]) groupedMeds[slot] = [];
+    groupedMeds[slot].push(r);
+  }
+  const orderedSlots = [
+    ...TIME_SLOTS.filter((s) => groupedMeds[s]?.length),
+    ...Object.keys(groupedMeds).filter((s) => !TIME_SLOTS.includes(s)),
+  ];
+
+  async function handleLatestPdf(mode: "download" | "share") {
+    if (!latestCompleted || pdfBusy) return;
+    setPdfBusy(true);
+    setError("");
+    try {
+      await downloadAndShareVisitReportPdf(token, latestCompleted.id, mode);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not download report PDF");
+    } finally {
+      setPdfBusy(false);
+    }
+  }
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
@@ -204,50 +236,67 @@ export default function PatientTodayScreen({
                 description="Daily medicine checklists appear once your care plan is approved."
               />
             ) : (
-              <>
-                {pendingMeds.map((r) => (
-                  <MedicineCard
-                    key={r.id}
-                    reminder={r}
-                    busy={busyId === r.id}
-                    onMarkDone={() => handleDone(r.id)}
-                  />
-                ))}
-                {doneMeds.map((r) => (
-                  <MedicineCard key={r.id} reminder={r} />
-                ))}
-              </>
+              orderedSlots.map((slot) => (
+                <View key={slot} style={{ marginBottom: 6 }}>
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: "700",
+                      color: theme.colors.textSecondary,
+                      textTransform: "uppercase",
+                      marginBottom: 6,
+                    }}
+                  >
+                    {slot}
+                  </Text>
+                  {groupedMeds[slot].map((r) => (
+                    <MedicineCard
+                      key={r.id}
+                      reminder={r}
+                      busy={busyId === r.id}
+                      onMarkDone={r.done_today ? undefined : () => handleDone(r.id)}
+                    />
+                  ))}
+                </View>
+              ))
             )}
 
-            {/* Health Alert Preview */}
-            <SectionHeader title="Alerts & Updates" actionLabel="View All →" onAction={onOpenAlerts} />
+            {/* Health Alert Preview (genuine clinical & missed-dose alerts only) */}
+            <SectionHeader title="Health Alerts" actionLabel="View All →" onAction={onOpenAlerts} />
             <TouchableOpacity
               onPress={onOpenAlerts}
               activeOpacity={0.85}
               style={{
-                backgroundColor: unreadNotifs.length > 0 ? theme.colors.warningBg : theme.colors.card,
+                backgroundColor: healthAlerts.length > 0 ? theme.colors.warningBg : theme.colors.card,
                 borderRadius: theme.radii.lg,
                 borderWidth: 1,
-                borderColor: unreadNotifs.length > 0 ? theme.colors.warningBorder : theme.colors.border,
+                borderColor: healthAlerts.length > 0 ? theme.colors.warningBorder : theme.colors.border,
                 padding: 16,
                 marginBottom: 4,
               }}
             >
               <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
-                  {unreadNotifs.length > 0
-                    ? `${unreadNotifs.length} unread update${unreadNotifs.length === 1 ? "" : "s"}`
-                    : "All caught up"}
-                </Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  {healthAlerts.length > 0 ? (
+                    <AlertTriangle size={18} color={theme.colors.warningText} strokeWidth={2.2} />
+                  ) : null}
+                  <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
+                    {healthAlerts.length > 0
+                      ? `${healthAlerts.length} health alert${healthAlerts.length === 1 ? "" : "s"} need attention`
+                      : "No active health alerts"}
+                  </Text>
+                </View>
                 <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.primary }}>Open →</Text>
               </View>
               <Text numberOfLines={2} style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 4 }}>
-                {unreadNotifs[0]?.text || notifs[0]?.text || "No alerts or notifications yet."}
+                {healthAlerts[0]?.title
+                  ? `${healthAlerts[0].title}: ${healthAlerts[0].message}`
+                  : "Your vitals and medication schedule are up to date."}
               </Text>
             </TouchableOpacity>
 
             {/* Recent Report */}
-            <SectionHeader title="Recent Report" actionLabel="All Reports →" onAction={onOpenReports} />
+            <SectionHeader title="Recent Medical Report" actionLabel="All Reports →" onAction={onOpenReports} />
             {!latestCompleted ? (
               <EmptyState
                 icon={<ClipboardList size={26} color={theme.colors.primary} strokeWidth={2} />}
@@ -255,7 +304,13 @@ export default function PatientTodayScreen({
                 description="After your nurse completes a visit, your report will appear here."
               />
             ) : (
-              <ReportCard visit={latestCompleted} onPress={() => onSelectReport(latestCompleted)} />
+              <ReportCard
+                visit={latestCompleted}
+                pdfBusy={pdfBusy}
+                onPress={() => onSelectReport(latestCompleted)}
+                onDownloadPdf={() => handleLatestPdf("download")}
+                onSharePdf={() => handleLatestPdf("share")}
+              />
             )}
           </>
         )}

@@ -62,7 +62,7 @@ class CareClient:
         token = self._login(client)
         headers = {**kwargs.pop("headers", {}), "Authorization": f"Bearer {token}"}
         res = client.request(method, f"{self.base_url}{path}", headers=headers, **kwargs)
-        if res.status_code == 401:
+        if res.status_code in (401, 403):
             token = self._login(client, force=True)
             headers["Authorization"] = f"Bearer {token}"
             res = client.request(method, f"{self.base_url}{path}", headers=headers, **kwargs)
@@ -152,32 +152,6 @@ class CareClient:
             res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
             return res.json()
 
-    def get_observations(self, care_patient_id: str, care_encounter_id: str) -> list[dict]:
-        """Fetch observations for an encounter from CARE."""
-        with httpx.Client(timeout=20.0) as client:
-            res = self._request(
-                client,
-                "GET",
-                f"/api/v1/patient/{care_patient_id}/observation/?encounter={care_encounter_id}",
-            )
-            return res.json().get("results", [])
-
-    def get_visit_note_text(self, care_note_id: str) -> str:
-        """Download the nurse note PDF from CARE and extract its text lines."""
-        import re
-
-        raw_bytes, _ = self.download_file_bytes(care_note_id)
-        text = raw_bytes.decode("latin-1", errors="replace")
-        matches = re.findall(r"\(([^()]*)\)\s*Tj", text)
-        lines = [
-            m.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
-            for m in matches
-        ]
-        # Skip the header line "VivoQuest Nurse Visit #... Notes"
-        if lines and lines[0].startswith("VivoQuest Nurse Visit"):
-            lines = lines[1:]
-        return "\n".join(line for line in lines if line.strip())
-
     def upload_approved_plan(
         self, care_patient_id: str, plan_id: int, plan_data: dict
     ) -> dict:
@@ -207,50 +181,30 @@ class CareClient:
             res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
             return res.json()
 
-    def get_observations(self, care_patient_id: str, care_encounter_id: str) -> list[dict]:
-        """Fetch observations for an encounter from CARE."""
-        with httpx.Client(timeout=20.0) as client:
-            res = self._request(
-                client,
-                "GET",
-                f"/api/v1/patient/{care_patient_id}/observation/?encounter={care_encounter_id}",
-            )
-            return res.json().get("results", [])
-
-    def get_visit_note_text(self, care_note_id: str) -> str:
-        """Download the nurse note PDF from CARE and extract its text lines."""
-        import re
-
-        raw_bytes, _ = self.download_file_bytes(care_note_id)
-        text = raw_bytes.decode("latin-1", errors="replace")
-        matches = re.findall(r"\(([^()]*)\)\s*Tj", text)
-        lines = [
-            m.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
-            for m in matches
-        ]
-        # Skip the header line "VivoQuest Nurse Visit #... Notes"
-        if lines and lines[0].startswith("VivoQuest Nurse Visit"):
-            lines = lines[1:]
-        return "\n".join(line for line in lines if line.strip())
-
     def download_file_bytes(self, care_file_id: str) -> tuple[bytes, str]:
         """Fetch signed URL from CARE on the server side and download file bytes."""
         with httpx.Client(timeout=30.0) as client:
-            meta_res = self._request(client, "GET", f"/api/v1/files/{care_file_id}/")
-            meta = meta_res.json()
-            signed_url = meta["read_signed_url"]
+            for attempt in range(2):
+                if attempt == 1:
+                    self._login(client, force=True)
+                meta_res = self._request(client, "GET", f"/api/v1/files/{care_file_id}/")
+                meta = meta_res.json()
+                signed_url = meta["read_signed_url"]
 
-            # When backend runs inside Docker, CARE's MinIO URL may say localhost:9100.
-            # Keep the original Host header so the S3 presigned signature remains valid.
-            download_headers = {}
-            care_host = urlparse(self.base_url).hostname
-            if care_host and care_host not in ("localhost", "127.0.0.1") and "://localhost:9100" in signed_url:
-                signed_url = signed_url.replace("http://localhost:9100", f"http://{care_host}:9100")
-                download_headers["Host"] = "localhost:9100"
+                # When backend runs inside Docker, CARE's MinIO URL may say localhost:9100.
+                # Keep the original Host header so the S3 presigned signature remains valid.
+                download_headers = {}
+                care_host = urlparse(self.base_url).hostname
+                if care_host and care_host not in ("localhost", "127.0.0.1") and "://localhost:9100" in signed_url:
+                    signed_url = signed_url.replace("http://localhost:9100", f"http://{care_host}:9100")
+                    download_headers["Host"] = "localhost:9100"
 
-            file_res = client.get(signed_url, headers=download_headers)
-            file_res.raise_for_status()
-            return file_res.content, meta.get("mime_type") or "application/octet-stream"
+                file_res = client.get(signed_url, headers=download_headers)
+                if file_res.status_code in (401, 403) and attempt == 0:
+                    continue
+                file_res.raise_for_status()
+                return file_res.content, meta.get("mime_type") or "application/octet-stream"
+            raise httpx.HTTPError("Could not download file from CARE storage")
 
     def create_encounter(self, care_patient_id: str) -> dict:
         """Create a Home Health (hh) encounter in CARE for a patient."""

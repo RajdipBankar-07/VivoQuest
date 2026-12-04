@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -255,3 +255,46 @@ class ProductClick(Base):
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), nullable=False, index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     clicked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ClinicalThresholdConfig(Base):
+    """Clinician-configurable vital sign thresholds and visit-comparison delta limits."""
+
+    __tablename__ = "clinical_threshold_configs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    vital_key: Mapped[str] = mapped_column(String(48), unique=True, nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(128), nullable=False)
+    unit: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    min_value: Mapped[float] = mapped_column(Float, nullable=False)
+    max_value: Mapped[float] = mapped_column(Float, nullable=False)
+    urgent_min: Mapped[float | None] = mapped_column(Float, nullable=True)
+    urgent_max: Mapped[float | None] = mapped_column(Float, nullable=True)
+    delta_alert_threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class HealthAlert(Base):
+    """Persistent clinical, vital-comparison, follow-up, and missed-medication alerts."""
+
+    __tablename__ = "health_alerts"
+    __table_args__ = (
+        UniqueConstraint("patient_id", "source_ref", name="uq_health_alerts_patient_source"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    alert_type: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    category: Mapped[str] = mapped_column(String(24), default="health", nullable=False, index=True)
+    priority: Mapped[str] = mapped_column(String(24), default="attention", nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    details_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    source_ref: Mapped[str] = mapped_column(String(128), nullable=False)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_dismissed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_critical: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    dismissed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

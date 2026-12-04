@@ -1,14 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Image, Modal, RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { File, Paths } from "expo-file-system";
-import * as Sharing from "expo-sharing";
-import { Activity, Download, FileText, Share2 } from "lucide-react-native";
+import { Activity, Download, FileText, Share2, TrendingUp } from "lucide-react-native";
 import { fetchVisitReport, VisitReportData } from "../api";
 import { PatientAppHeader } from "../components/PatientAppHeader";
 import { SectionHeader } from "../components/SectionHeader";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { StatusBadge } from "../components/StatusBadge";
 import { API_BASE_URL } from "../config";
+import { downloadAndShareVisitReportPdf } from "../pdfReport";
 import { theme } from "../theme";
 
 export default function ReportDetailScreen({
@@ -49,33 +48,17 @@ export default function ReportDetailScreen({
     load(false);
   }, [load]);
 
-  async function downloadReportPdf(): Promise<File> {
-    const filename = `VivoQuest_Visit_${visitId}_Report.pdf`;
-    const dest = new File(Paths.cache, filename);
-    const url = `${API_BASE_URL}/visits/${visitId}/report/pdf`;
-    return File.downloadFileAsync(url, dest, {
-      headers: { Authorization: `Bearer ${token}` },
-      idempotent: true,
-    });
-  }
-
   async function handlePdfAction(mode: "download" | "share") {
     if (pdfBusy !== null) return;
     setPdfBusy(mode);
     setPdfMsg("");
     setPdfErr("");
     try {
-      const file = await downloadReportPdf();
-      const canShare = await Sharing.isAvailableAsync();
-      if (mode === "share" || canShare) {
-        await Sharing.shareAsync(file.uri, {
-          mimeType: "application/pdf",
-          UTI: "com.adobe.pdf",
-          dialogTitle: `VivoQuest Visit #${visitId} Report`,
-        });
+      const res = await downloadAndShareVisitReportPdf(token, visitId, mode);
+      if (res.shared) {
         setPdfMsg(mode === "download" ? "Report PDF downloaded and ready." : "Report PDF shared.");
       } else {
-        setPdfMsg(`Saved PDF to ${file.name}.`);
+        setPdfMsg(`Saved PDF to ${res.fileName}.`);
       }
     } catch (e: unknown) {
       setPdfErr(e instanceof Error ? e.message : "Could not download report PDF");
@@ -217,6 +200,12 @@ export default function ReportDetailScreen({
               <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 4 }}>
                 Recorded by {report.nurse_name || "Nurse"}
               </Text>
+              {report.treating_doctor ? (
+                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2 }}>
+                  Treating Doctor: {report.treating_doctor}
+                  {report.follow_up_date ? ` • Follow-up: ${report.follow_up_date}` : ""}
+                </Text>
+              ) : null}
             </View>
 
             {/* Vitals Grid */}
@@ -252,6 +241,64 @@ export default function ReportDetailScreen({
                 ))}
               </View>
             )}
+
+            {/* Previous Visit Comparison */}
+            {report.comparisons && report.comparisons.length > 0 ? (
+              <>
+                <SectionHeader title="Previous Visit Comparison" />
+                <View
+                  style={{
+                    backgroundColor: theme.colors.card,
+                    borderRadius: theme.radii.lg,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    padding: 14,
+                    ...theme.shadow.card,
+                  }}
+                >
+                  {report.comparisons.map((c, idx) => {
+                    const needsReview = c.status === "urgent" || c.status === "review" || c.status === "attention";
+                    return (
+                      <View
+                        key={c.vital_key}
+                        style={{
+                          paddingVertical: 10,
+                          borderBottomWidth: idx < report.comparisons!.length - 1 ? 1 : 0,
+                          borderBottomColor: theme.colors.border,
+                        }}
+                      >
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+                            <TrendingUp
+                              size={15}
+                              color={needsReview ? theme.colors.warningText : theme.colors.primary}
+                              strokeWidth={2.2}
+                            />
+                            <Text style={{ fontSize: 14, fontWeight: "700", color: theme.colors.textPrimary }}>
+                              {c.label}
+                            </Text>
+                          </View>
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              fontWeight: "700",
+                              color: needsReview ? theme.colors.dangerText : theme.colors.textPrimary,
+                            }}
+                          >
+                            {c.current_value} {c.unit}
+                          </Text>
+                        </View>
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 3 }}>
+                          {c.previous_value
+                            ? `Previous (${c.previous_date}): ${c.previous_value} ${c.unit} • ${c.change_text}`
+                            : "No previous reading available"}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              </>
+            ) : null}
 
             {/* Condition-Specific Care Checks */}
             {report.answers && report.answers.length > 0 ? (

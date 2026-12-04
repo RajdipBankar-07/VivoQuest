@@ -33,7 +33,7 @@ export function getSlotScheduleInfo(
     const now = new Date();
     const currentMinutes = now.getHours() * 60 + now.getMinutes();
     const slotMinutes = cfg.hour * 60 + cfg.minute;
-    if (currentMinutes > slotMinutes + 60) {
+    if (currentMinutes > slotMinutes + 90) {
       return { slotKey: key, slotLabel, timeText, doseState: "MISSED", sortHour: cfg.hour };
     }
     return { slotKey: key, slotLabel, timeText, doseState: "PENDING", sortHour: cfg.hour };
@@ -66,9 +66,12 @@ export async function syncMedicineNotifications(reminders: ReminderItem[]): Prom
       }
     }
 
-    // Group reminders by slot so we don't spam multiple notifications at the exact same minute
+    // Group active medicine reminders by slot so we don't duplicate notifications
+    const todayIso = new Date().toISOString().slice(0, 10);
     const bySlot: Record<string, ReminderItem[]> = {};
     for (const r of reminders) {
+      if (r.reminder_type && r.reminder_type !== "medicine") continue;
+      if (r.end_date && r.end_date < todayIso) continue;
       const slot = (r.time_of_day || "").toLowerCase().trim();
       if (SLOT_HOURS[slot]) {
         if (!bySlot[slot]) bySlot[slot] = [];

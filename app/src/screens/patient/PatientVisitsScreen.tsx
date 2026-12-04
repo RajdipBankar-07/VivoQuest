@@ -275,6 +275,33 @@ export default function PatientVisitsScreen({
                   );
                 })}
               </View>
+
+              {/* Compact Visit Status Legend */}
+              <View
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  gap: 12,
+                  marginTop: 10,
+                  paddingTop: 10,
+                  borderTopWidth: 1,
+                  borderTopColor: theme.colors.border,
+                }}
+              >
+                {[
+                  { label: "Confirmed", color: "#2563EB" },
+                  { label: "Proposed / Pending", color: "#D97706" },
+                  { label: "Completed", color: "#16A34A" },
+                  { label: "Cancelled", color: "#DC2626" },
+                ].map((leg) => (
+                  <View key={leg.label} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                    <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: leg.color }} />
+                    <Text style={{ fontSize: 11, fontWeight: "600", color: theme.colors.textSecondary }}>
+                      {leg.label}
+                    </Text>
+                  </View>
+                ))}
+              </View>
             </View>
 
             <SectionHeader

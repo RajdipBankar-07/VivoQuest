@@ -170,6 +170,10 @@ export default function App() {
               token={token}
               patientName={user.full_name}
               onBack={() => setPatientSub(null)}
+              onOpenPlan={() => {
+                setPatientSub(null);
+                selectPatientTab("plan");
+              }}
             />
           ) : patientSub === "notifications" ? (
             <NotificationsScreen

@@ -22,6 +22,13 @@ from app.auth import (
     verify_password,
 )
 from app.care_client import care_client
+from app.alerts_service import (
+    build_vital_comparisons,
+    ensure_default_thresholds,
+    evaluate_visit_report_alerts,
+    sync_followup_alert,
+    sync_missed_medicine_alerts,
+)
 from app.config import settings
 from app.database import Base, SessionLocal, engine, get_db
 from app.extractor import extract_plan
@@ -30,8 +37,10 @@ from app.models import (
     AuditLog,
     CarePlan,
     CareTemplate,
+    ClinicalThresholdConfig,
     DoctorNote,
     FamilyConsent,
+    HealthAlert,
     LoginAttempt,
     Notification,
     Patient,
@@ -1469,6 +1478,200 @@ def mark_notification_read(
     return {"id": n.id, "is_read": n.is_read}
 
 
+def _resolve_alert_patient_id(db: Session, user: User, patient_id: int | None = None) -> int:
+    role = user.role.name
+    if role == "patient":
+        pat = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+        if not pat:
+            raise HTTPException(status_code=403, detail="No linked patient")
+        return pat.id
+    if role == "family":
+        consent = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .first()
+        )
+        if not consent:
+            raise HTTPException(status_code=403, detail="No active family consent")
+        return consent.patient_id
+    if role in ("admin", "doctor"):
+        if not patient_id:
+            raise HTTPException(status_code=400, detail="patient_id is required")
+        return patient_id
+    raise HTTPException(status_code=403, detail="Access denied")
+
+
+@app.get("/alerts")
+def list_health_alerts(
+    filter_by: str = "all",
+    patient_id: int | None = None,
+    user: User = Depends(require_roles("patient", "family", "doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    """List clinical health & missed-medication alerts (strictly separate from operational notifications)."""
+    pid = _resolve_alert_patient_id(db, user, patient_id)
+    sync_missed_medicine_alerts(db, pid)
+    sync_followup_alert(db, pid)
+
+    q = db.query(HealthAlert).filter(HealthAlert.patient_id == pid, HealthAlert.is_dismissed.is_(False))
+    if filter_by == "unread":
+        q = q.filter(HealthAlert.is_read.is_(False))
+    elif filter_by == "health":
+        q = q.filter(HealthAlert.category == "health")
+    elif filter_by == "medication":
+        q = q.filter(HealthAlert.category == "medication")
+
+    rows = q.order_by(HealthAlert.created_at.desc(), HealthAlert.id.desc()).limit(100).all()
+    out = []
+    for a in rows:
+        try:
+            details = json.loads(a.details_json or "{}")
+        except json.JSONDecodeError:
+            details = {}
+        out.append(
+            {
+                "id": a.id,
+                "patient_id": a.patient_id,
+                "alert_type": a.alert_type,
+                "category": a.category,
+                "priority": a.priority,
+                "title": a.title,
+                "message": a.message,
+                "details": details,
+                "is_read": a.is_read,
+                "is_critical": a.is_critical,
+                "created_at": a.created_at.isoformat(),
+            }
+        )
+    return out
+
+
+@app.post("/alerts/{alert_id}/read")
+def mark_health_alert_read(
+    alert_id: int,
+    request: Request,
+    user: User = Depends(require_roles("patient", "family", "doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Mark a health alert as read."""
+    a = db.query(HealthAlert).filter(HealthAlert.id == alert_id).first()
+    if not a:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    if user.role.name in ("patient", "family"):
+        pid = _resolve_alert_patient_id(db, user)
+        if a.patient_id != pid:
+            raise HTTPException(status_code=403, detail="Access denied")
+    a.is_read = True
+    a.read_at = datetime.now(timezone.utc)
+    db.commit()
+    log_audit(
+        db,
+        action="health_alert_read",
+        user_id=user.id,
+        resource=f"alert:{a.id}",
+        details=f"type={a.alert_type}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"id": a.id, "is_read": a.is_read}
+
+
+@app.post("/alerts/{alert_id}/dismiss")
+def dismiss_health_alert(
+    alert_id: int,
+    request: Request,
+    user: User = Depends(require_roles("patient", "family", "doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Dismiss a non-critical alert from active view without deleting underlying clinical data."""
+    a = db.query(HealthAlert).filter(HealthAlert.id == alert_id).first()
+    if not a:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    if user.role.name in ("patient", "family"):
+        pid = _resolve_alert_patient_id(db, user)
+        if a.patient_id != pid:
+            raise HTTPException(status_code=403, detail="Access denied")
+    if a.is_critical:
+        raise HTTPException(
+            status_code=400,
+            detail="Critical clinical alerts require doctor review and cannot be dismissed.",
+        )
+    a.is_dismissed = True
+    a.dismissed_at = datetime.now(timezone.utc)
+    db.commit()
+    log_audit(
+        db,
+        action="health_alert_dismissed",
+        user_id=user.id,
+        resource=f"alert:{a.id}",
+        details=f"type={a.alert_type}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"id": a.id, "is_dismissed": True}
+
+
+class UpdateThresholdRequest(BaseModel):
+    min_value: float
+    max_value: float
+    urgent_min: float | None = None
+    urgent_max: float | None = None
+    delta_alert_threshold: float | None = None
+
+
+@app.get("/clinical-thresholds")
+def list_clinical_thresholds(
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return clinician-configured vital thresholds."""
+    cfg_map = ensure_default_thresholds(db)
+    return [
+        {
+            "vital_key": c.vital_key,
+            "label": c.label,
+            "unit": c.unit,
+            "min_value": c.min_value,
+            "max_value": c.max_value,
+            "urgent_min": c.urgent_min,
+            "urgent_max": c.urgent_max,
+            "delta_alert_threshold": c.delta_alert_threshold,
+        }
+        for c in cfg_map.values()
+    ]
+
+
+@app.put("/clinical-thresholds/{vital_key}")
+def update_clinical_threshold(
+    vital_key: str,
+    body: UpdateThresholdRequest,
+    request: Request,
+    user: User = Depends(require_roles("doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Allow doctors/admins to configure clinical alert thresholds."""
+    cfg_map = ensure_default_thresholds(db)
+    cfg = cfg_map.get(vital_key)
+    if not cfg:
+        raise HTTPException(status_code=404, detail="Threshold key not found")
+    if body.min_value >= body.max_value:
+        raise HTTPException(status_code=400, detail="min_value must be less than max_value")
+    cfg.min_value = body.min_value
+    cfg.max_value = body.max_value
+    cfg.urgent_min = body.urgent_min
+    cfg.urgent_max = body.urgent_max
+    cfg.delta_alert_threshold = body.delta_alert_threshold
+    cfg.updated_by = user.id
+    db.commit()
+    log_audit(
+        db,
+        action="clinical_threshold_updated",
+        user_id=user.id,
+        resource=f"threshold:{vital_key}",
+        details=f"min={body.min_value},max={body.max_value}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"vital_key": cfg.vital_key, "min_value": cfg.min_value, "max_value": cfg.max_value}
+
+
 ALLOWED_PHOTO_MIME = {"image/jpeg", "image/png", "image/webp"}
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 
@@ -1650,6 +1853,13 @@ def _save_visit_report(
     _notify(db, patient.patient_user_id, f"Visit on {visit.visit_date} is COMPLETED. Report is available.")
     db.commit()
     db.refresh(report)
+
+    try:
+        curr_payload = _build_report_from_care(db, visit, patient, report)
+        prev_payload = _get_previous_report_for_visit(db, visit, patient)
+        evaluate_visit_report_alerts(db, visit=visit, current_report=curr_payload, previous_report=prev_payload)
+    except Exception:
+        pass
 
     log_audit(
         db,
@@ -1878,6 +2088,13 @@ def _validate_and_save_dynamic_report(
     db.commit()
     db.refresh(report)
 
+    try:
+        curr_payload = _build_report_from_care(db, visit, patient, report)
+        prev_payload = _get_previous_report_for_visit(db, visit, patient)
+        evaluate_visit_report_alerts(db, visit=visit, current_report=curr_payload, previous_report=prev_payload)
+    except Exception:
+        pass
+
     log_audit(
         db,
         action="visit_report_submitted",
@@ -2045,6 +2262,51 @@ def _check_report_access(db: Session, visit: Visit, user: User) -> Patient:
     raise HTTPException(status_code=403, detail="Access denied")
 
 
+def _get_previous_report_for_visit(db: Session, visit: Visit, patient: Patient) -> dict | None:
+    prev_visits = (
+        db.query(Visit)
+        .filter(
+            Visit.patient_id == patient.id,
+            Visit.status == "COMPLETED",
+            Visit.id != visit.id,
+            Visit.visit_date <= visit.visit_date,
+        )
+        .order_by(Visit.visit_date.desc(), Visit.id.desc())
+        .all()
+    )
+    for pv in prev_visits:
+        if pv.visit_date == visit.visit_date and pv.id > visit.id:
+            continue
+        p_rep = db.query(VisitReport).filter(VisitReport.visit_id == pv.id).first()
+        if not p_rep:
+            continue
+        try:
+            return _build_report_from_care(db, pv, patient, p_rep)
+        except httpx.HTTPError:
+            continue
+    return None
+
+
+def _get_visit_plan_context(db: Session, visit: Visit) -> tuple[str, str, str]:
+    plan = db.query(CarePlan).filter(CarePlan.id == visit.plan_id).first()
+    if not plan:
+        return "", "", ""
+    doc_name = ""
+    if plan.reviewed_by:
+        doc = db.query(User).filter(User.id == plan.reviewed_by).first()
+        doc_name = doc.full_name if doc else ""
+    fu_date = ""
+    try:
+        pdata = json.loads(plan.plan_json or "{}")
+        fu = pdata.get("follow_up") or {}
+        fu_date = str(fu.get("date") or "")
+        if not doc_name:
+            doc_name = str(fu.get("doctor") or "")
+    except json.JSONDecodeError:
+        pass
+    return doc_name, plan.status, fu_date
+
+
 @app.get("/visits/{visit_id}/report")
 def get_visit_report(
     visit_id: int,
@@ -2052,7 +2314,7 @@ def get_visit_report(
     user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Read a completed visit's report from CARE (vitals, notes, proxy photo URLs)."""
+    """Read a completed visit's report from CARE (vitals, comparison, notes, proxy photo URLs)."""
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
@@ -2065,80 +2327,28 @@ def get_visit_report(
         raise HTTPException(status_code=404, detail="Visit report not found")
 
     try:
-        raw_obs = care_client.get_observations(patient.care_patient_id, report.care_encounter_id)
-        notes_text = care_client.get_visit_note_text(report.care_note_id) if report.care_note_id else ""
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"Could not read report from CARE: {exc}")
-
-    FRIENDLY_VITAL_LABELS = {
-        "Blood pressure panel": "Blood pressure",
-        "Heart rate": "Pulse",
-        "Oxygen saturation in Arterial blood by Pulse oximetry": "Oxygen level (SpO2)",
-        "Glucose [Mass/volume] in Blood": "Blood sugar",
-        "Body Weight": "Weight",
-        "Body temperature": "Body temperature",
-    }
-    _, template_fields = get_combined_fields_for_patient(db, patient)
-    fields_by_key = {f["key"]: f for f in template_fields}
-    KEY_BY_FRIENDLY = {
-        "Blood pressure": "bp_systolic",
-        "Pulse": "pulse",
-        "Oxygen level (SpO2)": "spo2",
-        "Blood sugar": "blood_sugar",
-        "Weight": "weight",
-        "Body temperature": "temperature",
-    }
-    RANGE_KEY_BY_FRIENDLY = {
-        "Blood pressure": "bp",
-        "Pulse": "pulse",
-        "Oxygen level (SpO2)": "spo2",
-        "Blood sugar": "blood_sugar",
-        "Body temperature": "temperature",
-    }
-
-    vitals = []
-    for ob in raw_obs:
-        raw_display = (ob.get("main_code") or {}).get("display", "Observation")
-        friendly_name = FRIENDLY_VITAL_LABELS.get(raw_display, raw_display)
-        val_obj = ob.get("value") or {}
-        val_str = val_obj.get("value", "")
-        unit_obj = val_obj.get("unit") or {}
-        unit_str = unit_obj.get("display", "")
-        unit_code = unit_obj.get("code", "")
-        if unit_code == "[degF]" or unit_str == "deg":
-            unit_str = "°F"
-        elif unit_code == "Cel":
-            unit_str = "°C"
-        fkey = KEY_BY_FRIENDLY.get(friendly_name, "")
-        rkey = RANGE_KEY_BY_FRIENDLY.get(friendly_name, "")
-        highlight = (
-            (evaluate_highlight(fields_by_key.get(fkey, {}), val_str) if fkey in fields_by_key else False)
-            or (is_vital_outside_safe_range(rkey, val_str, unit_str) if rkey else False)
+        payload = _build_report_from_care(db, visit, patient, report)
+    except httpx.HTTPError:
+        raise HTTPException(
+            status_code=502,
+            detail="The medical report could not be retrieved from the clinical record system right now. Please try again shortly.",
         )
-        vitals.append({"name": friendly_name, "value": val_str, "unit": unit_str, "highlight": highlight})
 
-    answers = []
-    clean_notes = []
-    for line in (notes_text or "").splitlines():
-        if line.startswith("ANS|") and ":" in line:
-            meta, val = line.split(":", 1)
-            parts = meta.split("|", 2)
-            key = parts[1] if len(parts) > 1 else ""
-            label = parts[2] if len(parts) > 2 else key
-            val_clean = val.strip()
-            answers.append({
-                "key": key,
-                "label": label,
-                "value": val_clean,
-                "highlight": evaluate_highlight(fields_by_key.get(key, {}), val_clean),
-            })
-        elif line.startswith("NOTE:"):
-            clean_notes.append(line[5:].strip())
-        elif line.strip():
-            clean_notes.append(line.strip())
+    try:
+        care_pat = care_client.get_patient(patient.care_patient_id)
+    except httpx.HTTPError:
+        care_pat = {}
 
-    photo_ids = json.loads(report.care_photo_ids or "[]")
-    nurse = db.query(User).filter(User.id == visit.nurse_id).first() if visit.nurse_id else None
+    prev_payload = _get_previous_report_for_visit(db, visit, patient)
+    comparisons = build_vital_comparisons(db, payload, prev_payload)
+    try:
+        evaluate_visit_report_alerts(db, visit=visit, current_report=payload, previous_report=prev_payload)
+    except Exception:
+        pass
+
+    yob = care_pat.get("year_of_birth")
+    age = (datetime.now(timezone.utc).year - yob) if isinstance(yob, int) else None
+    treating_doctor, review_status, fu_date = _get_visit_plan_context(db, visit)
 
     log_audit(
         db,
@@ -2149,15 +2359,14 @@ def get_visit_report(
         ip_address=request.client.host if request.client else "",
     )
     return {
-        "visit_id": visit.id,
-        "patient_id": patient.id,
-        "visit_date": visit.visit_date,
-        "visit_time": visit.visit_time,
-        "nurse_name": nurse.full_name if nurse else "",
-        "vitals": vitals,
-        "answers": answers,
-        "notes": "\n".join(clean_notes),
-        "photo_urls": [f"/visits/{visit.id}/report/photos/{pid}" for pid in photo_ids],
+        **payload,
+        "patient_name": care_pat.get("name") or f"Patient #{patient.id}",
+        "patient_age": age,
+        "patient_sex": care_pat.get("gender", ""),
+        "treating_doctor": treating_doctor,
+        "doctor_review_status": review_status,
+        "follow_up_date": fu_date,
+        "comparisons": comparisons,
     }
 
 
@@ -2207,26 +2416,51 @@ def get_visit_report_pdf(
 
     try:
         payload = _build_report_from_care(db, visit, patient, report)
+    except httpx.HTTPError:
+        raise HTTPException(
+            status_code=502,
+            detail="The medical report PDF could not be generated because clinical records are temporarily unavailable. Please try again.",
+        )
+
+    try:
         care_pat = care_client.get_patient(patient.care_patient_id)
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"Could not read report from CARE: {exc}")
+    except httpx.HTTPError:
+        care_pat = {}
+
+    prev_payload = _get_previous_report_for_visit(db, visit, patient)
+    comparisons = build_vital_comparisons(db, payload, prev_payload)
+    treating_doctor, review_status, fu_date = _get_visit_plan_context(db, visit)
+
+    photo_blobs: list[tuple[str, bytes]] = []
+    for pid in json.loads(report.care_photo_ids or "[]")[:3]:
+        try:
+            raw_img, mime = care_client.download_file_bytes(pid)
+            photo_blobs.append((mime, raw_img))
+        except httpx.HTTPError:
+            continue
 
     yob = care_pat.get("year_of_birth")
     age = (datetime.now(timezone.utc).year - yob) if isinstance(yob, int) else None
 
     pdf_bytes = build_visit_report_pdf(
         visit_id=visit.id,
+        patient_id=patient.id,
         patient_name=care_pat.get("name") or f"Patient #{patient.id}",
         patient_age=age,
         patient_sex=care_pat.get("gender", ""),
         visit_date=visit.visit_date,
         visit_time=visit.visit_time,
         nurse_name=payload.get("nurse_name", ""),
+        treating_doctor=treating_doctor,
+        doctor_review_status=review_status,
+        follow_up_date=fu_date,
         completed_at=visit.completed_at.isoformat() if visit.completed_at else None,
         vitals=payload.get("vitals", []),
+        comparisons=comparisons,
         answers=payload.get("answers", []),
         notes=payload.get("notes", ""),
         photo_count=len(payload.get("photo_urls", [])),
+        photo_blobs=photo_blobs,
     )
 
     log_audit(

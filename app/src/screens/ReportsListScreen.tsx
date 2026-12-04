@@ -6,6 +6,7 @@ import { ReportCard } from "../components/Cards";
 import { PatientAppHeader } from "../components/PatientAppHeader";
 import { SectionHeader } from "../components/SectionHeader";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
+import { downloadAndShareVisitReportPdf } from "../pdfReport";
 import { theme } from "../theme";
 
 export default function ReportsListScreen({
@@ -26,6 +27,8 @@ export default function ReportsListScreen({
   const [visits, setVisits] = useState<Visit[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [busyVisitId, setBusyVisitId] = useState<number | null>(null);
+  const [pdfNotice, setPdfNotice] = useState("");
   const [error, setError] = useState("");
 
   const load = useCallback(async (isRefresh = false) => {
@@ -50,6 +53,25 @@ export default function ReportsListScreen({
   const latest = visits[0] || null;
   const previous = visits.slice(1);
 
+  async function handlePdf(visitId: number, mode: "download" | "share") {
+    if (busyVisitId !== null) return;
+    setBusyVisitId(visitId);
+    setError("");
+    setPdfNotice("");
+    try {
+      const res = await downloadAndShareVisitReportPdf(token, visitId, mode);
+      setPdfNotice(
+        mode === "download"
+          ? `Visit #${visitId} report PDF (${res.fileName}) is ready.`
+          : `Visit #${visitId} report PDF shared.`
+      );
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not download report PDF");
+    } finally {
+      setBusyVisitId(null);
+    }
+  }
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
       <PatientAppHeader
@@ -65,6 +87,20 @@ export default function ReportsListScreen({
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
       >
         {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
+        {pdfNotice ? (
+          <View
+            style={{
+              backgroundColor: theme.colors.successBg,
+              borderColor: theme.colors.successBorder,
+              borderWidth: 1,
+              borderRadius: theme.radii.md,
+              padding: 12,
+              marginBottom: 12,
+            }}
+          >
+            <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.successText }}>{pdfNotice}</Text>
+          </View>
+        ) : null}
 
         {loading ? (
           <LoadingState count={3} />
@@ -98,7 +134,13 @@ export default function ReportsListScreen({
             {latest ? (
               <>
                 <SectionHeader title="Latest Report" />
-                <ReportCard visit={latest} onPress={() => onSelectVisit(latest)} />
+                <ReportCard
+                  visit={latest}
+                  pdfBusy={busyVisitId === latest.id}
+                  onPress={() => onSelectVisit(latest)}
+                  onDownloadPdf={() => handlePdf(latest.id, "download")}
+                  onSharePdf={() => handlePdf(latest.id, "share")}
+                />
               </>
             ) : null}
 
@@ -106,7 +148,14 @@ export default function ReportsListScreen({
               <>
                 <SectionHeader title={`Previous Reports (${previous.length})`} />
                 {previous.map((v) => (
-                  <ReportCard key={v.id} visit={v} onPress={() => onSelectVisit(v)} />
+                  <ReportCard
+                    key={v.id}
+                    visit={v}
+                    pdfBusy={busyVisitId === v.id}
+                    onPress={() => onSelectVisit(v)}
+                    onDownloadPdf={() => handlePdf(v.id, "download")}
+                    onSharePdf={() => handlePdf(v.id, "share")}
+                  />
                 ))}
               </>
             ) : null}

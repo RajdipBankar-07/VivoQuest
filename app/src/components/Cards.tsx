@@ -1,6 +1,6 @@
 import React from "react";
 import { Text, TouchableOpacity, View } from "react-native";
-import { Check, ChevronRight, Clock } from "lucide-react-native";
+import { Check, ChevronRight, Clock, Download, FileText, Share2 } from "lucide-react-native";
 import { ReminderItem, Visit } from "../api";
 import { getSlotScheduleInfo } from "../notifications";
 import { theme } from "../theme";
@@ -267,14 +267,18 @@ export function MedicineCard({
 export function ReportCard({
   visit,
   onPress,
+  onDownloadPdf,
+  onSharePdf,
+  pdfBusy = false,
 }: {
   visit: Visit;
   onPress: () => void;
+  onDownloadPdf?: () => void;
+  onSharePdf?: () => void;
+  pdfBusy?: boolean;
 }) {
   return (
-    <TouchableOpacity
-      onPress={onPress}
-      activeOpacity={0.8}
+    <View
       style={{
         backgroundColor: theme.colors.card,
         borderRadius: theme.radii.lg,
@@ -282,28 +286,115 @@ export function ReportCard({
         borderColor: theme.colors.border,
         padding: 16,
         marginBottom: 12,
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: 12,
         ...theme.shadow.card,
       }}
     >
-      <View style={{ flex: 1 }}>
-        <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
-          Visit #{visit.id} • {visit.visit_date}
-        </Text>
-        <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 3 }}>
-          Nurse: {visit.nurse_name || "—"} • {visit.visit_time}
-        </Text>
-        <View style={{ marginTop: 8 }}>
-          <StatusBadge status="COMPLETED" />
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
+        <View
+          style={{
+            width: 42,
+            height: 42,
+            borderRadius: 11,
+            backgroundColor: theme.colors.primaryTint,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <FileText size={20} color={theme.colors.primary} strokeWidth={2.2} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, flex: 1 }}>
+              Visit #{visit.id} Medical Report
+            </Text>
+            <StatusBadge status="COMPLETED" />
+          </View>
+          <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 3 }}>
+            {visit.visit_date} • {visit.visit_time} • Nurse: {visit.nurse_name || "Assigned Nurse"}
+          </Text>
+          <View
+            style={{
+              alignSelf: "flex-start",
+              marginTop: 7,
+              backgroundColor: theme.colors.infoBg,
+              borderRadius: theme.radii.full,
+              paddingHorizontal: 8,
+              paddingVertical: 2,
+            }}
+          >
+            <Text style={{ fontSize: 11, fontWeight: "700", color: theme.colors.infoText }}>
+              PDF Medical Document
+            </Text>
+          </View>
         </View>
       </View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-        <Text style={{ fontSize: 14, fontWeight: "700", color: theme.colors.primary }}>View</Text>
-        <ChevronRight size={16} color={theme.colors.primary} strokeWidth={2.4} />
+
+      <View style={{ flexDirection: "row", gap: 8, marginTop: 14 }}>
+        <TouchableOpacity
+          onPress={onPress}
+          style={{
+            flex: 1.2,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 4,
+            backgroundColor: theme.colors.primary,
+            borderRadius: theme.radii.md,
+            paddingVertical: 10,
+          }}
+        >
+          <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>View Report</Text>
+          <ChevronRight size={15} color="#FFFFFF" strokeWidth={2.4} />
+        </TouchableOpacity>
+        {onDownloadPdf ? (
+          <TouchableOpacity
+            disabled={pdfBusy}
+            onPress={onDownloadPdf}
+            style={{
+              flex: 1,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 5,
+              backgroundColor: theme.colors.primaryTint,
+              borderRadius: theme.radii.md,
+              borderWidth: 1,
+              borderColor: theme.colors.primarySoft,
+              paddingVertical: 10,
+              opacity: pdfBusy ? 0.6 : 1,
+            }}
+          >
+            <Download size={14} color={theme.colors.primaryDark} strokeWidth={2.2} />
+            <Text style={{ color: theme.colors.primaryDark, fontSize: 13, fontWeight: "700" }}>
+              {pdfBusy ? "..." : "PDF"}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+        {onSharePdf ? (
+          <TouchableOpacity
+            disabled={pdfBusy}
+            onPress={onSharePdf}
+            style={{
+              flex: 1,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 5,
+              backgroundColor: "#FFFFFF",
+              borderRadius: theme.radii.md,
+              borderWidth: 1,
+              borderColor: theme.colors.borderStrong,
+              paddingVertical: 10,
+              opacity: pdfBusy ? 0.6 : 1,
+            }}
+          >
+            <Share2 size={14} color={theme.colors.textPrimary} strokeWidth={2.2} />
+            <Text style={{ color: theme.colors.textPrimary, fontSize: 13, fontWeight: "600" }}>
+              Share
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
-    </TouchableOpacity>
+    </View>
   );
 }

@@ -96,16 +96,50 @@ export function fetchVisitForm(
   return apiFetch(`/patients/${patientId}/visit-form`, token);
 }
 
+export interface VitalComparisonItem {
+  vital_key: string;
+  label: string;
+  current_value: string;
+  unit: string;
+  previous_value: string | null;
+  previous_date: string | null;
+  delta: number | null;
+  direction: "increasing" | "decreasing" | "unchanged" | "no_previous";
+  change_text: string;
+  status: "normal" | "attention" | "review" | "urgent";
+}
+
 export interface VisitReportData {
   visit_id: number;
   patient_id: number;
+  patient_name?: string;
+  patient_age?: number | null;
+  patient_sex?: string;
   visit_date: string;
   visit_time: string;
   nurse_name: string;
+  treating_doctor?: string;
+  doctor_review_status?: string;
+  follow_up_date?: string;
   vitals: { name: string; value: string; unit: string; highlight?: boolean }[];
+  comparisons?: VitalComparisonItem[];
   answers?: { key: string; label: string; value: string; highlight?: boolean }[];
   notes: string;
   photo_urls: string[];
+}
+
+export interface HealthAlertItem {
+  id: number;
+  patient_id: number;
+  alert_type: "missed_medication" | "vital_threshold" | "report_comparison" | "follow_up" | "nurse_observation" | string;
+  category: "health" | "medication" | string;
+  priority: "info" | "attention" | "review" | "urgent" | string;
+  title: string;
+  message: string;
+  details: Record<string, any>;
+  is_read: boolean;
+  is_critical: boolean;
+  created_at: string;
 }
 
 export async function saveSession(token: string, user: AuthUser) {
@@ -196,6 +230,21 @@ export function fetchNotifications(token: string): Promise<NotificationItem[]> {
 
 export function markNotificationRead(token: string, notifId: number) {
   return apiFetch(`/notifications/${notifId}/read`, token, { method: "POST" });
+}
+
+export function fetchHealthAlerts(
+  token: string,
+  filterBy: "all" | "unread" | "health" | "medication" = "all"
+): Promise<HealthAlertItem[]> {
+  return apiFetch(`/alerts?filter_by=${encodeURIComponent(filterBy)}`, token);
+}
+
+export function markHealthAlertRead(token: string, alertId: number) {
+  return apiFetch(`/alerts/${alertId}/read`, token, { method: "POST" });
+}
+
+export function dismissHealthAlert(token: string, alertId: number) {
+  return apiFetch(`/alerts/${alertId}/dismiss`, token, { method: "POST" });
 }
 
 export async function submitVisitReport(

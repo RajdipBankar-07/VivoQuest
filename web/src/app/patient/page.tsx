@@ -2,190 +2,234 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import {
+  AlertCircle,
+  Bell,
+  CalendarCheck,
+  Check,
+  CheckCircle2,
+  ClipboardList,
+  Pill,
+  ShieldAlert,
+  Users,
+} from "lucide-react";
+import AppShell from "@/components/AppShell";
 import SectionErrorBoundary from "@/components/SectionErrorBoundary";
 import VisitReportCard from "@/components/VisitReportCard";
+import {
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  Drawer,
+  EmptyState,
+  Input,
+  Modal,
+  Skeleton,
+  StatusChip,
+  Tabs,
+  Textarea,
+  Toast,
+} from "@/components/ui";
+import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
-interface VisitItem {
+interface VisitRow {
   id: number;
   visit_date: string;
   visit_time: string;
+  nurse_name?: string;
   status: string;
-  nurse_name: string;
-  nurse_accepted: boolean;
   patient_accepted: boolean;
   completed_at?: string | null;
-  change_reason: string;
 }
 
 interface ReminderItem {
   id: number;
-  reminder_type: string;
-  title: string;
+  medicine_name: string;
   dose: string;
   timing: string;
-  time_of_day: string;
+  time_of_day?: string;
   duration: string;
-  advice_text: string;
+  advice_text?: string;
   done_today: boolean;
 }
 
-interface FamilyItem {
+interface PlanRow {
   id: number;
+  status: string;
+  approved_by_name?: string;
+  reviewed_at?: string | null;
+  plan?: {
+    medicines?: { name?: string; dose?: string; timing?: string; duration?: string }[];
+    nutrition_advice?: string[];
+    follow_up?: { date?: string; doctor?: string; notes?: string };
+  };
+}
+
+interface FamilyMember {
+  consent_id: number;
+  family_user_id: number;
   full_name: string;
   email: string;
   can_view_plan: boolean;
   can_tick_reminders: boolean;
-  created_at: string;
 }
 
-interface NotificationItem {
+interface NotifItem {
   id: number;
   text: string;
   is_read: boolean;
   created_at: string;
 }
 
-interface ApprovedPlanItem {
-  id: number;
-  status: string;
-  plan: {
-    visits: { pattern: string };
-    medicines: { name: string; dose: string; timing: string; duration: string }[];
-    nutrition_advice: string[];
-    follow_up: { date: string; doctor: string };
-  };
+function getGreeting(): string {
+  const hr = new Date().getHours();
+  if (hr < 12) return "Good morning";
+  if (hr < 17) return "Good afternoon";
+  return "Good evening";
 }
 
-export default function PatientPage() {
+export default function PatientPortalPage() {
   const router = useRouter();
+  const [userName, setUserName] = useState("Patient");
+  const [activeTab, setActiveTab] = useState("home");
   const [patientId, setPatientId] = useState<number | null>(null);
-  const [visits, setVisits] = useState<VisitItem[]>([]);
+  const [visits, setVisits] = useState<VisitRow[]>([]);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
-  const [family, setFamily] = useState<FamilyItem[]>([]);
-  const [plans, setPlans] = useState<ApprovedPlanItem[]>([]);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [reportVisitId, setReportVisitId] = useState<number | null>(null);
+  const [plans, setPlans] = useState<PlanRow[]>([]);
+  const [family, setFamily] = useState<FamilyMember[]>([]);
+  const [notifs, setNotifs] = useState<NotifItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState("");
 
-  const [editingId, setEditingId] = useState<number | null>(null);
+  const [reschedVisit, setReschedVisit] = useState<VisitRow | null>(null);
   const [newDate, setNewDate] = useState("");
   const [newTime, setNewTime] = useState("");
   const [reason, setReason] = useState("");
+  const [reportVisitId, setReportVisitId] = useState<number | null>(null);
 
   const [famName, setFamName] = useState("");
   const [famEmail, setFamEmail] = useState("");
   const [canViewPlan, setCanViewPlan] = useState(false);
   const [canTickReminders, setCanTickReminders] = useState(false);
-  const [tempPasswordMsg, setTempPasswordMsg] = useState("");
+  const [tempPwBanner, setTempPwBanner] = useState("");
+  const [revokeTarget, setRevokeTarget] = useState<FamilyMember | null>(null);
 
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
+  const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
+    open: false,
+    msg: "",
+    tone: "success",
+  });
 
   const loadAll = useCallback(async (token: string) => {
+    setLoading(true);
+    setError("");
     try {
-      const meRes = await fetch(`${API_URL}/patient/me`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const headers = { Authorization: `Bearer ${token}` };
+      const meRes = await fetch(`${API_URL}/patient/me`, { headers });
       if (meRes.status === 401 || meRes.status === 403) {
-        localStorage.removeItem("vq_token");
-        router.replace("/login");
+        clearSessionAndRedirect(router);
         return;
       }
       if (!meRes.ok) {
-        setError("No patient record is linked to this login yet.");
+        setError("Your patient profile is not linked yet. Please contact VivoQuest support.");
+        setLoading(false);
         return;
       }
       const me = await meRes.json();
       setPatientId(me.id);
 
-      const [vRes, rRes, fRes, pRes, nRes] = await Promise.all([
-        fetch(`${API_URL}/visits`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/reminders`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/patients/${me.id}/family`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/patients/${me.id}/plans`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/notifications`, { headers: { Authorization: `Bearer ${token}` } }),
+      const [vRes, rRes, pRes, fRes, nRes] = await Promise.all([
+        fetch(`${API_URL}/visits`, { headers }),
+        fetch(`${API_URL}/reminders`, { headers }),
+        fetch(`${API_URL}/patients/${me.id}/plans`, { headers }),
+        fetch(`${API_URL}/patients/${me.id}/family`, { headers }),
+        fetch(`${API_URL}/notifications`, { headers }),
       ]);
       if (vRes.ok) setVisits(await vRes.json());
       if (rRes.ok) setReminders(await rRes.json());
-      if (fRes.ok) setFamily(await fRes.json());
       if (pRes.ok) setPlans(await pRes.json());
-      if (nRes.ok) setNotifications(await nRes.json());
+      if (fRes.ok) setFamily(await fRes.json());
+      if (nRes.ok) setNotifs(await nRes.json());
     } catch {
-      setError("Could not reach backend");
+      setError("Could not connect to backend.");
+    } finally {
+      setLoading(false);
     }
   }, [router]);
 
   useEffect(() => {
-    const token = localStorage.getItem("vq_token");
-    if (!token) {
+    const sess = getAdminSession();
+    if (!sess) {
       router.replace("/login");
       return;
     }
-    loadAll(token);
+    setUserName(sess.name);
+    loadAll(sess.token);
   }, [loadAll, router]);
 
   async function handleAccept(visitId: number) {
-    const token = localStorage.getItem("vq_token");
-    if (!token || busyKey) return;
-    setError("");
-    setSuccess("");
+    if (busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
     setBusyKey(`acc-${visitId}`);
     try {
       const res = await fetch(`${API_URL}/visits/${visitId}/accept`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${sess.token}` },
       });
       const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "Could not accept");
-        return;
-      }
-      setSuccess(`Visit #${visitId} status: ${data.status}`);
-      await loadAll(token);
+      if (!res.ok) throw new Error(data.detail || "Could not accept visit");
+      setToast({ open: true, msg: "Visit accepted!", tone: "success" });
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      setToast({ open: true, msg: e instanceof Error ? e.message : "Failed", tone: "error" });
     } finally {
       setBusyKey(null);
     }
   }
 
-  async function handlePropose(e: FormEvent, visitId: number) {
+  async function handlePropose(e: FormEvent) {
     e.preventDefault();
-    const token = localStorage.getItem("vq_token");
-    if (!token || busyKey) return;
-    setError("");
-    setSuccess("");
-    setBusyKey(`prop-${visitId}`);
+    if (!reschedVisit || busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey(`prop-${reschedVisit.id}`);
     try {
-      const res = await fetch(`${API_URL}/visits/${visitId}/propose-time`, {
+      const res = await fetch(`${API_URL}/visits/${reschedVisit.id}/propose-time`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
         body: JSON.stringify({ visit_date: newDate, visit_time: newTime, reason }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "Could not propose time");
-        return;
-      }
-      setSuccess(`Proposed new time for Visit #${visitId}`);
-      setEditingId(null);
+      if (!res.ok) throw new Error(data.detail || "Could not propose time");
+      setReschedVisit(null);
       setReason("");
-      await loadAll(token);
+      setToast({ open: true, msg: "New visit time proposed.", tone: "success" });
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      setToast({ open: true, msg: e instanceof Error ? e.message : "Failed", tone: "error" });
     } finally {
       setBusyKey(null);
     }
   }
 
-  async function handleDoneReminder(remId: number) {
-    const token = localStorage.getItem("vq_token");
-    if (!token || busyKey) return;
+  async function handleTickReminder(remId: number) {
+    if (busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
     setBusyKey(`rem-${remId}`);
     try {
-      await fetch(`${API_URL}/reminders/${remId}/done`, {
+      const res = await fetch(`${API_URL}/reminders/${remId}/done`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${sess.token}` },
       });
-      await loadAll(token);
+      if (!res.ok) throw new Error("Failed");
+      setReminders((prev) => prev.map((r) => (r.id === remId ? { ...r, done_today: true } : r)));
+      setToast({ open: true, msg: "Dose marked done for today!", tone: "success" });
+    } catch {
+      setToast({ open: true, msg: "Could not mark reminder done.", tone: "error" });
     } finally {
       setBusyKey(null);
     }
@@ -193,400 +237,607 @@ export default function PatientPage() {
 
   async function handleInviteFamily(e: FormEvent) {
     e.preventDefault();
-    const token = localStorage.getItem("vq_token");
-    if (!token || !patientId || busyKey) return;
-    setError("");
-    setSuccess("");
-    setTempPasswordMsg("");
-    setBusyKey("invite-fam");
+    if (!patientId || busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("fam-add");
+    setTempPwBanner("");
     try {
       const res = await fetch(`${API_URL}/patients/${patientId}/family`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
         body: JSON.stringify({
-          full_name: famName,
-          email: famEmail,
+          full_name: famName.trim(),
+          email: famEmail.trim(),
           can_view_plan: canViewPlan,
           can_tick_reminders: canTickReminders,
         }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        setError(data.detail || "Could not add family member");
-        return;
-      }
-      setTempPasswordMsg(
-        `Added ${data.full_name} (${data.email}). Temporary password (shown once): ${data.temporary_password}`
-      );
+      if (!res.ok) throw new Error(data.detail || "Could not add family member");
+      setTempPwBanner(`Temporary password for ${data.email} (shown once): ${data.temporary_password}`);
       setFamName("");
       setFamEmail("");
       setCanViewPlan(false);
       setCanTickReminders(false);
-      await loadAll(token);
+      setToast({ open: true, msg: "Family member added.", tone: "success" });
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      setToast({ open: true, msg: e instanceof Error ? e.message : "Failed", tone: "error" });
     } finally {
       setBusyKey(null);
     }
   }
 
-  async function handleToggleFamilyPerm(f: FamilyItem, field: "can_view_plan" | "can_tick_reminders", value: boolean) {
-    const token = localStorage.getItem("vq_token");
-    if (!token || !patientId || busyKey) return;
-    setBusyKey(`perm-${f.id}`);
+  async function handleToggleFamPerm(f: FamilyMember, field: "can_view_plan" | "can_tick_reminders", nextVal: boolean) {
+    if (!patientId || busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey(`perm-${f.consent_id}`);
     try {
-      await fetch(`${API_URL}/patients/${patientId}/family/${f.id}`, {
+      const res = await fetch(`${API_URL}/patients/${patientId}/family/${f.consent_id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          can_view_plan: field === "can_view_plan" ? value : f.can_view_plan,
-          can_tick_reminders: field === "can_tick_reminders" ? value : f.can_tick_reminders,
-        }),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+        body: JSON.stringify({ [field]: nextVal }),
       });
-      await loadAll(token);
+      if (!res.ok) throw new Error("Failed");
+      setFamily((prev) => prev.map((m) => (m.consent_id === f.consent_id ? { ...m, [field]: nextVal } : m)));
+      setToast({ open: true, msg: "Permissions updated.", tone: "success" });
+    } catch {
+      setToast({ open: true, msg: "Could not update permissions.", tone: "error" });
     } finally {
       setBusyKey(null);
     }
   }
 
-  async function handleRemoveFamily(consentId: number) {
-    const token = localStorage.getItem("vq_token");
-    if (!token || !patientId || busyKey) return;
-    setError("");
-    setBusyKey(`rem-fam-${consentId}`);
+  async function handleRevokeFamily() {
+    if (!patientId || !revokeTarget || busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("fam-revoke");
     try {
-      const res = await fetch(`${API_URL}/patients/${patientId}/family/${consentId}`, {
+      const res = await fetch(`${API_URL}/patients/${patientId}/family/${revokeTarget.consent_id}`, {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${sess.token}` },
       });
-      if (!res.ok) {
-        setError("Could not remove family member");
-        return;
-      }
-      setSuccess("Family access removed.");
-      await loadAll(token);
+      if (!res.ok) throw new Error("Failed");
+      setRevokeTarget(null);
+      setToast({ open: true, msg: "Family access removed.", tone: "success" });
+      await loadAll(sess.token);
+    } catch {
+      setToast({ open: true, msg: "Could not remove access.", tone: "error" });
     } finally {
       setBusyKey(null);
     }
   }
 
-  async function markRead(notifId: number) {
-    const token = localStorage.getItem("vq_token");
-    if (!token || busyKey) return;
-    setBusyKey(`notif-${notifId}`);
+  async function handleMarkNotifRead(id: number) {
+    if (busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey(`notif-${id}`);
     try {
-      await fetch(`${API_URL}/notifications/${notifId}/read`, {
+      const res = await fetch(`${API_URL}/notifications/${id}/read`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${sess.token}` },
       });
-      await loadAll(token);
+      if (res.ok) {
+        setNotifs((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+      }
     } finally {
       setBusyKey(null);
     }
   }
 
-  function handleLogout() {
-    localStorage.removeItem("vq_token");
-    localStorage.removeItem("vq_user");
-    router.replace("/login");
-  }
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayVisit = visits.find((v) => v.visit_date === todayIso && v.status !== "CANCELLED");
+  const completedVisits = visits.filter((v) => v.status === "COMPLETED");
+  const latestCompleted = completedVisits[0];
+  const approvedPlan = plans[0];
+  const meds = Array.isArray(approvedPlan?.plan?.medicines) ? approvedPlan.plan!.medicines! : [];
+  const nutrition = Array.isArray(approvedPlan?.plan?.nutrition_advice) ? approvedPlan.plan!.nutrition_advice! : [];
+  const followUp = approvedPlan?.plan?.follow_up;
+
+  const doneCount = reminders.filter((r) => r.done_today).length;
+  const pct = reminders.length > 0 ? Math.round((doneCount / reminders.length) * 100) : 0;
+  const unreadNotifs = notifs.filter((n) => !n.is_read).length;
 
   return (
-    <div className="container">
-      <div className="header">
-        <div>
-          <h1>Patient Portal</h1>
-          <div className="muted">Visits, reminders, approved plan, reports, and family consent</div>
-        </div>
-        <div className="row">
-          <button type="button" className="secondary" onClick={() => router.push("/store")}>
-            Store
-          </button>
-          <button type="button" className="secondary" onClick={handleLogout}>
-            Logout
-          </button>
-        </div>
-      </div>
-
-      {error && <div className="error">{error}</div>}
-      {success && <div className="success">{success}</div>}
-      {tempPasswordMsg && <div className="success">{tempPasswordMsg}</div>}
-
-      {reportVisitId !== null && (
-        <VisitReportCard visitId={reportVisitId} onClose={() => setReportVisitId(null)} />
-      )}
-
-      <div className="card">
-        <h2>Today&apos;s Reminders ({reminders.length})</h2>
-        {reminders.length === 0 ? (
-          <div className="muted">No active reminders yet (created once a plan is approved).</div>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Type</th>
-                <th>Details</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reminders.map((r) => (
-                <tr key={r.id}>
-                  <td>{r.reminder_type}</td>
-                  <td>
-                    {r.reminder_type === "medicine" ? (
-                      <>
-                        <strong>{r.title}</strong>
-                        {r.time_of_day ? ` (${r.time_of_day})` : ""} — {r.dose}, {r.timing} ({r.duration})
-                      </>
-                    ) : (
-                      r.advice_text
-                    )}
-                  </td>
-                  <td>
-                    {r.done_today ? (
-                      <span style={{ color: "#065f46", fontWeight: 600 }}>Done today</span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busyKey === `rem-${r.id}`}
-                        onClick={() => handleDoneReminder(r.id)}
-                      >
-                        {busyKey === `rem-${r.id}` ? "Please wait..." : "Mark Done"}
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+    <AppShell
+      title="Patient Portal"
+      userName={userName}
+      role="patient"
+      unreadCount={unreadNotifs}
+      onNotificationsClick={() => setActiveTab("alerts")}
+      onLogout={() => clearSessionAndRedirect(router)}
+    >
+      <div className="space-y-6">
+        {error && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-base font-medium text-red-800">
+            {error}
+          </div>
         )}
-      </div>
 
-      <div className="card">
-        <h2>My Visits ({visits.length})</h2>
-        {visits.length === 0 ? (
-          <div className="muted">No visits scheduled yet.</div>
+        <Tabs
+          tabs={[
+            { key: "home", label: "Home" },
+            { key: "plan", label: "My Plan" },
+            { key: "visits", label: `Visits (${visits.length})` },
+            { key: "reports", label: `Reports (${completedVisits.length})` },
+            { key: "family", label: `Family (${family.length}/6)` },
+            { key: "alerts", label: `Alerts${unreadNotifs > 0 ? ` (${unreadNotifs})` : ""}` },
+          ]}
+          activeKey={activeTab}
+          onChange={setActiveTab}
+        />
+
+        {loading ? (
+          <div className="space-y-4">
+            <Card title="Loading"><Skeleton className="h-32 w-full" /></Card>
+            <Card title="Loading"><Skeleton className="h-32 w-full" /></Card>
+          </div>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Date &amp; Time</th>
-                <th>Nurse</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visits.map((v) => (
-                <tr key={v.id}>
-                  <td>
-                    {v.visit_date} at {v.visit_time}
-                  </td>
-                  <td>{v.nurse_name || "-"}</td>
-                  <td>
-                    <strong>
-                      {v.status === "COMPLETED"
-                        ? `Completed${v.completed_at ? ` (${new Date(v.completed_at).toLocaleDateString()})` : ""}`
-                        : v.status}
-                    </strong>
-                  </td>
-                  <td>
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      {v.status !== "COMPLETED" && v.status !== "CANCELLED" && v.status !== "UNASSIGNED" && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busyKey === `acc-${v.id}`}
-                            onClick={() => handleAccept(v.id)}
-                          >
-                            {busyKey === `acc-${v.id}` ? "Please wait..." : "Accept"}
-                          </button>
-                          <button
-                            type="button"
-                            className="secondary"
-                            disabled={busyKey === `prop-${v.id}`}
-                            onClick={() => {
-                              setEditingId(editingId === v.id ? null : v.id);
-                              setNewDate(v.visit_date);
-                              setNewTime(v.visit_time);
-                            }}
-                          >
-                            Propose New Time
-                          </button>
-                        </>
-                      )}
-                      {v.status === "COMPLETED" && (
-                        <button type="button" className="secondary" onClick={() => setReportVisitId(v.id)}>
-                          View Report
-                        </button>
-                      )}
+          <>
+            {activeTab === "home" && (
+              <SectionErrorBoundary title="Patient Home">
+                <div className="space-y-6">
+                  <div className="rounded-xl border border-teal-200 bg-gradient-to-r from-teal-700 to-teal-600 p-6 text-white shadow-xs">
+                    <h2 className="text-2xl font-bold">{getGreeting()}, {userName}</h2>
+                    <p className="mt-1 text-base text-teal-100">
+                      Here is your care summary for today. Take your medicines on time and rest well.
+                    </p>
+                  </div>
+
+                  {/* Highlighted Important Box */}
+                  <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-5 text-amber-950">
+                    <div className="flex items-center gap-2 text-base font-bold">
+                      <AlertCircle className="h-5 w-5 text-amber-700" />
+                      Important Care Guidance
                     </div>
-                    {editingId === v.id && (
-                      <form onSubmit={(e) => handlePropose(e, v.id)} style={{ marginTop: 8 }}>
-                        <input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} required />
-                        <input value={newTime} onChange={(e) => setNewTime(e.target.value)} required />
-                        <input
-                          value={reason}
-                          onChange={(e) => setReason(e.target.value)}
-                          placeholder="Reason for time change"
-                          required
+                    <p className="mt-1.5 text-[15px]">
+                      Follow your doctor&apos;s instructions. Contact the hospital immediately if you feel worse.
+                    </p>
+                    {followUp?.date && (
+                      <p className="mt-2 text-[15px] font-semibold">
+                        Next Hospital Follow-up: {followUp.date} {followUp.doctor ? `with ${followUp.doctor}` : ""}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="grid gap-6 lg:grid-cols-2">
+                    {/* Today's Visit */}
+                    <Card title="Today's Visit" action={<CalendarCheck className="h-5 w-5 text-teal-700" />}>
+                      {!todayVisit ? (
+                        <EmptyState
+                          title="No visit scheduled for today"
+                          description="Check the Visits tab to see your upcoming nurse visits."
                         />
-                        <button type="submit" disabled={busyKey === `prop-${v.id}`}>
-                          {busyKey === `prop-${v.id}` ? "Please wait..." : "Send Proposal"}
-                        </button>
-                      </form>
+                      ) : (
+                        <div className="space-y-4 text-base">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <div className="text-lg font-bold text-slate-900">
+                                {todayVisit.visit_date} at {todayVisit.visit_time}
+                              </div>
+                              <div className="text-slate-600">
+                                Nurse: {todayVisit.nurse_name || "Assigned soon"}
+                              </div>
+                            </div>
+                            <StatusChip status={todayVisit.status} />
+                          </div>
+                          {todayVisit.status !== "COMPLETED" && todayVisit.status !== "CANCELLED" && todayVisit.status !== "UNASSIGNED" && (
+                            <div className="flex flex-wrap gap-2">
+                              {!todayVisit.patient_accepted && (
+                                <Button
+                                  variant="primary"
+                                  loading={busyKey === `acc-${todayVisit.id}`}
+                                  loadingText="Please wait..."
+                                  onClick={() => handleAccept(todayVisit.id)}
+                                >
+                                  Accept Visit
+                                </Button>
+                              )}
+                              <Button
+                                variant="secondary"
+                                onClick={() => {
+                                  setReschedVisit(todayVisit);
+                                  setNewDate(todayVisit.visit_date);
+                                  setNewTime(todayVisit.visit_time);
+                                  setReason("");
+                                }}
+                              >
+                                Propose New Time
+                              </Button>
+                            </div>
+                          )}
+                          {todayVisit.status === "COMPLETED" && (
+                            <Button variant="secondary" onClick={() => setReportVisitId(todayVisit.id)}>
+                              View Today&apos;s Report
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </Card>
+
+                    {/* Latest Report Summary */}
+                    <Card title="Latest Visit Report" action={<ClipboardList className="h-5 w-5 text-teal-700" />}>
+                      {!latestCompleted ? (
+                        <EmptyState
+                          title="No completed visit reports yet"
+                          description="After your nurse completes a visit, your report will appear here."
+                        />
+                      ) : (
+                        <div className="space-y-3 text-base">
+                          <p className="text-slate-700">
+                            Completed on <strong>{latestCompleted.visit_date}</strong> by{" "}
+                            <strong>{latestCompleted.nurse_name || "Nurse"}</strong>
+                          </p>
+                          <Button variant="primary" onClick={() => setReportVisitId(latestCompleted.id)}>
+                            Open Full Report
+                          </Button>
+                        </div>
+                      )}
+                    </Card>
+                  </div>
+
+                  {/* Today's Medicines Checklist + Progress Bar */}
+                  <Card
+                    title="Today's Medicines Checklist"
+                    subtitle={`${doneCount} of ${reminders.length} doses completed (${pct}%)`}
+                    action={<Pill className="h-5 w-5 text-teal-700" />}
+                  >
+                    {reminders.length > 0 && (
+                      <div className="mb-5 h-3 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div
+                          className="h-full rounded-full bg-teal-700 transition-all"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
                     )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      <SectionErrorBoundary title="Approved Care Plan">
-        <div className="card">
-          <h2>Approved Care Plan</h2>
-          {plans.length === 0 || !plans[0]?.plan ? (
-            <div className="muted">No approved care plan yet.</div>
-          ) : (
-            <div>
-              <div><strong>Visits:</strong> {plans[0]?.plan?.visits?.pattern || "—"}</div>
-              <div style={{ marginTop: 6 }}>
-                <strong>Follow-up:</strong> {plans[0]?.plan?.follow_up?.date || "—"} with {plans[0]?.plan?.follow_up?.doctor || "—"}
-              </div>
-            </div>
-          )}
-        </div>
-      </SectionErrorBoundary>
-
-      <div className="card">
-        <h2>Family Members ({family.length}/6)</h2>
-        <form onSubmit={handleInviteFamily} style={{ marginBottom: 16 }}>
-          <div className="grid">
-            <input
-              placeholder="Family member name"
-              value={famName}
-              onChange={(e) => setFamName(e.target.value)}
-              required
-            />
-            <input
-              type="email"
-              placeholder="Family member email"
-              value={famEmail}
-              onChange={(e) => setFamEmail(e.target.value)}
-              required
-            />
-          </div>
-          <div style={{ display: "flex", gap: 20, marginBottom: 12, flexWrap: "wrap" }}>
-            <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
-              <input
-                type="checkbox"
-                checked={canViewPlan}
-                onChange={(e) => setCanViewPlan(e.target.checked)}
-                style={{ width: "auto", marginBottom: 0 }}
-              />
-              Can see medicines and plan
-            </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
-              <input
-                type="checkbox"
-                checked={canTickReminders}
-                onChange={(e) => setCanTickReminders(e.target.checked)}
-                style={{ width: "auto", marginBottom: 0 }}
-              />
-              Can tick reminders as done
-            </label>
-          </div>
-          <button type="submit" disabled={busyKey === "invite-fam" || family.length >= 6}>
-            {busyKey === "invite-fam" ? "Please wait..." : "Add Family Member"}
-          </button>
-        </form>
-        {family.length === 0 ? (
-          <div className="muted">No family members added.</div>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Email</th>
-                <th>Permissions</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {family.map((f) => (
-                <tr key={f.id}>
-                  <td>{f.full_name}</td>
-                  <td>{f.email}</td>
-                  <td>
-                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
-                      <input
-                        type="checkbox"
-                        checked={f.can_view_plan}
-                        disabled={busyKey === `perm-${f.id}`}
-                        onChange={(e) => handleToggleFamilyPerm(f, "can_view_plan", e.target.checked)}
-                        style={{ width: "auto", marginBottom: 0 }}
+                    {reminders.length === 0 ? (
+                      <EmptyState
+                        title="No medicine reminders for today"
+                        description="Reminders are created automatically once your doctor approves your care plan."
                       />
-                      Plan
-                    </label>
-                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
-                      <input
-                        type="checkbox"
-                        checked={f.can_tick_reminders}
-                        disabled={busyKey === `perm-${f.id}`}
-                        onChange={(e) => handleToggleFamilyPerm(f, "can_tick_reminders", e.target.checked)}
-                        style={{ width: "auto", marginBottom: 0 }}
-                      />
-                      Reminders
-                    </label>
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={busyKey === `rem-fam-${f.id}`}
-                      onClick={() => handleRemoveFamily(f.id)}
-                    >
-                      {busyKey === `rem-fam-${f.id}` ? "Please wait..." : "Remove"}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      <div className="card">
-        <h2>Notifications ({notifications.filter((n) => !n.is_read).length} unread)</h2>
-        {notifications.length === 0 ? (
-          <div className="muted">No notifications yet.</div>
-        ) : (
-          <table>
-            <tbody>
-              {notifications.map((n) => (
-                <tr key={n.id}>
-                  <td style={{ fontWeight: n.is_read ? 400 : 600 }}>{n.text}</td>
-                  <td>
-                    {!n.is_read ? (
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={busyKey === `notif-${n.id}`}
-                        onClick={() => markRead(n.id)}
-                      >
-                        {busyKey === `notif-${n.id}` ? "Please wait..." : "Mark Read"}
-                      </button>
                     ) : (
-                      <span className="muted">Read</span>
+                      <div className="space-y-3">
+                        {reminders.map((r) => (
+                          <div
+                            key={r.id}
+                            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${
+                              r.done_today ? "border-emerald-200 bg-emerald-50/50" : "border-slate-200 bg-white"
+                            }`}
+                          >
+                            <div>
+                              <div className="text-lg font-bold text-slate-900">
+                                {r.medicine_name} {r.dose ? `— ${r.dose}` : ""}
+                              </div>
+                              <div className="text-sm text-slate-600">
+                                {r.time_of_day ? `${r.time_of_day} • ` : ""}{r.timing} {r.duration ? `(${r.duration})` : ""}
+                              </div>
+                            </div>
+                            {r.done_today ? (
+                              <Badge tone="success" className="px-3 py-1.5 text-base">
+                                <Check className="mr-1 h-4 w-4" />
+                                Done Today
+                              </Badge>
+                            ) : (
+                              <Button
+                                variant="primary"
+                                size="lg"
+                                loading={busyKey === `rem-${r.id}`}
+                                loadingText="Please wait..."
+                                onClick={() => handleTickReminder(r.id)}
+                              >
+                                Tick Done
+                              </Button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                  </Card>
+                </div>
+              </SectionErrorBoundary>
+            )}
+
+            {activeTab === "plan" && (
+              <SectionErrorBoundary title="My Plan">
+                <Card title="My Approved Care Plan">
+                  {!approvedPlan || !approvedPlan.plan ? (
+                    <EmptyState title="No approved plan yet" description="Your doctor will review and approve your care plan shortly." />
+                  ) : (
+                    <div className="space-y-5 text-base">
+                      <p className="text-sm text-slate-600">
+                        Approved by <strong>{approvedPlan.approved_by_name || "Doctor"}</strong>
+                        {approvedPlan.reviewed_at ? ` on ${new Date(approvedPlan.reviewed_at).toLocaleDateString()}` : ""}
+                      </p>
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900">Medicines</h3>
+                        {meds.length === 0 ? (
+                          <p className="text-slate-500">No medicines listed.</p>
+                        ) : (
+                          <ul className="mt-2 space-y-2">
+                            {meds.map((m, i) => (
+                              <li key={i} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                                <strong>{m.name || "Medicine"}</strong> {m.dose ? `— ${m.dose}` : ""}{" "}
+                                {m.timing ? `(${m.timing})` : ""} {m.duration ? `[${m.duration}]` : ""}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                      {nutrition.length > 0 && (
+                        <div>
+                          <h3 className="text-base font-bold text-slate-900">Nutrition Advice</h3>
+                          <ul className="mt-2 list-disc pl-5 space-y-1 text-slate-800">
+                            {nutrition.map((n, i) => <li key={i}>{n}</li>)}
+                          </ul>
+                        </div>
+                      )}
+                      {followUp?.date && (
+                        <p>
+                          <strong>Follow-up:</strong> {followUp.date} {followUp.doctor ? `with ${followUp.doctor}` : ""}
+                        </p>
+                      )}
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm font-medium text-amber-900">
+                        Follow your doctor&apos;s instructions. Contact the hospital if you feel worse.
+                      </div>
+                    </div>
+                  )}
+                </Card>
+              </SectionErrorBoundary>
+            )}
+
+            {activeTab === "visits" && (
+              <SectionErrorBoundary title="Visits">
+                <Card title="My Visits">
+                  {visits.length === 0 ? (
+                    <EmptyState title="No visits scheduled" description="Visits will appear here once scheduled." />
+                  ) : (
+                    <div className="divide-y divide-slate-200">
+                      {visits.map((v) => {
+                        const isDone = v.status === "COMPLETED";
+                        const isLocked = isDone || v.status === "CANCELLED" || v.status === "UNASSIGNED";
+                        return (
+                          <div key={v.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
+                            <div>
+                              <div className="flex items-center gap-2.5">
+                                <span className="text-lg font-bold text-slate-900">
+                                  {v.visit_date} at {v.visit_time}
+                                </span>
+                                <StatusChip status={v.status} />
+                              </div>
+                              <div className="text-sm text-slate-600">
+                                Nurse: {v.nurse_name || "Unassigned"}
+                                {isDone && v.completed_at ? ` • Completed ${new Date(v.completed_at).toLocaleDateString()}` : ""}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              {!isLocked && !v.patient_accepted && (
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  loading={busyKey === `acc-${v.id}`}
+                                  loadingText="Please wait..."
+                                  onClick={() => handleAccept(v.id)}
+                                >
+                                  Accept
+                                </Button>
+                              )}
+                              {!isLocked && (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => {
+                                    setReschedVisit(v);
+                                    setNewDate(v.visit_date);
+                                    setNewTime(v.visit_time);
+                                    setReason("");
+                                  }}
+                                >
+                                  Propose New Time
+                                </Button>
+                              )}
+                              {isDone && (
+                                <Button variant="secondary" size="sm" onClick={() => setReportVisitId(v.id)}>
+                                  View Report
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Card>
+              </SectionErrorBoundary>
+            )}
+
+            {activeTab === "reports" && (
+              <SectionErrorBoundary title="Reports">
+                <Card title="Completed Visit Reports">
+                  {completedVisits.length === 0 ? (
+                    <EmptyState title="No completed visit reports" description="Completed visit reports with vitals and photos will appear here." />
+                  ) : (
+                    <div className="divide-y divide-slate-200">
+                      {completedVisits.map((v) => (
+                        <div key={v.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
+                          <div>
+                            <div className="text-base font-bold text-slate-900">
+                              Visit #{v.id} — {v.visit_date} ({v.visit_time})
+                            </div>
+                            <div className="text-sm text-slate-600">Nurse: {v.nurse_name || "—"}</div>
+                          </div>
+                          <Button variant="primary" size="sm" onClick={() => setReportVisitId(v.id)}>
+                            Open Report
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+              </SectionErrorBoundary>
+            )}
+
+            {activeTab === "family" && (
+              <SectionErrorBoundary title="Family Access">
+                <div className="grid gap-6 lg:grid-cols-2">
+                  <Card title="Invite Family Member" subtitle="Share read-only visit schedule and reports with up to 6 family members">
+                    {tempPwBanner && (
+                      <div className="mb-4 rounded-lg border border-emerald-300 bg-emerald-50 p-3.5 text-sm font-semibold text-emerald-900">
+                        {tempPwBanner}
+                      </div>
+                    )}
+                    <form onSubmit={handleInviteFamily} className="space-y-4">
+                      <Input label="Full Name" value={famName} onChange={(e) => setFamName(e.target.value)} required />
+                      <Input label="Email" type="email" value={famEmail} onChange={(e) => setFamEmail(e.target.value)} required />
+                      <label className="flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={canViewPlan}
+                          onChange={(e) => setCanViewPlan(e.target.checked)}
+                          className="h-4 w-4 accent-teal-700"
+                        />
+                        Can see medicines and plan
+                      </label>
+                      <label className="flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={canTickReminders}
+                          onChange={(e) => setCanTickReminders(e.target.checked)}
+                          className="h-4 w-4 accent-teal-700"
+                        />
+                        Can tick reminders
+                      </label>
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        disabled={family.length >= 6}
+                        loading={busyKey === "fam-add"}
+                        loadingText="Please wait..."
+                      >
+                        Add Family Member
+                      </Button>
+                    </form>
+                  </Card>
+
+                  <Card title={`Family Members (${family.length}/6)`}>
+                    {family.length === 0 ? (
+                      <EmptyState icon={<Users className="h-6 w-6" />} title="No family members added" description="Invite a family member using the form." />
+                    ) : (
+                      <div className="divide-y divide-slate-200">
+                        {family.map((f) => (
+                          <div key={f.consent_id} className="space-y-2 py-3.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-bold text-slate-900">{f.full_name}</div>
+                                <div className="text-xs text-slate-500">{f.email}</div>
+                              </div>
+                              <Button variant="danger" size="sm" onClick={() => setRevokeTarget(f)}>
+                                <ShieldAlert className="h-4 w-4" />
+                                Remove
+                              </Button>
+                            </div>
+                            <div className="flex flex-wrap gap-4 text-sm">
+                              <label className="flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={f.can_view_plan}
+                                  disabled={busyKey === `perm-${f.consent_id}`}
+                                  onChange={(e) => handleToggleFamPerm(f, "can_view_plan", e.target.checked)}
+                                  className="h-4 w-4 accent-teal-700"
+                                />
+                                Can see medicines &amp; plan
+                              </label>
+                              <label className="flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={f.can_tick_reminders}
+                                  disabled={busyKey === `perm-${f.consent_id}`}
+                                  onChange={(e) => handleToggleFamPerm(f, "can_tick_reminders", e.target.checked)}
+                                  className="h-4 w-4 accent-teal-700"
+                                />
+                                Can tick reminders
+                              </label>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Card>
+                </div>
+              </SectionErrorBoundary>
+            )}
+
+            {activeTab === "alerts" && (
+              <SectionErrorBoundary title="Alerts">
+                <Card title="My Alerts">
+                  {notifs.length === 0 ? (
+                    <EmptyState icon={<Bell className="h-6 w-6" />} title="No alerts yet" description="Updates about your nurse visits will appear here." />
+                  ) : (
+                    <ul className="divide-y divide-slate-200">
+                      {notifs.map((n) => (
+                        <li key={n.id} className="flex items-center justify-between gap-3 py-3">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              {!n.is_read && <Badge tone="info">New</Badge>}
+                              <span className="text-base text-slate-900">{n.text}</span>
+                            </div>
+                            <div className="text-xs text-slate-500">{new Date(n.created_at).toLocaleString()}</div>
+                          </div>
+                          {!n.is_read && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              loading={busyKey === `notif-${n.id}`}
+                              loadingText="Please wait..."
+                              onClick={() => handleMarkNotifRead(n.id)}
+                            >
+                              Mark Read
+                            </Button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
+              </SectionErrorBoundary>
+            )}
+          </>
         )}
       </div>
-    </div>
+
+      <Drawer open={reschedVisit !== null} title="Propose New Visit Time" onClose={() => setReschedVisit(null)}>
+        <form onSubmit={handlePropose} className="space-y-4">
+          <Input label="Date" type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} required />
+          <Input label="Time" value={newTime} onChange={(e) => setNewTime(e.target.value)} required />
+          <Textarea label="Reason" value={reason} onChange={(e) => setReason(e.target.value)} required />
+          <div className="flex justify-end gap-3 pt-2">
+            <Button variant="secondary" onClick={() => setReschedVisit(null)} disabled={busyKey !== null}>Cancel</Button>
+            <Button type="submit" variant="primary" loading={busyKey === `prop-${reschedVisit?.id}`} loadingText="Please wait...">
+              Send Request
+            </Button>
+          </div>
+        </form>
+      </Drawer>
+
+      <Modal open={reportVisitId !== null} title={`Visit #${reportVisitId} Report`} onClose={() => setReportVisitId(null)}>
+        {reportVisitId !== null && <VisitReportCard visitId={reportVisitId} onClose={() => setReportVisitId(null)} />}
+      </Modal>
+
+      <ConfirmDialog
+        open={!!revokeTarget}
+        title="Remove Family Access?"
+        message={`${revokeTarget?.full_name || "This family member"} will immediately lose access to your visits and reports.`}
+        confirmLabel="Remove Access"
+        danger
+        loading={busyKey === "fam-revoke"}
+        onConfirm={handleRevokeFamily}
+        onCancel={() => setRevokeTarget(null)}
+      />
+
+      <Toast open={toast.open} tone={toast.tone} message={toast.msg} onClose={() => setToast((t) => ({ ...t, open: false }))} />
+    </AppShell>
   );
 }

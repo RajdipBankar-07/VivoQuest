@@ -2,8 +2,11 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { ExternalLink, ShoppingBag } from "lucide-react";
+import AppShell from "@/components/AppShell";
+import { Badge, Button, Card, EmptyState, Skeleton, Toast } from "@/components/ui";
+import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const CATEGORIES = ["All", "Beds", "Chairs", "Nutrition", "Mobility", "Monitoring"];
 
 interface StoreProduct {
@@ -17,14 +20,26 @@ interface StoreProduct {
   seller_name: string;
 }
 
+function resolveImgSrc(url: string): string {
+  if (!url) return "";
+  if (url.startsWith("/")) return `${API_URL}${url}`;
+  return url;
+}
+
 export default function StorePage() {
   const router = useRouter();
+  const [userName, setUserName] = useState("User");
+  const [userRole, setUserRole] = useState("patient");
   const [products, setProducts] = useState<StoreProduct[]>([]);
   const [category, setCategory] = useState("All");
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
-  const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" | "info" }>({
+    open: false,
+    msg: "",
+    tone: "info",
+  });
 
   const loadProducts = useCallback(async (token: string, cat: string) => {
     setLoading(true);
@@ -35,7 +50,7 @@ export default function StorePage() {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 401 || res.status === 403) {
-        router.replace("/login");
+        clearSessionAndRedirect(router);
         return;
       }
       if (!res.ok) {
@@ -51,126 +66,143 @@ export default function StorePage() {
   }, [router]);
 
   useEffect(() => {
-    const token = localStorage.getItem("vq_token");
-    if (!token) {
+    const sess = getAdminSession();
+    if (!sess) {
       router.replace("/login");
       return;
     }
-    loadProducts(token, category);
+    setUserName(sess.name);
+    setUserRole(sess.role);
+    loadProducts(sess.token, category);
   }, [category, loadProducts, router]);
 
   async function handleBuy(p: StoreProduct) {
     if (busyId !== null) return;
-    const token = localStorage.getItem("vq_token");
-    if (!token) {
-      router.replace("/login");
-      return;
-    }
+    const sess = getAdminSession();
+    if (!sess) return;
     setBusyId(p.id);
-    setMessage("");
-    setError("");
     try {
       const res = await fetch(`${API_URL}/store/products/${p.id}/click`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${sess.token}` },
       });
-      if (!res.ok) {
-        setError("Could not open product link.");
-        return;
-      }
+      if (!res.ok) throw new Error("Failed");
       const data = await res.json();
       const link: string = data.buy_link || p.buy_link;
       if (!link || link === "#") {
-        setMessage(`"${p.name}" is a sample product. Admin can add an https:// seller link.`);
+        setToast({
+          open: true,
+          msg: `"${p.name}" is a sample product. Admin can add an https:// seller link.`,
+          tone: "info",
+        });
       } else {
         window.open(link, "_blank", "noopener,noreferrer");
       }
     } catch {
-      setError("Could not reach backend.");
+      setToast({ open: true, msg: "Could not open seller link.", tone: "error" });
     } finally {
       setBusyId(null);
     }
   }
 
   return (
-    <div className="container">
-      <div className="header">
-        <div>
-          <h1>VivoQuest Home-Care Store</h1>
-          <div className="muted">
-            You will be taken to the seller&apos;s website. VivoQuest does not process this payment.
-          </div>
+    <AppShell
+      title="VivoQuest Store"
+      userName={userName}
+      role={userRole}
+      onLogout={() => clearSessionAndRedirect(router)}
+    >
+      <div className="space-y-6">
+        <div className="rounded-xl border border-blue-200 bg-blue-50 px-5 py-3.5 text-sm font-medium text-blue-900">
+          You will be taken to the seller&apos;s website. VivoQuest does not process this payment.
         </div>
-        <button type="button" className="secondary" onClick={() => router.back()}>
-          ← Back
-        </button>
-      </div>
 
-      <div className="card" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-        {CATEGORIES.map((cat) => (
-          <button
-            key={cat}
-            type="button"
-            className={category === cat ? "" : "secondary"}
-            onClick={() => setCategory(cat)}
-          >
-            {cat}
-          </button>
-        ))}
-      </div>
-
-      {error && <div className="card error">{error}</div>}
-      {message && <div className="card success">{message}</div>}
-
-      {loading ? (
-        <div className="card muted">Loading products...</div>
-      ) : products.length === 0 ? (
-        <div className="card muted">No products in this category.</div>
-      ) : (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
-            gap: 16,
-          }}
-        >
-          {products.map((p) => (
-            <div key={p.id} className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", marginBottom: 0 }}>
-              <div>
-                {p.image_url ? (
-                  <img
-                    src={p.image_url}
-                    alt={p.name}
-                    style={{ width: "100%", height: 150, objectFit: "cover", borderRadius: 8, marginBottom: 10 }}
-                  />
-                ) : null}
-                <div className="muted" style={{ fontSize: 13, fontWeight: 600 }}>{p.category}</div>
-                <h3 style={{ marginTop: 4, marginBottom: 6 }}>{p.name}</h3>
-                {p.short_description && <p className="muted" style={{ fontSize: 14 }}>{p.short_description}</p>}
-              </div>
-
-              <div style={{ marginTop: 12 }}>
-                <div style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>
-                  ₹{p.price_inr.toLocaleString("en-IN")}
-                </div>
-                {p.seller_name && (
-                  <div className="muted" style={{ fontSize: 13, marginBottom: 10 }}>
-                    Seller: {p.seller_name}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  style={{ width: "100%" }}
-                  disabled={busyId === p.id}
-                  onClick={() => handleBuy(p)}
-                >
-                  {busyId === p.id ? "Please wait..." : "Buy"}
-                </button>
-              </div>
-            </div>
+        <div className="flex flex-wrap gap-2">
+          {CATEGORIES.map((cat) => (
+            <Button
+              key={cat}
+              variant={category === cat ? "primary" : "secondary"}
+              size="sm"
+              onClick={() => setCategory(cat)}
+            >
+              {cat}
+            </Button>
           ))}
         </div>
-      )}
-    </div>
+
+        {error && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">
+            {error}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Card key={i}>
+                <Skeleton className="h-36 w-full" />
+                <Skeleton className="mt-3 h-5 w-2/3" />
+                <Skeleton className="mt-2 h-4 w-1/2" />
+              </Card>
+            ))}
+          </div>
+        ) : products.length === 0 ? (
+          <EmptyState
+            icon={<ShoppingBag className="h-6 w-6" />}
+            title="No products in this category"
+            description="Try selecting All or another category."
+          />
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {products.map((p) => (
+              <div
+                key={p.id}
+                className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+              >
+                <div>
+                  {p.image_url ? (
+                    <img
+                      src={resolveImgSrc(p.image_url)}
+                      alt={p.name}
+                      className="mb-3 h-40 w-full rounded-lg border border-slate-100 object-cover"
+                    />
+                  ) : (
+                    <div className="mb-3 flex h-40 w-full items-center justify-center rounded-lg bg-slate-100 text-slate-400">
+                      <ShoppingBag className="h-8 w-8" />
+                    </div>
+                  )}
+                  <Badge tone="info">{p.category}</Badge>
+                  <h3 className="mt-2 text-lg font-bold text-slate-900">{p.name}</h3>
+                  {p.short_description && (
+                    <p className="mt-1 text-sm text-slate-600">{p.short_description}</p>
+                  )}
+                </div>
+
+                <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
+                  <div className="text-xl font-bold text-slate-900">
+                    ₹{p.price_inr.toLocaleString("en-IN")}
+                  </div>
+                  {p.seller_name && (
+                    <div className="text-xs text-slate-500">Seller: {p.seller_name}</div>
+                  )}
+                  <Button
+                    variant="primary"
+                    className="w-full"
+                    loading={busyId === p.id}
+                    loadingText="Please wait..."
+                    onClick={() => handleBuy(p)}
+                  >
+                    <span>Buy</span>
+                    <ExternalLink className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <Toast open={toast.open} tone={toast.tone} message={toast.msg} onClose={() => setToast((t) => ({ ...t, open: false }))} />
+    </AppShell>
   );
 }

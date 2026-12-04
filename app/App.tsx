@@ -14,13 +14,16 @@ import VisitFormScreen from "./src/screens/VisitFormScreen";
 import FamilyVisitsScreen from "./src/screens/family/FamilyVisitsScreen";
 import PatientAlertsScreen from "./src/screens/patient/PatientAlertsScreen";
 import PatientFamilyScreen from "./src/screens/patient/PatientFamilyScreen";
+import PatientMessagesScreen from "./src/screens/patient/PatientMessagesScreen";
 import PatientMoreScreen, { MoreDestination } from "./src/screens/patient/PatientMoreScreen";
 import PatientPlanScreen from "./src/screens/patient/PatientPlanScreen";
 import PatientScheduleScreen from "./src/screens/patient/PatientScheduleScreen";
 import PatientSettingsScreen from "./src/screens/patient/PatientSettingsScreen";
 import PatientStoreScreen from "./src/screens/patient/PatientStoreScreen";
 import PatientTodayScreen from "./src/screens/patient/PatientTodayScreen";
+import PatientVisitDetailScreen from "./src/screens/patient/PatientVisitDetailScreen";
 import PatientVisitsScreen from "./src/screens/patient/PatientVisitsScreen";
+import { AppLang } from "./src/i18n";
 import { styles } from "./src/styles";
 
 type Screen =
@@ -34,7 +37,7 @@ type Screen =
   | "reports"
   | "report_detail";
 
-type PatientSubScreen = null | "report_detail" | MoreDestination;
+type PatientSubScreen = null | "report_detail" | "visit_detail" | MoreDestination;
 
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -46,6 +49,7 @@ export default function App() {
   const [patientTab, setPatientTab] = useState<PatientTabKey>("home");
   const [patientSub, setPatientSub] = useState<PatientSubScreen>(null);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [lang, setLang] = useState<AppLang>("en");
 
   useEffect(() => {
     if (token && user?.role === "patient") {
@@ -165,6 +169,29 @@ export default function App() {
               patientName={user.full_name}
               onBack={() => setPatientSub(null)}
             />
+          ) : patientSub === "visit_detail" && selectedVisit ? (
+            <PatientVisitDetailScreen
+              token={token}
+              visit={selectedVisit}
+              patientName={user.full_name}
+              onBack={() => setPatientSub(null)}
+              onUpdated={(v) => setSelectedVisit(v)}
+              onOpenMessages={() => setPatientSub("messages")}
+              onOpenVisitsReschedule={() => {
+                setPatientSub(null);
+                selectPatientTab("visits");
+              }}
+              onViewReport={(v) => {
+                setSelectedVisit(v);
+                setPatientSub("report_detail");
+              }}
+            />
+          ) : patientSub === "messages" ? (
+            <PatientMessagesScreen
+              token={token}
+              patientName={user.full_name}
+              onBack={() => setPatientSub(null)}
+            />
           ) : patientSub === "alerts" ? (
             <PatientAlertsScreen
               token={token}
@@ -218,11 +245,19 @@ export default function App() {
             <PatientTodayScreen
               token={token}
               patientName={user.full_name}
+              lang={lang}
+              onToggleLang={() => setLang((l) => (l === "en" ? "mr" : "en"))}
               onOpenVisits={() => selectPatientTab("visits")}
+              onSelectVisit={(v) => {
+                setSelectedVisit(v);
+                setPatientSub("visit_detail");
+              }}
               onOpenReports={() => selectPatientTab("reports")}
               onSelectReport={openReportFromPatient}
               onOpenPlan={() => selectPatientTab("plan")}
               onOpenAlerts={() => setPatientSub("alerts")}
+              onOpenMessages={() => setPatientSub("messages")}
+              onOpenFamily={() => setPatientSub("family")}
               onOpenNotifications={() => setPatientSub("notifications")}
               onOpenSettings={() => setPatientSub("settings")}
             />
@@ -230,6 +265,10 @@ export default function App() {
             <PatientVisitsScreen
               token={token}
               patientName={user.full_name}
+              onSelectVisit={(v) => {
+                setSelectedVisit(v);
+                setPatientSub("visit_detail");
+              }}
               onSelectReport={openReportFromPatient}
               onOpenNotifications={() => setPatientSub("notifications")}
               onOpenSettings={() => setPatientSub("settings")}
@@ -250,6 +289,8 @@ export default function App() {
                 patientName={user.full_name}
                 onOpenNotifications={() => setPatientSub("notifications")}
                 onOpenSettings={() => setPatientSub("settings")}
+                onSelectReport={openReportFromPatient}
+                onOpenAlerts={() => setPatientSub("alerts")}
               />
             ) : (
               <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
@@ -279,6 +320,10 @@ export default function App() {
           <FamilyVisitsScreen
             token={token}
             onOpenReports={() => setScreen("reports")}
+            onSelectReport={(v) => {
+              setSelectedVisit(v);
+              setScreen("report_detail");
+            }}
             onOpenPlan={(pid) => {
               setPlanPatientId(pid);
               setScreen("plan");

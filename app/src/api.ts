@@ -312,8 +312,79 @@ export function fetchApprovedPlans(token: string, patientId: number): Promise<Ap
   return apiFetch(`/patients/${patientId}/plans`, token);
 }
 
-export function fetchPatientMe(token: string): Promise<{ id: number; care_patient_id: string }> {
+export interface PatientMeInfo {
+  id: number;
+  care_patient_id: string;
+  assigned_nurse_id?: number | null;
+  assigned_nurse_name?: string;
+  treating_doctor_name?: string;
+}
+
+export interface TrendPoint {
+  visit_id: number;
+  visit_date: string;
+  bp: string | null;
+  bp_systolic: number | null;
+  bp_diastolic: number | null;
+  pulse: string | null;
+  pulse_num: number | null;
+  weight: string | null;
+  weight_num: number | null;
+  blood_sugar: string | null;
+  sugar_num: number | null;
+  spo2: string | null;
+  spo2_num: number | null;
+  temperature: string | null;
+  temp_num: number | null;
+  alerts: string[];
+}
+
+export interface PatientTrendsResponse {
+  patient_id: number;
+  report_count: number;
+  points: TrendPoint[];
+  comparisons: VitalComparisonItem[];
+  summary_status: "insufficient_data" | "stable" | "attention" | "needs_attention" | string;
+  summary_text: string;
+}
+
+export interface PatientMessageItem {
+  id: number;
+  patient_id: number;
+  sender_user_id: number;
+  recipient_user_id: number;
+  is_mine: boolean;
+  body: string;
+  is_read: boolean;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface MessagesThreadResponse {
+  patient_id: number;
+  patient_name: string;
+  assigned_nurse: { id: number; full_name: string } | null;
+  messages: PatientMessageItem[];
+}
+
+export function fetchPatientMe(token: string): Promise<PatientMeInfo> {
   return apiFetch("/patient/me", token);
+}
+
+export function fetchPatientTrends(token: string, patientId: number): Promise<PatientTrendsResponse> {
+  return apiFetch(`/patients/${patientId}/trends`, token);
+}
+
+export function fetchMessages(token: string, patientId?: number): Promise<MessagesThreadResponse> {
+  const qs = patientId ? `?patient_id=${patientId}` : "";
+  return apiFetch(`/messages${qs}`, token);
+}
+
+export function sendMessage(token: string, body: string, patientId?: number): Promise<PatientMessageItem> {
+  return apiFetch("/messages", token, {
+    method: "POST",
+    body: JSON.stringify({ body, ...(patientId ? { patient_id: patientId } : {}) }),
+  });
 }
 
 export function fetchReminders(token: string): Promise<ReminderItem[]> {

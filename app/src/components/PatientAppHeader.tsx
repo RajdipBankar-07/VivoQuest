@@ -25,6 +25,10 @@ export function PatientAppHeader({
   title,
   patientName,
   showGreeting = false,
+  greetingText,
+  dateLabel,
+  langChip,
+  onToggleLang,
   unreadCount = 0,
   onBack,
   onOpenNotifications,
@@ -33,6 +37,10 @@ export function PatientAppHeader({
   title?: string;
   patientName: string;
   showGreeting?: boolean;
+  greetingText?: string;
+  dateLabel?: string;
+  langChip?: string;
+  onToggleLang?: () => void;
   unreadCount?: number;
   onBack?: () => void;
   onOpenNotifications?: () => void;
@@ -86,7 +94,8 @@ export function PatientAppHeader({
           {showGreeting ? (
             <>
               <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.primary }}>
-                VivoQuest • {getGreeting()}
+                {dateLabel ? `${dateLabel} • ` : "VivoQuest • "}
+                {greetingText || getGreeting()}
               </Text>
               <Text
                 numberOfLines={1}
@@ -107,6 +116,27 @@ export function PatientAppHeader({
       </View>
 
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        {langChip && onToggleLang ? (
+          <TouchableOpacity
+            onPress={onToggleLang}
+            accessibilityLabel="Switch language"
+            style={{
+              height: 38,
+              paddingHorizontal: 10,
+              borderRadius: 10,
+              backgroundColor: theme.colors.primaryTint,
+              borderWidth: 1,
+              borderColor: theme.colors.primarySoft,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "800", color: theme.colors.primaryDark }}>
+              {langChip}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+
         {onOpenNotifications ? (
           <TouchableOpacity
             onPress={onOpenNotifications}

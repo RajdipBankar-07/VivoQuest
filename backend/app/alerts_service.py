@@ -374,7 +374,7 @@ def sync_missed_medicine_alerts(
     patient_id: int,
     now_local: datetime | None = None,
 ) -> None:
-    """Create missed-dose alerts only after a prescribed slot + grace period has elapsed."""
+    """Create missed-dose or missed-care alerts only after a prescribed slot + grace period has elapsed."""
     now = now_local or datetime.now(CLINIC_TZ)
     today_str = now.date().isoformat()
     reminders = (
@@ -382,7 +382,6 @@ def sync_missed_medicine_alerts(
         .filter(
             Reminder.patient_id == patient_id,
             Reminder.is_active.is_(True),
-            Reminder.reminder_type == "medicine",
         )
         .all()
     )
@@ -393,32 +392,83 @@ def sync_missed_medicine_alerts(
             continue
         slot = (r.time_of_day or "").strip().lower()
         if slot not in MEDICINE_SLOT_SCHEDULE:
-            # e.g. "when needed" or unscheduled: never create a false missed alert
             continue
         hour, minute, time_label = MEDICINE_SLOT_SCHEDULE[slot]
         scheduled_dt = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         grace_dt = scheduled_dt + timedelta(minutes=MISSED_DOSE_GRACE_MINUTES)
         if now >= grace_dt:
+            rtype = (r.reminder_type or "medicine").lower()
+            if rtype == "medicine":
+                title = f"Missed Medicine: {r.title}"
+                msg = f"You missed your scheduled medicine ({r.title}, {time_label})."
+                rec = "Open My Plan to review and mark your dose if you took it."
+            elif rtype == "nutrition":
+                title = f"Pending Nutrition: {r.title}"
+                msg = f"You have not completed your nutrition reminder ({r.title})."
+                rec = "Open My Plan to review your nutrition instructions."
+            else:
+                title = f"Pending Care Activity: {r.title}"
+                msg = f"Please complete your pending care activity ({r.title})."
+                rec = "Open My Plan to mark this activity complete."
+
             _upsert_alert(
                 db,
                 patient_id=patient_id,
                 alert_type="missed_medication",
-                category="medication",
+                category="medication" if rtype == "medicine" else "health",
                 priority="attention",
-                title=f"Missed Dose: {r.title}",
-                message=f"Your {slot} dose ({time_label}) of {r.title} has not been marked as taken today.",
+                title=title,
+                message=msg,
                 details={
                     "reminder_id": r.id,
+                    "reminder_type": rtype,
                     "medicine_name": r.title,
                     "dose": r.dose,
                     "slot": slot,
                     "scheduled_time": time_label,
                     "date": today_str,
-                    "recommendation": "Open My Plan to review and mark your dose if you took it.",
+                    "recommendation": rec,
                 },
-                source_ref=f"missed:med:{r.id}:{today_str}",
+                source_ref=f"missed:{rtype}:{r.id}:{today_str}",
                 is_critical=False,
             )
+
+
+def build_health_analysis_summary(comparisons: list[dict], active_alerts: list[HealthAlert]) -> tuple[str, str]:
+    """Generate a validated, non-diagnostic summary from actual report comparisons and alerts."""
+    if not comparisons:
+        return (
+            "insufficient_data",
+            "Not enough completed visit reports yet to compare trends.",
+        )
+    has_urgent_or_review = any(
+        c.get("status") in ("urgent", "review") for c in comparisons
+    ) or any(
+        a.alert_type in ("vital_threshold", "report_comparison", "nurse_observation")
+        and (a.is_critical or a.priority in ("urgent", "review"))
+        for a in active_alerts
+    )
+    if has_urgent_or_review:
+        return (
+            "needs_attention",
+            "Some readings need attention. Please contact your doctor or hospital for advice.",
+        )
+    has_prev = any(c.get("previous_value") is not None for c in comparisons)
+    if not has_prev:
+        return (
+            "stable",
+            "Your latest visit readings are within configured review limits. No previous reading available for comparison.",
+        )
+    has_attention = any(c.get("status") == "attention" for c in comparisons)
+    if has_attention:
+        return (
+            "attention",
+            "A change was noted compared with your previous visit. Please discuss this at your next check-in or contact your doctor.",
+        )
+    return (
+        "stable",
+        "Your health readings are mostly stable compared with your previous visit.",
+    )
 
 
 def sync_followup_alert(db: Session, patient_id: int, now_local: datetime | None = None) -> None:

@@ -152,3 +152,52 @@ def test_health_alerts_comparison_missed_dose_and_critical_lock():
         )
     finally:
         db.close()
+
+
+def test_patient_nurse_messaging_rbac_and_trends():
+    import uuid
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    with TestClient(app) as client:
+        admin_h = {"Authorization": f"Bearer {client.post('/auth/login', json={'email': 'admin@vivoquest.com', 'password': 'Admin123!'}).json()['access_token']}"}
+        n1_res = client.post("/admin/users", headers=admin_h, json={"email": "nurse_msg1@vivoquest.com", "full_name": "Nurse Msg 1", "password": "User123!", "role": "nurse"})
+        n2_res = client.post("/admin/users", headers=admin_h, json={"email": "nurse_msg2@vivoquest.com", "full_name": "Nurse Msg 2", "password": "User123!", "role": "nurse"})
+        p_res = client.post("/admin/users", headers=admin_h, json={"email": "pat_msg1@vivoquest.com", "full_name": "Patient Msg 1", "password": "User123!", "role": "patient"})
+
+        n1_tok = client.post("/auth/login", json={"email": "nurse_msg1@vivoquest.com", "password": "User123!"}).json()["access_token"]
+        n2_tok = client.post("/auth/login", json={"email": "nurse_msg2@vivoquest.com", "password": "User123!"}).json()["access_token"]
+        p_tok = client.post("/auth/login", json={"email": "pat_msg1@vivoquest.com", "password": "User123!"}).json()["access_token"]
+
+        n1_h = {"Authorization": f"Bearer {n1_tok}"}
+        n2_h = {"Authorization": f"Bearer {n2_tok}"}
+        pat_h = {"Authorization": f"Bearer {p_tok}"}
+        n1_id = n1_res.json()["id"] if n1_res.status_code == 201 else client.get("/auth/me", headers=n1_h).json()["id"]
+        pat_uid = p_res.json()["id"] if p_res.status_code == 201 else client.get("/auth/me", headers=pat_h).json()["id"]
+
+        with patch("app.main.care_client.create_patient", return_value={"id": str(uuid.uuid4()), "name": "Msg Patient", "gender": "male", "year_of_birth": 1968, "phone_number": "+919876543288", "address": "Pune"}):
+            patient_id = client.post("/admin/patients", headers=admin_h, json={"name": "Msg Patient", "age": 58, "sex": "male", "phone": "+919876543288", "address": "Pune"}).json()["id"]
+
+        client.post(f"/admin/patients/{patient_id}/link-user", headers=admin_h, json={"user_id": pat_uid})
+        client.post(f"/admin/patients/{patient_id}/assign-nurse", headers=admin_h, json={"nurse_id": n1_id})
+
+        # Patient sends message to assigned nurse
+        sent = client.post("/messages", headers=pat_h, json={"body": "Hello Nurse, knee feels better today."})
+        assert sent.status_code == 201
+        assert sent.json()["is_mine"] is True
+
+        # Unassigned nurse is blocked (403)
+        assert client.get(f"/messages?patient_id={patient_id}", headers=n2_h).status_code == 403
+        assert client.post("/messages", headers=n2_h, json={"body": "Unauthorized", "patient_id": patient_id}).status_code == 403
+
+        # Assigned nurse reads thread -> marks incoming read
+        thread_n1 = client.get(f"/messages?patient_id={patient_id}", headers=n1_h)
+        assert thread_n1.status_code == 200
+        assert len(thread_n1.json()["messages"]) == 1
+
+        # Trends endpoint works for linked patient & assigned nurse
+        tr = client.get(f"/patients/{patient_id}/trends", headers=pat_h)
+        assert tr.status_code == 200
+        assert tr.json()["summary_status"] == "insufficient_data"
+        assert client.get(f"/patients/{patient_id}/trends", headers=n2_h).status_code == 403

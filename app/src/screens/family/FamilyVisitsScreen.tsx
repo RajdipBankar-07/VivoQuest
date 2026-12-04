@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Linking, RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { WEB_BASE_URL } from "../../config";
+import { Calendar, ClipboardList, LogOut, Pill, Shield, ShoppingBag } from "lucide-react-native";
 import {
   fetchFamilyMe,
   fetchReminders,
@@ -9,16 +9,24 @@ import {
   ReminderItem,
   Visit,
 } from "../../api";
-import { styles } from "../../styles";
+import { MedicineCard, VisitCard } from "../../components/Cards";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { PatientAppHeader } from "../../components/PatientAppHeader";
+import { SectionHeader } from "../../components/SectionHeader";
+import { EmptyState, ErrorState, LoadingState } from "../../components/States";
+import { WEB_BASE_URL } from "../../config";
+import { theme } from "../../theme";
 
 export default function FamilyVisitsScreen({
   token,
   onOpenReports,
+  onSelectReport,
   onOpenPlan,
   onLogout,
 }: {
   token: string;
   onOpenReports: () => void;
+  onSelectReport?: (v: Visit) => void;
   onOpenPlan: (patientId: number) => void;
   onLogout: () => void;
 }) {
@@ -28,12 +36,15 @@ export default function FamilyVisitsScreen({
   const [canTickReminders, setCanTickReminders] = useState(false);
   const [visits, setVisits] = useState<Visit[]>([]);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyRemId, setBusyRemId] = useState<number | null>(null);
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
-    setRefreshing(true);
+  const load = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
     setError("");
     try {
       const me = await fetchFamilyMe(token);
@@ -50,117 +61,207 @@ export default function FamilyVisitsScreen({
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Access denied");
     } finally {
+      setLoading(false);
       setRefreshing(false);
     }
   }, [token]);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
 
   async function handleDone(id: number) {
     if (busyRemId !== null) return;
     setBusyRemId(id);
+    setError("");
     try {
       await markReminderDone(token, id);
-      await load();
+      setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, done_today: true } : r)));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not mark item done");
     } finally {
       setBusyRemId(null);
     }
   }
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.container}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} />}
-    >
-      <Text style={styles.title}>Family View</Text>
-      <Text style={styles.subtitle}>
-        {patientName ? `Schedule and reports for ${patientName}` : "Read-only access"}
-      </Text>
+    <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+      <PatientAppHeader
+        title="Family Care View"
+        patientName={patientName || "Family"}
+      />
 
-      <View style={styles.row}>
-        <TouchableOpacity style={[styles.button, { flex: 1 }]} onPress={onOpenReports} disabled={!!error}>
-          <Text style={styles.buttonText}>Reports</Text>
-        </TouchableOpacity>
-        {canViewPlan && patientId && (
-          <TouchableOpacity
-            style={[styles.button, { flex: 1 }]}
-            onPress={() => onOpenPlan(patientId)}
-            disabled={!!error}
-          >
-            <Text style={styles.buttonText}>My Plan</Text>
-          </TouchableOpacity>
-        )}
-        <TouchableOpacity
-          style={[styles.buttonSecondary, { flex: 1 }]}
-          onPress={() => Linking.openURL(`${WEB_BASE_URL}/store`)}
+      <ScrollView
+        contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
+      >
+        <View
+          style={{
+            backgroundColor: theme.colors.primaryTint,
+            borderColor: theme.colors.primarySoft,
+            borderWidth: 1,
+            borderRadius: theme.radii.lg,
+            padding: 14,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            marginBottom: 14,
+          }}
         >
-          <Text style={styles.buttonSecondaryText}>Store</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={onLogout}>
-          <Text style={styles.buttonSecondaryText}>Logout</Text>
-        </TouchableOpacity>
-      </View>
-
-      {error ? (
-        <View style={styles.errorBox}>
-          <Text style={styles.errorText}>{error}</Text>
+          <Shield size={18} color={theme.colors.primary} />
+          <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.primaryDark, flex: 1 }}>
+            {patientName
+              ? `Viewing authorized updates for ${patientName}. Clinical notes remain restricted to care professionals.`
+              : "Authorized read-only family view."}
+          </Text>
         </View>
-      ) : null}
 
-      {canTickReminders && (
-        <>
-          <Text style={styles.sectionTitle}>Today&apos;s Reminders ({reminders.length})</Text>
-          {reminders.map((r) => (
-            <View key={r.id} style={styles.card}>
-              <Text style={{ fontSize: 18, fontWeight: "700", color: "#111827" }}>
-                {r.reminder_type === "medicine"
-                  ? `${r.title}${r.time_of_day ? ` (${r.time_of_day})` : ""}`
-                  : "Nutrition Advice"}
-              </Text>
-              <Text style={{ fontSize: 16, color: "#374151", marginTop: 4 }}>
-                {r.reminder_type === "medicine" ? `${r.dose} • ${r.timing}` : r.advice_text}
-              </Text>
-              {r.done_today ? (
-                <Text style={{ fontSize: 16, fontWeight: "700", color: "#065F46", marginTop: 8 }}>
-                  Done today
-                </Text>
-              ) : (
-                <TouchableOpacity
-                  style={[styles.button, { marginTop: 10, marginBottom: 0 }]}
-                  disabled={busyRemId === r.id}
-                  onPress={() => handleDone(r.id)}
-                >
-                  <Text style={styles.buttonText}>
-                    {busyRemId === r.id ? "Please wait..." : "Mark Done"}
-                  </Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          ))}
-        </>
-      )}
+        {/* Quick Navigation */}
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, marginBottom: 8 }}>
+          <TouchableOpacity
+            disabled={!!error}
+            onPress={onOpenReports}
+            style={{
+              flex: 1,
+              minWidth: "45%",
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              backgroundColor: theme.colors.primary,
+              borderRadius: theme.radii.md,
+              paddingVertical: 12,
+              opacity: error ? 0.5 : 1,
+            }}
+          >
+            <ClipboardList size={16} color="#FFFFFF" />
+            <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "700" }}>Reports</Text>
+          </TouchableOpacity>
 
-      <Text style={styles.sectionTitle}>Visit Schedule ({visits.length})</Text>
-      {visits.length === 0 && !error ? (
-        <Text style={styles.subtitle}>No visits scheduled yet.</Text>
-      ) : (
-        visits.map((v) => (
-          <View key={v.id} style={styles.card}>
-            <Text style={{ fontSize: 19, fontWeight: "700", color: "#111827" }}>
-              {v.visit_date} at {v.visit_time}
-            </Text>
-            <Text style={{ fontSize: 17, color: "#374151", marginTop: 4 }}>
-              Nurse: {v.nurse_name || "Unassigned"}
-            </Text>
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{v.status}</Text>
-            </View>
-          </View>
-        ))
-      )}
-    </ScrollView>
+          {canViewPlan && patientId ? (
+            <TouchableOpacity
+              disabled={!!error}
+              onPress={() => onOpenPlan(patientId)}
+              style={{
+                flex: 1,
+                minWidth: "45%",
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 6,
+                backgroundColor: theme.colors.card,
+                borderWidth: 1,
+                borderColor: theme.colors.primarySoft,
+                borderRadius: theme.radii.md,
+                paddingVertical: 12,
+              }}
+            >
+              <Pill size={16} color={theme.colors.primaryDark} />
+              <Text style={{ color: theme.colors.primaryDark, fontSize: 14, fontWeight: "700" }}>Care Plan</Text>
+            </TouchableOpacity>
+          ) : null}
+
+          <TouchableOpacity
+            onPress={() => Linking.openURL(`${WEB_BASE_URL}/store`)}
+            style={{
+              flex: 1,
+              minWidth: "45%",
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              backgroundColor: theme.colors.card,
+              borderWidth: 1,
+              borderColor: theme.colors.borderStrong,
+              borderRadius: theme.radii.md,
+              paddingVertical: 12,
+            }}
+          >
+            <ShoppingBag size={16} color={theme.colors.textPrimary} />
+            <Text style={{ color: theme.colors.textPrimary, fontSize: 14, fontWeight: "600" }}>Store</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => setConfirmLogout(true)}
+            style={{
+              flex: 1,
+              minWidth: "45%",
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              backgroundColor: theme.colors.dangerBg,
+              borderWidth: 1,
+              borderColor: theme.colors.dangerBorder,
+              borderRadius: theme.radii.md,
+              paddingVertical: 12,
+            }}
+          >
+            <LogOut size={16} color={theme.colors.dangerText} />
+            <Text style={{ color: theme.colors.dangerText, fontSize: 14, fontWeight: "700" }}>Log Out</Text>
+          </TouchableOpacity>
+        </View>
+
+        {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
+
+        {loading ? (
+          <LoadingState count={3} />
+        ) : (
+          <>
+            {canTickReminders ? (
+              <>
+                <SectionHeader title={`Today's Reminders (${reminders.length})`} />
+                {reminders.length === 0 ? (
+                  <EmptyState
+                    icon={<Pill size={24} color={theme.colors.primary} />}
+                    title="No active reminders"
+                    description="Medicine and care reminders will appear here when scheduled."
+                  />
+                ) : (
+                  reminders.map((r) => (
+                    <MedicineCard
+                      key={r.id}
+                      reminder={r}
+                      busy={busyRemId === r.id}
+                      onMarkDone={r.done_today ? undefined : () => handleDone(r.id)}
+                    />
+                  ))
+                )}
+              </>
+            ) : null}
+
+            <SectionHeader title={`Scheduled Visits (${visits.length})`} />
+            {visits.length === 0 ? (
+              <EmptyState
+                icon={<Calendar size={24} color={theme.colors.primary} />}
+                title="No visits scheduled"
+                description="Upcoming and completed visits will appear here."
+              />
+            ) : (
+              visits.map((v) => (
+                <VisitCard
+                  key={v.id}
+                  visit={v}
+                  onViewReport={v.status === "COMPLETED" ? () => (onSelectReport ? onSelectReport(v) : onOpenReports()) : undefined}
+                />
+              ))
+            )}
+          </>
+        )}
+      </ScrollView>
+
+      <ConfirmDialog
+        visible={confirmLogout}
+        title="Log Out?"
+        message="You will need to sign in again to view family care updates."
+        confirmLabel="Log Out"
+        danger
+        onConfirm={() => {
+          setConfirmLogout(false);
+          onLogout();
+        }}
+        onCancel={() => setConfirmLogout(false)}
+      />
+    </View>
   );
 }

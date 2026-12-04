@@ -3,11 +3,15 @@ import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-
 import {
   AlertTriangle,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronRight,
   ClipboardList,
+  MessageCircle,
   Pill,
-  ShieldCheck,
+  Stethoscope,
+  UserCheck,
+  Users,
 } from "lucide-react-native";
 import {
   acceptVisit,
@@ -22,6 +26,7 @@ import {
   HealthAlertItem,
   markReminderDone,
   NotificationItem,
+  PatientMeInfo,
   ReminderItem,
   Visit,
 } from "../../api";
@@ -29,6 +34,7 @@ import { CircularProgressRing } from "../../components/CircularProgressRing";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { ErrorState, LoadingState } from "../../components/States";
 import { StatusBadge } from "../../components/StatusBadge";
+import { AppLang, STRINGS } from "../../i18n";
 import { getSlotScheduleInfo, syncMedicineNotifications } from "../../notifications";
 import { theme } from "../../theme";
 
@@ -39,23 +45,45 @@ const PRIORITY_RANK: Record<string, number> = {
   info: 1,
 };
 
+function getInitials(name: string): string {
+  return (
+    (name || "VQ")
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p[0]?.toUpperCase() || "")
+      .join("") || "VQ"
+  );
+}
+
 export default function PatientTodayScreen({
   token,
   patientName,
+  lang = "en",
+  onToggleLang,
   onOpenVisits,
+  onSelectVisit,
+  onOpenReports,
   onSelectReport,
   onOpenPlan,
   onOpenAlerts,
+  onOpenMessages,
+  onOpenFamily,
   onOpenNotifications,
   onOpenSettings,
 }: {
   token: string;
   patientName: string;
+  lang?: AppLang;
+  onToggleLang?: () => void;
   onOpenVisits: () => void;
-  onOpenReports?: () => void;
+  onSelectVisit?: (v: Visit) => void;
+  onOpenReports: () => void;
   onSelectReport: (v: Visit) => void;
   onOpenPlan: () => void;
   onOpenAlerts: () => void;
+  onOpenMessages: () => void;
+  onOpenFamily: () => void;
   onOpenNotifications: () => void;
   onOpenSettings: () => void;
 }) {
@@ -63,12 +91,15 @@ export default function PatientTodayScreen({
   const [visits, setVisits] = useState<Visit[]>([]);
   const [notifs, setNotifs] = useState<NotificationItem[]>([]);
   const [healthAlerts, setHealthAlerts] = useState<HealthAlertItem[]>([]);
+  const [patientMe, setPatientMe] = useState<PatientMeInfo | null>(null);
   const [latestPlan, setLatestPlan] = useState<ApprovedPlanItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyDoseId, setBusyDoseId] = useState<number | null>(null);
   const [busyVisitId, setBusyVisitId] = useState<number | null>(null);
   const [error, setError] = useState("");
+
+  const t = STRINGS[lang];
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -86,6 +117,7 @@ export default function PatientTodayScreen({
       setVisits(v);
       setNotifs(n);
       setHealthAlerts(a);
+      setPatientMe(me);
       syncMedicineNotifications(r).catch(() => {});
       if (me?.id) {
         const plans = await fetchApprovedPlans(token, me.id).catch(() => []);
@@ -103,7 +135,7 @@ export default function PatientTodayScreen({
     load(false);
   }, [load]);
 
-  async function handleMarkDoseDone(id: number) {
+  async function handleMarkDone(id: number) {
     if (busyDoseId !== null) return;
     setBusyDoseId(id);
     setError("");
@@ -111,7 +143,7 @@ export default function PatientTodayScreen({
       await markReminderDone(token, id);
       setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, done_today: true } : r)));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not mark dose taken");
+      setError(e instanceof Error ? e.message : "Could not mark item done");
     } finally {
       setBusyDoseId(null);
     }
@@ -131,27 +163,25 @@ export default function PatientTodayScreen({
     }
   }
 
-  // Separate medication doses from daily care tasks (never combine unrelated totals)
-  const medReminders = reminders.filter((r) => (r.reminder_type || "medicine") === "medicine");
-  const careReminders = reminders.filter((r) => (r.reminder_type || "medicine") !== "medicine");
-  const doneMeds = medReminders.filter((r) => r.done_today);
-  const pendingMeds = medReminders.filter((r) => !r.done_today);
-  const doneCare = careReminders.filter((r) => r.done_today);
+  const hr = new Date().getHours();
+  const greetingText = hr < 12 ? t.goodMorning : hr < 17 ? t.goodAfternoon : t.goodEvening;
+  const dateLabel = new Date().toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
 
-  const medProgress = medReminders.length > 0 ? doneMeds.length / medReminders.length : 0;
-  const medPct = medReminders.length > 0 ? Math.round(medProgress * 100) : 0;
+  const doneAll = reminders.filter((r) => r.done_today);
+  const pendingAll = reminders.filter((r) => !r.done_today);
+  const totalPct = reminders.length > 0 ? Math.round((doneAll.length / reminders.length) * 100) : 0;
+  const allCompleted = reminders.length > 0 && pendingAll.length === 0;
 
-  // Next due medicine ordered by slot time
-  const nextDueMed = [...pendingMeds].sort(
-    (a, b) =>
-      getSlotScheduleInfo(a.time_of_day, a.timing, false).sortHour -
-      getSlotScheduleInfo(b.time_of_day, b.timing, false).sortHour
-  )[0] || null;
-  const nextDueInfo = nextDueMed
-    ? getSlotScheduleInfo(nextDueMed.time_of_day, nextDueMed.timing, false)
-    : null;
+  const sortedChecklist = [...reminders]
+    .sort((a, b) => {
+      if (a.done_today !== b.done_today) return a.done_today ? 1 : -1;
+      return (
+        getSlotScheduleInfo(a.time_of_day, a.timing, a.done_today).sortHour -
+        getSlotScheduleInfo(b.time_of_day, b.timing, b.done_today).sortHour
+      );
+    })
+    .slice(0, 5);
 
-  // Prioritized unread health alert
   const topAlert = [...healthAlerts].sort((a, b) => {
     const rA = (a.is_critical ? 10 : 0) + (PRIORITY_RANK[a.priority] || 0);
     const rB = (b.is_critical ? 10 : 0) + (PRIORITY_RANK[b.priority] || 0);
@@ -172,11 +202,26 @@ export default function PatientTodayScreen({
       ? { bg: theme.colors.warningBg, border: theme.colors.warningBorder, text: theme.colors.warningText }
       : { bg: theme.colors.successBg, border: theme.colors.successBorder, text: theme.colors.successText };
 
+  const assignedNurseName = patientMe?.assigned_nurse_name || nextVisit?.nurse_name || "";
+  const doctorName = patientMe?.treating_doctor_name || latestPlan?.approved_by_name || "";
+
+  const quickActions = [
+    { key: "plan", label: t.myPlan, icon: Pill, onPress: onOpenPlan },
+    { key: "msgs", label: t.message, icon: MessageCircle, onPress: onOpenMessages },
+    { key: "reports", label: t.reports, icon: ClipboardList, onPress: onOpenReports },
+    { key: "visits", label: t.visits, icon: Calendar, onPress: onOpenVisits },
+    { key: "family", label: t.family, icon: Users, onPress: onOpenFamily },
+  ];
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
       <PatientAppHeader
         patientName={patientName}
         showGreeting
+        greetingText={greetingText}
+        dateLabel={dateLabel}
+        langChip={t.chip}
+        onToggleLang={onToggleLang}
         unreadCount={unreadNotifCount}
         onOpenNotifications={onOpenNotifications}
         onOpenSettings={onOpenSettings}
@@ -192,243 +237,392 @@ export default function PatientTodayScreen({
           <LoadingState count={4} />
         ) : (
           <>
-            {/* 1. Health Alert Summary (full-card tap -> Health Alerts) */}
-            <TouchableOpacity
-              onPress={onOpenAlerts}
-              activeOpacity={0.82}
-              style={{
-                backgroundColor: alertTone.bg,
-                borderRadius: theme.radii.lg,
-                borderWidth: 1,
-                borderColor: alertTone.border,
-                padding: 15,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 12,
-                ...theme.shadow.card,
-              }}
-            >
-              <View
+            {/* 1. Health Alert Banner (tappable -> Health Alerts) */}
+            {topAlert ? (
+              <TouchableOpacity
+                onPress={onOpenAlerts}
+                activeOpacity={0.85}
                 style={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: 11,
-                  backgroundColor: "#FFFFFF",
+                  backgroundColor: alertTone.bg,
+                  borderRadius: theme.radii.lg,
+                  borderWidth: 1,
+                  borderColor: alertTone.border,
+                  padding: 14,
+                  flexDirection: "row",
                   alignItems: "center",
-                  justifyContent: "center",
+                  gap: 12,
                 }}
               >
-                {topAlert ? (
-                  <AlertTriangle size={20} color={alertTone.text} strokeWidth={2.3} />
-                ) : (
-                  <CheckCircle2 size={20} color={alertTone.text} strokeWidth={2.3} />
-                )}
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 14, fontWeight: "800", color: alertTone.text }}>
-                  {topAlert
-                    ? `${healthAlerts.length} Unread Health Alert${healthAlerts.length === 1 ? "" : "s"}`
-                    : "No Active Health Alerts"}
-                </Text>
-                <Text
-                  numberOfLines={2}
-                  style={{ fontSize: 13, color: theme.colors.textPrimary, marginTop: 2, lineHeight: 18 }}
+                <View
+                  style={{
+                    width: 38,
+                    height: 38,
+                    borderRadius: 10,
+                    backgroundColor: "#FFFFFF",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
                 >
-                  {topAlert
-                    ? `${topAlert.title} — ${topAlert.message}`
-                    : "Your vitals and medication schedule have no unread alerts."}
-                </Text>
-              </View>
-              <ChevronRight size={18} color={alertTone.text} strokeWidth={2.2} />
-            </TouchableOpacity>
+                  <AlertTriangle size={19} color={alertTone.text} strokeWidth={2.3} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 13, fontWeight: "800", color: alertTone.text }}>
+                    {healthAlerts.length} {t.healthAlerts}
+                  </Text>
+                  <Text numberOfLines={2} style={{ fontSize: 13, color: theme.colors.textPrimary, marginTop: 2 }}>
+                    {topAlert.title} — {topAlert.message}
+                  </Text>
+                </View>
+                <ChevronRight size={17} color={alertTone.text} />
+              </TouchableOpacity>
+            ) : null}
 
-            {/* 2. Daily Care & Medication Progress (full-card tap -> My Plan) */}
+            {/* 2. Hero Next Visit Card (Prototype-inspired Deep Teal focal card) */}
             <TouchableOpacity
-              onPress={onOpenPlan}
-              activeOpacity={0.85}
+              activeOpacity={0.9}
+              onPress={() => {
+                if (nextVisit && onSelectVisit) onSelectVisit(nextVisit);
+                else onOpenVisits();
+              }}
               style={{
-                backgroundColor: theme.colors.card,
+                backgroundColor: theme.colors.primary,
                 borderRadius: theme.radii.xl,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
                 padding: 18,
                 ...theme.shadow.elevated,
               }}
             >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 16 }}>
-                <CircularProgressRing
-                  progress={medProgress}
-                  size={78}
-                  strokeWidth={8}
-                  label={medReminders.length > 0 ? `${doneMeds.length}/${medReminders.length}` : "—"}
-                  sublabel={medReminders.length > 0 ? `${medPct}%` : "Meds"}
-                  color={
-                    medReminders.length > 0 && pendingMeds.length === 0
-                      ? theme.colors.successText
-                      : theme.colors.primary
-                  }
-                />
-                <View style={{ flex: 1, gap: 6 }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                    <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary }}>
-                      Today&apos;s Care
-                    </Text>
-                    <ChevronRight size={18} color={theme.colors.textSecondary} strokeWidth={2} />
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={{ fontSize: 11, fontWeight: "800", color: theme.colors.primarySoft, letterSpacing: 1, textTransform: "uppercase" }}>
+                  {t.nextVisit}
+                </Text>
+                {nextVisit ? (
+                  <View style={{ backgroundColor: "rgba(255,255,255,0.2)", borderRadius: theme.radii.full, paddingHorizontal: 10, paddingVertical: 4 }}>
+                    <Text style={{ fontSize: 11, fontWeight: "700", color: "#FFFFFF" }}>{nextVisit.status}</Text>
                   </View>
-
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                    <Pill size={14} color={theme.colors.primary} strokeWidth={2.2} />
-                    <Text style={{ fontSize: 13, color: theme.colors.textPrimary, fontWeight: "600", flex: 1 }}>
-                      {medReminders.length === 0
-                        ? "No medicines scheduled today"
-                        : pendingMeds.length === 0
-                          ? `All ${medReminders.length} doses taken today`
-                          : `${doneMeds.length} of ${medReminders.length} doses taken`}
-                    </Text>
-                  </View>
-
-                  {careReminders.length > 0 ? (
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <CheckCircle2 size={14} color={theme.colors.infoText} strokeWidth={2.2} />
-                      <Text style={{ fontSize: 13, color: theme.colors.textSecondary, flex: 1 }}>
-                        Daily care tasks: {doneCare.length} of {careReminders.length} done
-                      </Text>
-                    </View>
-                  ) : null}
-
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                    <ShieldCheck
-                      size={14}
-                      color={latestPlan ? theme.colors.successText : theme.colors.warningText}
-                      strokeWidth={2.2}
-                    />
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontWeight: "700",
-                        color: latestPlan ? theme.colors.successText : theme.colors.warningText,
-                      }}
-                    >
-                      {latestPlan
-                        ? `Plan Approved${latestPlan.approved_by_name ? ` • ${latestPlan.approved_by_name}` : ""}`
-                        : "Care Plan Pending Approval"}
-                    </Text>
-                  </View>
-                </View>
+                ) : null}
               </View>
 
-              {nextDueMed && nextDueInfo ? (
-                <View
-                  style={{
-                    marginTop: 14,
-                    paddingTop: 12,
-                    borderTopWidth: 1,
-                    borderTopColor: theme.colors.border,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 10,
-                  }}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 11, fontWeight: "700", color: theme.colors.textSecondary, textTransform: "uppercase" }}>
-                      {nextDueInfo.doseState === "MISSED" ? "Overdue Dose" : "Next Dose Due"} • {nextDueInfo.timeText}
-                    </Text>
-                    <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 2 }}>
-                      {nextDueMed.title}
-                      {nextDueMed.dose ? ` (${nextDueMed.dose})` : ""}
+              <Text style={{ fontSize: 24, fontWeight: "800", color: "#FFFFFF", marginTop: 8 }}>
+                {nextVisit ? `${nextVisit.visit_date} • ${nextVisit.visit_time}` : "No upcoming visit"}
+              </Text>
+
+              {nextVisit ? (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 12 }}>
+                  <View
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 19,
+                      backgroundColor: "#FFFFFF",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Text style={{ fontSize: 13, fontWeight: "800", color: theme.colors.primary }}>
+                      {getInitials(nextVisit.nurse_name || "RN")}
                     </Text>
                   </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 15, fontWeight: "700", color: "#FFFFFF" }}>
+                      {nextVisit.nurse_name || "Assigned soon"}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: theme.colors.primarySoft }}>Home Care Visit</Text>
+                  </View>
+                </View>
+              ) : null}
+
+              <View style={{ flexDirection: "row", gap: 10, marginTop: 14 }}>
+                <TouchableOpacity
+                  onPress={() => {
+                    if (nextVisit && onSelectVisit) onSelectVisit(nextVisit);
+                    else onOpenVisits();
+                  }}
+                  style={{
+                    flex: 1,
+                    backgroundColor: "#FFFFFF",
+                    borderRadius: theme.radii.md,
+                    paddingVertical: 10,
+                    alignItems: "center",
+                  }}
+                >
+                  <Text style={{ color: theme.colors.primary, fontSize: 13, fontWeight: "800" }}>
+                    {nextVisit ? "View Details" : "Open Calendar"}
+                  </Text>
+                </TouchableOpacity>
+                {nextVisit && nextVisit.status !== "COMPLETED" && nextVisit.status !== "CANCELLED" && nextVisit.status !== "UNASSIGNED" && !nextVisit.patient_accepted ? (
                   <TouchableOpacity
-                    disabled={busyDoseId === nextDueMed.id}
-                    onPress={() => handleMarkDoseDone(nextDueMed.id)}
+                    disabled={busyVisitId === nextVisit.id}
+                    onPress={() => handleAcceptVisit(nextVisit.id)}
                     style={{
-                      backgroundColor: theme.colors.primary,
+                      flex: 1,
+                      backgroundColor: "rgba(255,255,255,0.2)",
                       borderRadius: theme.radii.md,
-                      paddingHorizontal: 14,
+                      borderWidth: 1,
+                      borderColor: "rgba(255,255,255,0.45)",
                       paddingVertical: 10,
-                      opacity: busyDoseId === nextDueMed.id ? 0.6 : 1,
+                      alignItems: "center",
+                      opacity: busyVisitId === nextVisit.id ? 0.6 : 1,
                     }}
                   >
                     <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>
-                      {busyDoseId === nextDueMed.id ? "Saving..." : "Mark Taken"}
+                      {busyVisitId === nextVisit.id ? "Please wait..." : "Accept Visit"}
                     </Text>
                   </TouchableOpacity>
-                </View>
-              ) : null}
+                ) : null}
+              </View>
             </TouchableOpacity>
 
-            {/* 3. Next Important Visit (full-card tap -> Visits or Report) */}
-            <TouchableOpacity
-              onPress={() => {
-                if (nextVisit?.status === "COMPLETED") onSelectReport(nextVisit);
-                else onOpenVisits();
-              }}
-              activeOpacity={0.85}
+            {/* 3. Today's Care & Interactive Routine Checklist */}
+            <View
               style={{
                 backgroundColor: theme.colors.card,
-                borderRadius: theme.radii.lg,
+                borderRadius: theme.radii.xl,
                 borderWidth: 1,
                 borderColor: theme.colors.border,
                 padding: 16,
                 ...theme.shadow.card,
               }}
             >
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
-                  <View
-                    style={{
-                      width: 38,
-                      height: 38,
-                      borderRadius: 10,
-                      backgroundColor: theme.colors.infoBg,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Calendar size={19} color={theme.colors.infoText} strokeWidth={2.2} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.textSecondary, textTransform: "uppercase" }}>
-                      {nextVisit?.visit_date === todayStr ? "Today's Nurse Visit" : "Next Nurse Visit"}
+              <TouchableOpacity
+                onPress={onOpenPlan}
+                style={{ flexDirection: "row", alignItems: "center", gap: 14 }}
+              >
+                <CircularProgressRing
+                  progress={reminders.length > 0 ? doneAll.length / reminders.length : 0}
+                  size={68}
+                  strokeWidth={7}
+                  label={reminders.length > 0 ? `${totalPct}%` : "0%"}
+                  color={allCompleted ? theme.colors.successText : theme.colors.primary}
+                />
+                <View style={{ flex: 1 }}>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                    <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary }}>
+                      {t.todaysCare}
                     </Text>
-                    <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 2 }}>
-                      {nextVisit ? `${nextVisit.visit_date} • ${nextVisit.visit_time}` : "No upcoming visit"}
-                    </Text>
+                    <ChevronRight size={17} color={theme.colors.primary} />
                   </View>
+                  <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2 }}>
+                    {reminders.length === 0
+                      ? "Daily activities appear once your plan is approved."
+                      : allCompleted
+                        ? t.allDoneToday
+                        : `${doneAll.length} of ${reminders.length} completed today`}
+                  </Text>
                 </View>
-                {nextVisit ? <StatusBadge status={nextVisit.status} /> : <ChevronRight size={18} color={theme.colors.textSecondary} />}
-              </View>
+              </TouchableOpacity>
 
-              {nextVisit ? (
-                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 8 }}>
-                  Nurse: {nextVisit.nurse_name || "Assigned soon"}
-                </Text>
+              {allCompleted ? (
+                <View
+                  style={{
+                    marginTop: 12,
+                    backgroundColor: theme.colors.successBg,
+                    borderRadius: theme.radii.md,
+                    padding: 10,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <CheckCircle2 size={17} color={theme.colors.successText} strokeWidth={2.3} />
+                  <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.successText }}>
+                    100% Completed — Great job today!
+                  </Text>
+                </View>
               ) : null}
 
-              {nextVisit && nextVisit.status !== "COMPLETED" && nextVisit.status !== "CANCELLED" && nextVisit.status !== "UNASSIGNED" && !nextVisit.patient_accepted ? (
-                <View style={{ flexDirection: "row", gap: 10, marginTop: 12 }}>
+              {sortedChecklist.length > 0 ? (
+                <View style={{ marginTop: 10, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
+                  {sortedChecklist.map((r) => {
+                    const info = getSlotScheduleInfo(r.time_of_day, r.timing, r.done_today);
+                    return (
+                      <TouchableOpacity
+                        key={r.id}
+                        disabled={r.done_today || busyDoseId === r.id}
+                        onPress={() => handleMarkDone(r.id)}
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 10,
+                          paddingVertical: 10,
+                          borderBottomWidth: 1,
+                          borderBottomColor: theme.colors.border,
+                        }}
+                      >
+                        <View
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: 7,
+                            borderWidth: 2,
+                            borderColor: r.done_today ? theme.colors.successText : theme.colors.primary,
+                            backgroundColor: r.done_today ? theme.colors.successText : "#FFFFFF",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          {r.done_today ? <Check size={14} color="#FFFFFF" strokeWidth={3} /> : null}
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={{
+                              fontSize: 14,
+                              fontWeight: "700",
+                              color: r.done_today ? theme.colors.textSecondary : theme.colors.textPrimary,
+                              textDecorationLine: r.done_today ? "line-through" : "none",
+                            }}
+                          >
+                            {r.title}
+                          </Text>
+                          <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                            {[info.slotLabel, info.timeText, r.dose, r.timing].filter(Boolean).join(" • ")}
+                          </Text>
+                        </View>
+                        {!r.done_today ? (
+                          <StatusBadge status={info.doseState} />
+                        ) : null}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              ) : null}
+            </View>
+
+            {/* 4. Quick Actions Strip */}
+            <View>
+              <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary, marginBottom: 10 }}>
+                {t.quickActions}
+              </Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+                {quickActions.map(({ key, label, icon: IconComp, onPress }) => (
                   <TouchableOpacity
-                    disabled={busyVisitId === nextVisit.id}
-                    onPress={() => handleAcceptVisit(nextVisit.id)}
+                    key={key}
+                    onPress={onPress}
                     style={{
-                      flex: 1,
-                      backgroundColor: theme.colors.primary,
-                      borderRadius: theme.radii.md,
-                      paddingVertical: 10,
+                      width: 96,
+                      backgroundColor: theme.colors.card,
+                      borderRadius: theme.radii.lg,
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      padding: 12,
                       alignItems: "center",
-                      opacity: busyVisitId === nextVisit.id ? 0.6 : 1,
+                      gap: 8,
+                      ...theme.shadow.card,
                     }}
                   >
-                    <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "700" }}>
-                      {busyVisitId === nextVisit.id ? "Please wait..." : "Accept Visit"}
+                    <View
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 12,
+                        backgroundColor: theme.colors.primaryTint,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <IconComp size={19} color={theme.colors.primary} strokeWidth={2.2} />
+                    </View>
+                    <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.textPrimary, textAlign: "center" }}>
+                      {label}
                     </Text>
                   </TouchableOpacity>
-                </View>
-              ) : null}
-            </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
 
-            {/* 4. Latest Medical Report Compact Row (full-card tap -> Report Detail) */}
+            {/* 5. Care Team Card (actual assigned Nurse & Treating Doctor) */}
+            {(assignedNurseName || doctorName) ? (
+              <View
+                style={{
+                  backgroundColor: theme.colors.card,
+                  borderRadius: theme.radii.lg,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  padding: 16,
+                  ...theme.shadow.card,
+                }}
+              >
+                <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary, marginBottom: 10 }}>
+                  {t.careTeam}
+                </Text>
+                {assignedNurseName ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 6 }}>
+                    <View
+                      style={{
+                        width: 42,
+                        height: 42,
+                        borderRadius: 12,
+                        backgroundColor: theme.colors.primaryTint,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <UserCheck size={19} color={theme.colors.primary} strokeWidth={2.2} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
+                        {assignedNurseName}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>Assigned Home Nurse</Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={onOpenMessages}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 5,
+                        backgroundColor: theme.colors.primaryTint,
+                        borderRadius: theme.radii.md,
+                        borderWidth: 1,
+                        borderColor: theme.colors.primarySoft,
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                      }}
+                    >
+                      <MessageCircle size={15} color={theme.colors.primaryDark} strokeWidth={2.2} />
+                      <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.primaryDark }}>
+                        {t.message}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+                {doctorName ? (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 12,
+                      paddingTop: 10,
+                      marginTop: assignedNurseName ? 8 : 0,
+                      borderTopWidth: assignedNurseName ? 1 : 0,
+                      borderTopColor: theme.colors.border,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 42,
+                        height: 42,
+                        borderRadius: 12,
+                        backgroundColor: theme.colors.infoBg,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Stethoscope size={19} color={theme.colors.infoText} strokeWidth={2.2} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
+                        {doctorName}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                        Treating Doctor • Contact directly for appointments
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            {/* 6. Latest Medical Report Compact Strip */}
             {latestCompleted ? (
               <TouchableOpacity
                 onPress={() => onSelectReport(latestCompleted)}
@@ -458,8 +652,8 @@ export default function PatientTodayScreen({
                   <ClipboardList size={19} color={theme.colors.primary} strokeWidth={2.2} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.textSecondary, textTransform: "uppercase" }}>
-                    Latest Medical Report
+                  <Text style={{ fontSize: 11, fontWeight: "700", color: theme.colors.textSecondary, textTransform: "uppercase" }}>
+                    {t.latestReport}
                   </Text>
                   <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 2 }}>
                     Visit #{latestCompleted.id} • {latestCompleted.visit_date}

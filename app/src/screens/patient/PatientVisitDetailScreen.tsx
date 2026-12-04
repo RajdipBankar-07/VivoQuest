@@ -1,0 +1,244 @@
+import React, { useState } from "react";
+import { ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { Calendar, CheckCircle2, Clock, FileText, MessageCircle, UserCheck } from "lucide-react-native";
+import { acceptVisit, Visit } from "../../api";
+import { PatientAppHeader } from "../../components/PatientAppHeader";
+import { StatusBadge } from "../../components/StatusBadge";
+import { theme } from "../../theme";
+
+const PREP_ITEMS = [
+  "Keep your recent medicine strips and prescriptions nearby.",
+  "Note any new symptoms or changes since the last nurse visit.",
+  "Keep a calm, well-lit space ready for vital checks.",
+];
+
+export default function PatientVisitDetailScreen({
+  token,
+  visit,
+  patientName,
+  onBack,
+  onUpdated,
+  onOpenMessages,
+  onOpenVisitsReschedule,
+  onViewReport,
+}: {
+  token: string;
+  visit: Visit;
+  patientName: string;
+  onBack: () => void;
+  onUpdated: (v: Visit) => void;
+  onOpenMessages?: () => void;
+  onOpenVisitsReschedule?: () => void;
+  onViewReport: (v: Visit) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+
+  const isDone = visit.status === "COMPLETED";
+  const isLocked = isDone || visit.status === "CANCELLED" || visit.status === "UNASSIGNED";
+
+  async function handleAccept() {
+    if (busy || isLocked) return;
+    setBusy(true);
+    setError("");
+    setSuccess("");
+    try {
+      const updated = await acceptVisit(token, visit.id);
+      onUpdated(updated);
+      setSuccess(`Visit #${visit.id} is now ${updated.status}.`);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not accept visit");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+      <PatientAppHeader title={`Visit #${visit.id} Details`} patientName={patientName} onBack={onBack} />
+
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 14 }}>
+        {error ? (
+          <View style={{ backgroundColor: theme.colors.dangerBg, borderColor: theme.colors.dangerBorder, borderWidth: 1, borderRadius: theme.radii.md, padding: 12 }}>
+            <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.dangerText }}>{error}</Text>
+          </View>
+        ) : null}
+        {success ? (
+          <View style={{ backgroundColor: theme.colors.successBg, borderColor: theme.colors.successBorder, borderWidth: 1, borderRadius: theme.radii.md, padding: 12 }}>
+            <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.successText }}>{success}</Text>
+          </View>
+        ) : null}
+
+        <View
+          style={{
+            backgroundColor: theme.colors.card,
+            borderRadius: theme.radii.xl,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            padding: 18,
+            ...theme.shadow.card,
+          }}
+        >
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Calendar size={15} color={theme.colors.primary} />
+              <Text style={{ fontSize: 12, fontWeight: "800", color: theme.colors.primary, textTransform: "uppercase" }}>
+                Home Care Visit
+              </Text>
+            </View>
+            <StatusBadge status={visit.status} />
+          </View>
+
+          <Text style={{ fontSize: 22, fontWeight: "800", color: theme.colors.textPrimary, marginTop: 10 }}>
+            {visit.visit_date} • {visit.visit_time}
+          </Text>
+
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+              marginTop: 14,
+              paddingTop: 14,
+              borderTopWidth: 1,
+              borderTopColor: theme.colors.border,
+            }}
+          >
+            <View
+              style={{
+                width: 42,
+                height: 42,
+                borderRadius: 12,
+                backgroundColor: theme.colors.primaryTint,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <UserCheck size={20} color={theme.colors.primary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
+                {visit.nurse_name || "Assigned soon"}
+              </Text>
+              <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>Assigned Home Nurse</Text>
+            </View>
+            {visit.nurse_name && onOpenMessages ? (
+              <TouchableOpacity
+                onPress={onOpenMessages}
+                style={{
+                  backgroundColor: theme.colors.primaryTint,
+                  borderRadius: theme.radii.md,
+                  borderWidth: 1,
+                  borderColor: theme.colors.primarySoft,
+                  padding: 10,
+                }}
+              >
+                <MessageCircle size={18} color={theme.colors.primaryDark} />
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          {visit.change_reason ? (
+            <View
+              style={{
+                marginTop: 12,
+                backgroundColor: theme.colors.warningBg,
+                borderRadius: theme.radii.md,
+                padding: 10,
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: 8,
+              }}
+            >
+              <Clock size={16} color={theme.colors.warningText} style={{ marginTop: 2 }} />
+              <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.warningText, flex: 1 }}>
+                Reschedule Note: {visit.change_reason}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+
+        <View
+          style={{
+            backgroundColor: theme.colors.card,
+            borderRadius: theme.radii.lg,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            padding: 16,
+            ...theme.shadow.card,
+          }}
+        >
+          <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary, marginBottom: 10 }}>
+            How to Prepare
+          </Text>
+          {PREP_ITEMS.map((item, idx) => (
+            <View key={idx} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, marginBottom: 8 }}>
+              <CheckCircle2 size={16} color={theme.colors.successText} style={{ marginTop: 2 }} />
+              <Text style={{ fontSize: 14, color: theme.colors.textPrimary, flex: 1, lineHeight: 20 }}>{item}</Text>
+            </View>
+          ))}
+        </View>
+
+        {!isLocked ? (
+          <View style={{ flexDirection: "row", gap: 10 }}>
+            {!visit.patient_accepted ? (
+              <TouchableOpacity
+                disabled={busy}
+                onPress={handleAccept}
+                style={{
+                  flex: 1,
+                  backgroundColor: theme.colors.primary,
+                  borderRadius: theme.radii.md,
+                  paddingVertical: 14,
+                  alignItems: "center",
+                  opacity: busy ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "700" }}>
+                  {busy ? "Please wait..." : "Accept Visit"}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+            {onOpenVisitsReschedule ? (
+              <TouchableOpacity
+                onPress={onOpenVisitsReschedule}
+                style={{
+                  flex: 1,
+                  backgroundColor: "#FFFFFF",
+                  borderRadius: theme.radii.md,
+                  borderWidth: 1,
+                  borderColor: theme.colors.borderStrong,
+                  paddingVertical: 14,
+                  alignItems: "center",
+                }}
+              >
+                <Text style={{ color: theme.colors.textPrimary, fontSize: 15, fontWeight: "700" }}>
+                  Propose New Time
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
+
+        {isDone ? (
+          <TouchableOpacity
+            onPress={() => onViewReport(visit)}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              backgroundColor: theme.colors.primary,
+              borderRadius: theme.radii.md,
+              paddingVertical: 14,
+            }}
+          >
+            <FileText size={18} color="#FFFFFF" />
+            <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "700" }}>View Medical Report &amp; PDF</Text>
+          </TouchableOpacity>
+        ) : null}
+      </ScrollView>
+    </View>
+  );
+}

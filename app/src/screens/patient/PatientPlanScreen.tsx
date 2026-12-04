@@ -1,23 +1,108 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { Bell, Calendar, ChevronDown, ChevronUp, Pill, Utensils } from "lucide-react-native";
-import { CircularProgressRing } from "../../components/CircularProgressRing";
+import Svg, { Circle as SvgCircle, Polyline } from "react-native-svg";
+import {
+  Activity,
+  AlertTriangle,
+  Bell,
+  Calendar,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Download,
+  FileText,
+  Pill,
+  TrendingUp,
+  Utensils,
+} from "lucide-react-native";
 import {
   ApprovedPlanItem,
   fetchApprovedPlans,
+  fetchHealthAlerts,
+  fetchPatientTrends,
   fetchReminders,
+  fetchVisits,
+  HealthAlertItem,
   markReminderDone,
+  PatientTrendsResponse,
   ReminderItem,
+  TrendPoint,
+  Visit,
 } from "../../api";
 import { MedicineCard } from "../../components/Cards";
+import { CircularProgressRing } from "../../components/CircularProgressRing";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { SectionHeader } from "../../components/SectionHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { StatusBadge } from "../../components/StatusBadge";
 import { getSlotScheduleInfo, syncMedicineNotifications } from "../../notifications";
+import { downloadAndShareVisitReportPdf } from "../../pdfReport";
 import { theme } from "../../theme";
 
 const TIME_SLOTS = ["morning", "afternoon", "evening", "night", "when needed", "daily"];
+
+function MiniTrendChart({
+  title,
+  unit,
+  values,
+}: {
+  title: string;
+  unit: string;
+  values: { date: string; val: number }[];
+}) {
+  if (values.length === 0) return null;
+  const latest = values[values.length - 1];
+  const prev = values.length >= 2 ? values[values.length - 2] : null;
+  const delta = prev ? Number((latest.val - prev.val).toFixed(1)) : null;
+
+  const w = 130;
+  const h = 38;
+  const nums = values.map((v) => v.val);
+  const minV = Math.min(...nums);
+  const maxV = Math.max(...nums);
+  const span = maxV - minV || 1;
+  const pts = values.map((v, idx) => {
+    const x = values.length === 1 ? w / 2 : 8 + (idx / (values.length - 1)) * (w - 16);
+    const y = h - 6 - ((v.val - minV) / span) * (h - 12);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+
+  return (
+    <View
+      style={{
+        width: "48%",
+        backgroundColor: theme.colors.card,
+        borderRadius: theme.radii.md,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        padding: 12,
+        ...theme.shadow.card,
+      }}
+    >
+      <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.textSecondary }}>{title}</Text>
+      <Text style={{ fontSize: 18, fontWeight: "800", color: theme.colors.textPrimary, marginTop: 2 }}>
+        {latest.val} <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.textSecondary }}>{unit}</Text>
+      </Text>
+      {values.length >= 2 ? (
+        <Svg width={w} height={h} style={{ marginTop: 4 }}>
+          <Polyline fill="none" stroke={theme.colors.primary} strokeWidth={2.2} points={pts.join(" ")} />
+          {pts.map((pt, i) => {
+            const [cx, cy] = pt.split(",");
+            return <SvgCircle key={i} cx={cx} cy={cy} r={3} fill={theme.colors.primary} />;
+          })}
+        </Svg>
+      ) : null}
+      <Text style={{ fontSize: 11, color: theme.colors.textSecondary, marginTop: 2 }}>
+        {delta === null
+          ? `Recorded ${latest.date.slice(5)}`
+          : delta === 0
+            ? "Unchanged vs last visit"
+            : `${delta > 0 ? "+" : ""}${delta} ${unit} vs last`}
+      </Text>
+    </View>
+  );
+}
 
 export default function PatientPlanScreen({
   token,
@@ -27,6 +112,8 @@ export default function PatientPlanScreen({
   onBack,
   onOpenNotifications,
   onOpenSettings,
+  onSelectReport,
+  onOpenAlerts,
 }: {
   token: string;
   patientId: number;
@@ -35,13 +122,19 @@ export default function PatientPlanScreen({
   onBack?: () => void;
   onOpenNotifications?: () => void;
   onOpenSettings?: () => void;
+  onSelectReport?: (v: Visit) => void;
+  onOpenAlerts?: () => void;
 }) {
   const [planItem, setPlanItem] = useState<ApprovedPlanItem | null>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [completedVisits, setCompletedVisits] = useState<Visit[]>([]);
+  const [trends, setTrends] = useState<PatientTrendsResponse | null>(null);
+  const [alerts, setAlerts] = useState<HealthAlertItem[]>([]);
   const [notifScheduled, setNotifScheduled] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [pdfBusyId, setPdfBusyId] = useState<number | null>(null);
   const [showPrescribedList, setShowPrescribedList] = useState(false);
   const [error, setError] = useState("");
 
@@ -50,12 +143,18 @@ export default function PatientPlanScreen({
     else setLoading(true);
     setError("");
     try {
-      const [plans, rems] = await Promise.all([
+      const [plans, rems, allVisits, trendRes, alertRes] = await Promise.all([
         fetchApprovedPlans(token, patientId),
         fetchReminders(token).catch(() => []),
+        fetchVisits(token).catch(() => []),
+        fetchPatientTrends(token, patientId).catch(() => null),
+        fetchHealthAlerts(token, "all").catch(() => []),
       ]);
       setPlanItem(plans[0] || null);
       setReminders(rems);
+      setCompletedVisits(allVisits.filter((v) => v.status === "COMPLETED"));
+      setTrends(trendRes);
+      setAlerts(alertRes);
       if (!readOnlyChecklist && rems.length > 0) {
         syncMedicineNotifications(rems).then(setNotifScheduled);
       }
@@ -79,9 +178,22 @@ export default function PatientPlanScreen({
       await markReminderDone(token, id);
       setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, done_today: true } : r)));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not mark dose done");
+      setError(e instanceof Error ? e.message : "Could not mark item done");
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleDownloadPdf(visitId: number) {
+    if (pdfBusyId !== null) return;
+    setPdfBusyId(visitId);
+    setError("");
+    try {
+      await downloadAndShareVisitReportPdf(token, visitId, "download");
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not download report PDF");
+    } finally {
+      setPdfBusyId(null);
     }
   }
 
@@ -99,10 +211,24 @@ export default function PatientPlanScreen({
     ...Object.keys(groupedReminders).filter((s) => !TIME_SLOTS.includes(s)),
   ];
 
+  const extractSeries = (getter: (p: TrendPoint) => number | null) =>
+    (trends?.points || [])
+      .map((p) => ({ date: p.visit_date, val: getter(p) }))
+      .filter((x): x is { date: string; val: number } => x.val !== null);
+
+  const summaryStyle =
+    trends?.summary_status === "needs_attention"
+      ? { bg: theme.colors.dangerBg, border: theme.colors.dangerBorder, text: theme.colors.dangerText }
+      : trends?.summary_status === "attention"
+        ? { bg: theme.colors.warningBg, border: theme.colors.warningBorder, text: theme.colors.warningText }
+        : trends?.summary_status === "stable"
+          ? { bg: theme.colors.successBg, border: theme.colors.successBorder, text: theme.colors.successText }
+          : { bg: theme.colors.neutralBg, border: theme.colors.border, text: theme.colors.textSecondary };
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
       <PatientAppHeader
-        title="My Treatment Plan"
+        title="Care Plan & Health"
         patientName={patientName}
         onBack={onBack}
         onOpenNotifications={onOpenNotifications}
@@ -120,38 +246,41 @@ export default function PatientPlanScreen({
         ) : !planItem ? (
           <EmptyState
             icon={<Pill size={24} color={theme.colors.primary} />}
-            title="No approved care plan yet"
-            description="Once your doctor reviews and approves your discharge plan, your medicines and advice will appear here."
+            title="Care plan pending approval"
+            description="Your doctor-approved medicines, nutrition advice, and daily activities will appear here."
           />
         ) : (
           <>
-            {/* Plan Approval Header */}
+            {/* A. Doctor-Approved Care Plan */}
             <View
               style={{
-                backgroundColor: theme.colors.successBg,
+                backgroundColor: theme.colors.card,
                 borderRadius: theme.radii.lg,
                 borderWidth: 1,
-                borderColor: theme.colors.successBorder,
+                borderColor: theme.colors.border,
                 padding: 16,
+                ...theme.shadow.card,
               }}
             >
               <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.successText, flex: 1 }}>
-                  Approved by {planItem.approved_by_name || "Doctor"}
-                </Text>
-                <StatusBadge status="APPROVED" />
+                <StatusBadge status="APPROVED" labelOverride="Doctor Approved" />
+                {planItem.reviewed_at ? (
+                  <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                    {new Date(planItem.reviewed_at).toLocaleDateString()}
+                  </Text>
+                ) : null}
               </View>
-              <Text style={{ fontSize: 13, color: theme.colors.successText, marginTop: 4 }}>
-                Approval Date: {planItem.reviewed_at ? new Date(planItem.reviewed_at).toLocaleDateString() : "—"}
+              <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 10 }}>
+                Approved by {planItem.approved_by_name || "Doctor"}
               </Text>
-              <Text style={{ fontSize: 14, color: theme.colors.textPrimary, marginTop: 8, lineHeight: 20 }}>
-                Follow your doctor&apos;s instructions. Contact the hospital if you feel worse.
+              <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 4 }}>
+                Prescribed medicines and instructions are read-only and set by your doctor.
               </Text>
             </View>
 
-            {/* Daily Medication Tracking */}
-            <SectionHeader title={`Today's Medication Tracking (${doneCount}/${reminders.length})`} />
-            {notifScheduled ? (
+            <SectionHeader title="Daily Medicines & Routine" />
+
+            {notifScheduled && !readOnlyChecklist ? (
               <View
                 style={{
                   flexDirection: "row",
@@ -159,13 +288,15 @@ export default function PatientPlanScreen({
                   gap: 8,
                   backgroundColor: theme.colors.infoBg,
                   borderRadius: theme.radii.md,
+                  borderWidth: 1,
+                  borderColor: theme.colors.infoBorder,
                   padding: 10,
                   marginBottom: 10,
                 }}
               >
-                <Bell size={15} color={theme.colors.infoText} />
+                <Bell size={15} color={theme.colors.infoText} strokeWidth={2.2} />
                 <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.infoText, flex: 1 }}>
-                  Daily reminders scheduled at 8:00 AM, 1:00 PM, 6:00 PM &amp; 9:00 PM for your active doses.
+                  Daily reminders scheduled at 8:00 AM, 1:00 PM, 6:00 PM &amp; 9:00 PM for active items.
                 </Text>
               </View>
             ) : null}
@@ -194,14 +325,11 @@ export default function PatientPlanScreen({
                 />
                 <View style={{ flex: 1 }}>
                   <Text style={{ fontSize: 15, fontWeight: "800", color: theme.colors.textPrimary }}>
-                    Today&apos;s Medication Progress
+                    {doneCount === reminders.length ? "100% Completed Today" : "Today's Care Progress"}
                   </Text>
                   <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 3 }}>
-                    {doneCount} of {reminders.length} dose{reminders.length === 1 ? "" : "s"} marked as taken today
+                    {doneCount} of {reminders.length} daily item{reminders.length === 1 ? "" : "s"} completed
                   </Text>
-                  <View style={{ height: 6, borderRadius: 3, backgroundColor: theme.colors.neutralBg, overflow: "hidden", marginTop: 8 }}>
-                    <View style={{ height: 6, width: `${pct}%`, backgroundColor: theme.colors.primary }} />
-                  </View>
                 </View>
               </View>
             ) : null}
@@ -209,8 +337,8 @@ export default function PatientPlanScreen({
             {orderedSlots.length === 0 ? (
               <EmptyState
                 icon={<Pill size={24} color={theme.colors.primary} />}
-                title="No daily doses scheduled"
-                description="No active medicine reminders for today."
+                title="No daily items scheduled"
+                description="No active medicine or routine reminders for today."
               />
             ) : (
               orderedSlots.map((slot) => {
@@ -241,7 +369,7 @@ export default function PatientPlanScreen({
               })
             )}
 
-            {/* Compact Expandable Prescribed Medicines Reference */}
+            {/* Compact Expandable Prescribed List */}
             <TouchableOpacity
               onPress={() => setShowPrescribedList((s) => !s)}
               activeOpacity={0.8}
@@ -254,18 +382,14 @@ export default function PatientPlanScreen({
                 borderWidth: 1,
                 borderColor: theme.colors.border,
                 padding: 14,
-                marginTop: 12,
+                marginTop: 6,
                 ...theme.shadow.card,
               }}
             >
               <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
                 Full Prescribed Medicine List ({(planItem.plan?.medicines || []).length})
               </Text>
-              {showPrescribedList ? (
-                <ChevronUp size={18} color={theme.colors.textSecondary} />
-              ) : (
-                <ChevronDown size={18} color={theme.colors.textSecondary} />
-              )}
+              {showPrescribedList ? <ChevronUp size={18} color={theme.colors.textSecondary} /> : <ChevronDown size={18} color={theme.colors.textSecondary} />}
             </TouchableOpacity>
             {showPrescribedList ? (
               <View
@@ -276,33 +400,28 @@ export default function PatientPlanScreen({
                   borderColor: theme.colors.border,
                   padding: 16,
                   marginTop: 8,
-                  ...theme.shadow.card,
                 }}
               >
-                {(planItem.plan?.medicines || []).length === 0 ? (
-                  <Text style={{ fontSize: 14, color: theme.colors.textSecondary }}>No medicines listed.</Text>
-                ) : (
-                  (planItem.plan?.medicines || []).map((m, i) => (
-                    <View
-                      key={i}
-                      style={{
-                        paddingVertical: 10,
-                        borderBottomWidth: i < (planItem.plan?.medicines || []).length - 1 ? 1 : 0,
-                        borderBottomColor: theme.colors.border,
-                      }}
-                    >
-                      <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>{m.name}</Text>
-                      <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2 }}>
-                        {[m.dose, m.timing, m.duration].filter(Boolean).join(" • ")}
-                      </Text>
-                    </View>
-                  ))
-                )}
+                {(planItem.plan?.medicines || []).map((m, i) => (
+                  <View
+                    key={i}
+                    style={{
+                      paddingVertical: 10,
+                      borderBottomWidth: i < (planItem.plan?.medicines || []).length - 1 ? 1 : 0,
+                      borderBottomColor: theme.colors.border,
+                    }}
+                  >
+                    <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>{m.name}</Text>
+                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2 }}>
+                      {[m.dose, m.timing, m.duration].filter(Boolean).join(" • ")}
+                    </Text>
+                  </View>
+                ))}
               </View>
             ) : null}
 
-            {/* Nutrition Advice */}
-            <SectionHeader title="Nutrition & Care Advice" />
+            {/* Nutrition & Follow-Up */}
+            <SectionHeader title="Nutrition, Exercise & Follow-Up" />
             <View
               style={{
                 backgroundColor: theme.colors.card,
@@ -310,53 +429,245 @@ export default function PatientPlanScreen({
                 borderWidth: 1,
                 borderColor: theme.colors.border,
                 padding: 16,
+                gap: 8,
                 ...theme.shadow.card,
               }}
             >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                <Utensils size={16} color={theme.colors.primary} />
-                <Text style={{ fontSize: 14, fontWeight: "700", color: theme.colors.textPrimary }}>Dietary Guidance</Text>
-              </View>
               {(planItem.plan?.nutrition_advice || []).length === 0 ? (
-                <Text style={{ fontSize: 14, color: theme.colors.textSecondary }}>No nutrition advice listed.</Text>
+                <Text style={{ fontSize: 14, color: theme.colors.textSecondary }}>No special nutrition advice listed.</Text>
               ) : (
                 (planItem.plan?.nutrition_advice || []).map((n, i) => (
-                  <Text key={i} style={{ fontSize: 15, color: theme.colors.textPrimary, marginBottom: 6, lineHeight: 22 }}>
-                    • {n}
-                  </Text>
+                  <View key={i} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+                    <Utensils size={16} color={theme.colors.primary} style={{ marginTop: 2 }} />
+                    <Text style={{ fontSize: 14, color: theme.colors.textPrimary, flex: 1, lineHeight: 20 }}>{n}</Text>
+                  </View>
                 ))
               )}
+              {planItem.plan?.follow_up?.date ? (
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    marginTop: 6,
+                    paddingTop: 10,
+                    borderTopWidth: 1,
+                    borderTopColor: theme.colors.border,
+                  }}
+                >
+                  <Calendar size={16} color={theme.colors.primary} />
+                  <Text style={{ fontSize: 14, fontWeight: "700", color: theme.colors.textPrimary }}>
+                    Follow-Up: {planItem.plan.follow_up.date}
+                    {planItem.plan.follow_up.doctor ? ` (${planItem.plan.follow_up.doctor})` : ""}
+                  </Text>
+                </View>
+              ) : null}
             </View>
 
-            {/* Follow-up */}
-            <SectionHeader title="Doctor Follow-Up" />
+            {/* B. Medical Reports */}
+            <SectionHeader title={`Medical Reports (${completedVisits.length})`} />
+            {completedVisits.length === 0 ? (
+              <EmptyState
+                icon={<FileText size={24} color={theme.colors.primary} />}
+                title="No completed visit reports yet"
+                description="Reports appear here after a nurse completes a visit."
+              />
+            ) : (
+              completedVisits.slice(0, 5).map((v) => (
+                <TouchableOpacity
+                  key={v.id}
+                  onPress={() => onSelectReport?.(v)}
+                  activeOpacity={0.85}
+                  style={{
+                    backgroundColor: theme.colors.card,
+                    borderRadius: theme.radii.lg,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    padding: 14,
+                    marginBottom: 10,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 10,
+                    ...theme.shadow.card,
+                  }}
+                >
+                  <FileText size={20} color={theme.colors.primary} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
+                      Visit #{v.id} • {v.visit_date}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                      {v.nurse_name || "Nurse"} • Completed
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    disabled={pdfBusyId === v.id}
+                    onPress={() => handleDownloadPdf(v.id)}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      backgroundColor: theme.colors.primaryTint,
+                      borderRadius: theme.radii.md,
+                      borderWidth: 1,
+                      borderColor: theme.colors.primarySoft,
+                      paddingHorizontal: 10,
+                      paddingVertical: 7,
+                    }}
+                  >
+                    <Download size={13} color={theme.colors.primaryDark} />
+                    <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.primaryDark }}>
+                      {pdfBusyId === v.id ? "..." : "PDF"}
+                    </Text>
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              ))
+            )}
+
+            {/* C. Health Trends & Previous Report Comparison */}
+            <SectionHeader title="Health Trends & Comparison" />
+            {!trends || trends.report_count === 0 ? (
+              <EmptyState
+                icon={<Activity size={24} color={theme.colors.primary} />}
+                title="No clinical readings yet"
+                description="Vital trends will appear once your first visit report is recorded."
+              />
+            ) : (
+              <>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                  <MiniTrendChart title="BP Systolic" unit="mmHg" values={extractSeries((p) => p.bp_systolic)} />
+                  <MiniTrendChart title="Blood Sugar" unit="mg/dL" values={extractSeries((p) => p.sugar_num)} />
+                  <MiniTrendChart title="SpO2" unit="%" values={extractSeries((p) => p.spo2_num)} />
+                  <MiniTrendChart title="Pulse" unit="bpm" values={extractSeries((p) => p.pulse_num)} />
+                  <MiniTrendChart title="Temperature" unit="deg" values={extractSeries((p) => p.temp_num)} />
+                  <MiniTrendChart title="Weight" unit="kg" values={extractSeries((p) => p.weight_num)} />
+                </View>
+
+                {trends.comparisons.length > 0 ? (
+                  <View
+                    style={{
+                      backgroundColor: theme.colors.card,
+                      borderRadius: theme.radii.lg,
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      padding: 14,
+                      marginTop: 10,
+                      ...theme.shadow.card,
+                    }}
+                  >
+                    {trends.comparisons.map((c, idx) => (
+                      <View
+                        key={c.vital_key}
+                        style={{
+                          paddingVertical: 8,
+                          borderBottomWidth: idx < trends.comparisons.length - 1 ? 1 : 0,
+                          borderBottomColor: theme.colors.border,
+                        }}
+                      >
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                            <TrendingUp size={14} color={theme.colors.primary} />
+                            <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.textPrimary }}>
+                              {c.label}
+                            </Text>
+                          </View>
+                          <Text style={{ fontSize: 13, fontWeight: "800", color: theme.colors.textPrimary }}>
+                            {c.current_value} {c.unit}
+                          </Text>
+                        </View>
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 2 }}>
+                          {c.previous_value
+                            ? `Previous (${c.previous_date}): ${c.previous_value} ${c.unit} • ${c.change_text}`
+                            : "No previous reading available"}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </>
+            )}
+
+            {/* D. Health Analysis Summary */}
+            <SectionHeader title="Health Analysis Summary" />
             <View
               style={{
-                backgroundColor: theme.colors.card,
+                backgroundColor: summaryStyle.bg,
                 borderRadius: theme.radii.lg,
                 borderWidth: 1,
-                borderColor: theme.colors.border,
-                padding: 16,
+                borderColor: summaryStyle.border,
+                padding: 14,
                 flexDirection: "row",
-                alignItems: "center",
-                gap: 12,
-                ...theme.shadow.card,
+                alignItems: "flex-start",
+                gap: 10,
               }}
             >
-              <Calendar size={22} color={theme.colors.primary} />
+              {trends?.summary_status === "stable" ? (
+                <CheckCircle2 size={18} color={summaryStyle.text} style={{ marginTop: 2 }} />
+              ) : (
+                <AlertTriangle size={18} color={summaryStyle.text} style={{ marginTop: 2 }} />
+              )}
               <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
-                  Date: {planItem.plan?.follow_up?.date || "Not specified"}
+                <Text style={{ fontSize: 14, fontWeight: "700", color: summaryStyle.text, lineHeight: 20 }}>
+                  {trends?.summary_text || "Health summary will appear after your visit reports are recorded."}
                 </Text>
-                <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 2 }}>
-                  Doctor: {planItem.plan?.follow_up?.doctor || "—"}
+                <Text style={{ fontSize: 11, color: theme.colors.textSecondary, marginTop: 4 }}>
+                  Based on recorded visit measurements and doctor-configured thresholds. VivoQuest does not diagnose conditions.
                 </Text>
               </View>
             </View>
 
-            <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 14, textAlign: "center" }}>
-              Daily medicine tracking reflects today&apos;s completion status. Historical day-by-day adherence logs are not stored in the current backend.
-            </Text>
+            {/* E. Health Alerts */}
+            <SectionHeader title={`Health Alerts (${alerts.length})`} />
+            {alerts.length === 0 ? (
+              <View
+                style={{
+                  backgroundColor: theme.colors.successBg,
+                  borderColor: theme.colors.successBorder,
+                  borderWidth: 1,
+                  borderRadius: theme.radii.md,
+                  padding: 12,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+              >
+                <CheckCircle2 size={16} color={theme.colors.successText} />
+                <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.successText }}>
+                  All vitals and reminders are within normal status.
+                </Text>
+              </View>
+            ) : (
+              alerts.slice(0, 4).map((a) => {
+                const isRed = a.is_critical || a.priority === "urgent";
+                const tone = isRed
+                  ? { bg: theme.colors.dangerBg, border: theme.colors.dangerBorder, text: theme.colors.dangerText }
+                  : { bg: theme.colors.warningBg, border: theme.colors.warningBorder, text: theme.colors.warningText };
+                return (
+                  <TouchableOpacity
+                    key={a.id}
+                    onPress={() => onOpenAlerts?.()}
+                    style={{
+                      backgroundColor: tone.bg,
+                      borderColor: tone.border,
+                      borderWidth: 1,
+                      borderRadius: theme.radii.md,
+                      padding: 12,
+                      marginBottom: 8,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 10,
+                    }}
+                  >
+                    <AlertTriangle size={17} color={tone.text} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 14, fontWeight: "700", color: tone.text }}>{a.title}</Text>
+                      <Text style={{ fontSize: 12, color: theme.colors.textPrimary, marginTop: 2 }}>{a.message}</Text>
+                    </View>
+                    <ChevronRight size={16} color={tone.text} />
+                  </TouchableOpacity>
+                );
+              })
+            )}
           </>
         )}
       </ScrollView>

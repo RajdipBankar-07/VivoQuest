@@ -25,8 +25,7 @@ const MONTHS = [
 ];
 
 function markerColorForStatus(status: string): string {
-  if (status === "COMPLETED") return "#16A34A";
-  if (status === "CONFIRMED") return "#2563EB";
+  if (status === "CONFIRMED" || status === "COMPLETED") return "#16A34A";
   if (status === "CANCELLED") return "#DC2626";
   return "#D97706";
 }
@@ -34,12 +33,14 @@ function markerColorForStatus(status: string): string {
 export default function PatientVisitsScreen({
   token,
   patientName,
+  onSelectVisit,
   onSelectReport,
   onOpenNotifications,
   onOpenSettings,
 }: {
   token: string;
   patientName: string;
+  onSelectVisit?: (v: Visit) => void;
   onSelectReport: (v: Visit) => void;
   onOpenNotifications: () => void;
   onOpenSettings: () => void;
@@ -58,6 +59,7 @@ export default function PatientVisitsScreen({
   const [showAllUpcoming, setShowAllUpcoming] = useState(true);
 
   const [reschedVisit, setReschedVisit] = useState<Visit | null>(null);
+  const [rescheduledOldDates, setRescheduledOldDates] = useState<Record<string, boolean>>({});
   const [newDate, setNewDate] = useState("");
   const [newTime, setNewTime] = useState("");
   const [reason, setReason] = useState("");
@@ -106,7 +108,12 @@ export default function PatientVisitsScreen({
     setError("");
     setSuccess("");
     try {
-      await proposeVisitTime(token, reschedVisit.id, newDate.trim(), newTime.trim(), reason.trim());
+      const oldDate = reschedVisit.visit_date;
+      const targetDate = newDate.trim();
+      await proposeVisitTime(token, reschedVisit.id, targetDate, newTime.trim(), reason.trim());
+      if (oldDate && targetDate && oldDate !== targetDate) {
+        setRescheduledOldDates((prev) => ({ ...prev, [oldDate]: true }));
+      }
       setSuccess(`Proposed new time for Visit #${reschedVisit.id}.`);
       setReschedVisit(null);
       setReason("");
@@ -230,9 +237,15 @@ export default function PatientVisitsScreen({
                   }
                   const iso = `${calYear}-${String(calMonth + 1).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
                   const dayList = visitsByDate[iso] || [];
+                  const wasRescheduledFrom = !!rescheduledOldDates[iso];
                   const isSelected = iso === selectedDate;
                   const isToday = iso === getLocalIsoDate(now);
-                  const primaryColor = dayList.length > 0 ? markerColorForStatus(dayList[0].status) : "transparent";
+                  const primaryColor =
+                    dayList.length > 0
+                      ? markerColorForStatus(dayList[0].status)
+                      : wasRescheduledFrom
+                        ? "#DC2626"
+                        : "transparent";
                   return (
                     <TouchableOpacity
                       key={iso}
@@ -273,7 +286,7 @@ export default function PatientVisitsScreen({
                           {dayNum}
                         </Text>
                       </View>
-                      {dayList.length > 0 ? (
+                      {dayList.length > 0 || wasRescheduledFrom ? (
                         <View style={{ flexDirection: "row", gap: 2, marginTop: 2 }}>
                           {dayList.slice(0, 3).map((dv) => (
                             <View
@@ -286,6 +299,9 @@ export default function PatientVisitsScreen({
                               }}
                             />
                           ))}
+                          {wasRescheduledFrom ? (
+                            <View style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: "#DC2626" }} />
+                          ) : null}
                         </View>
                       ) : (
                         <View style={{ height: 7 }} />
@@ -308,10 +324,9 @@ export default function PatientVisitsScreen({
                 }}
               >
                 {[
-                  { label: "Confirmed", color: "#2563EB" },
-                  { label: "Proposed / Pending", color: "#D97706" },
-                  { label: "Completed", color: "#16A34A" },
-                  { label: "Cancelled", color: "#DC2626" },
+                  { label: "Confirmed / Done", color: "#16A34A" },
+                  { label: "Pending", color: "#D97706" },
+                  { label: "Cancelled / Old Date", color: "#DC2626" },
                 ].map((leg) => (
                   <View key={leg.label} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                     <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: leg.color }} />
@@ -337,19 +352,24 @@ export default function PatientVisitsScreen({
               />
             ) : (
               (showAllUpcoming ? visits : dayVisits).map((v) => (
-                <VisitCard
+                <TouchableOpacity
                   key={v.id}
-                  visit={v}
-                  busy={busyKey !== null}
-                  onAccept={() => handleAccept(v.id)}
-                  onPropose={() => {
-                    setReschedVisit(v);
-                    setNewDate(v.visit_date);
-                    setNewTime(v.visit_time);
-                    setReason("");
-                  }}
-                  onViewReport={() => onSelectReport(v)}
-                />
+                  activeOpacity={onSelectVisit ? 0.85 : 1}
+                  onPress={() => onSelectVisit?.(v)}
+                >
+                  <VisitCard
+                    visit={v}
+                    busy={busyKey !== null}
+                    onAccept={() => handleAccept(v.id)}
+                    onPropose={() => {
+                      setReschedVisit(v);
+                      setNewDate(v.visit_date);
+                      setNewTime(v.visit_time);
+                      setReason("");
+                    }}
+                    onViewReport={() => onSelectReport(v)}
+                  />
+                </TouchableOpacity>
               ))
             )}
           </>

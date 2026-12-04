@@ -23,6 +23,7 @@ from app.auth import (
 )
 from app.care_client import care_client
 from app.alerts_service import (
+    build_health_analysis_summary,
     build_vital_comparisons,
     ensure_default_thresholds,
     evaluate_visit_report_alerts,
@@ -45,6 +46,7 @@ from app.models import (
     Notification,
     Patient,
     PatientFile,
+    PatientMessage,
     Product,
     ProductClick,
     Reminder,
@@ -2544,11 +2546,233 @@ def get_my_patient_record(
     user: User = Depends(require_roles("patient")),
     db: Session = Depends(get_db),
 ):
-    """Return the patient record linked to the logged-in patient user."""
+    """Return the patient record and assigned care team linked to the logged-in patient user."""
     patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="No patient record linked to this login")
-    return {"id": patient.id, "care_patient_id": patient.care_patient_id}
+    nurse = db.query(User).filter(User.id == patient.assigned_nurse_id).first() if patient.assigned_nurse_id else None
+    plan = (
+        db.query(CarePlan)
+        .filter(CarePlan.patient_id == patient.id, CarePlan.status == "APPROVED")
+        .order_by(CarePlan.id.desc())
+        .first()
+    )
+    doctor_name = ""
+    if plan:
+        if plan.reviewed_by:
+            doc = db.query(User).filter(User.id == plan.reviewed_by).first()
+            doctor_name = doc.full_name if doc else ""
+        if not doctor_name:
+            try:
+                doctor_name = str((json.loads(plan.plan_json or "{}").get("follow_up") or {}).get("doctor") or "")
+            except json.JSONDecodeError:
+                pass
+    return {
+        "id": patient.id,
+        "care_patient_id": patient.care_patient_id,
+        "assigned_nurse_id": patient.assigned_nurse_id,
+        "assigned_nurse_name": nurse.full_name if nurse else "",
+        "treating_doctor_name": doctor_name,
+    }
+
+
+def _check_trends_access(db: Session, patient_id: int, user: User) -> Patient:
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    role = user.role.name
+    if role in ("admin", "doctor"):
+        return patient
+    if role == "nurse":
+        if patient.assigned_nurse_id != user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+        return patient
+    if role == "patient":
+        if patient.patient_user_id != user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+        return patient
+    if role == "family":
+        consent = (
+            db.query(FamilyConsent)
+            .filter(
+                FamilyConsent.patient_id == patient.id,
+                FamilyConsent.family_user_id == user.id,
+                FamilyConsent.is_active.is_(True),
+            )
+            .first()
+        )
+        if not consent:
+            raise HTTPException(status_code=403, detail="Family access has been revoked or not granted")
+        return patient
+    raise HTTPException(status_code=403, detail="Access denied")
+
+
+@app.get("/patients/{patient_id}/trends")
+def get_patient_trends(
+    patient_id: int,
+    user: User = Depends(require_roles("patient", "family", "nurse", "doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Return chronological vital trends, latest vs previous comparison, and clinical-rule summary."""
+    patient = _check_trends_access(db, patient_id, user)
+    visits = (
+        db.query(Visit)
+        .filter(Visit.patient_id == patient.id, Visit.status == "COMPLETED")
+        .order_by(Visit.visit_date.asc(), Visit.id.asc())
+        .all()
+    )
+    completed_reports: list[dict] = []
+    for v in visits:
+        rep = db.query(VisitReport).filter(VisitReport.visit_id == v.id).first()
+        if not rep:
+            continue
+        try:
+            completed_reports.append(_build_report_from_care(db, v, patient, rep))
+        except httpx.HTTPError:
+            continue
+
+    points = [_extract_trend_point(r) for r in completed_reports]
+    curr_rep = completed_reports[-1] if completed_reports else None
+    prev_rep = completed_reports[-2] if len(completed_reports) >= 2 else None
+    comparisons = build_vital_comparisons(db, curr_rep, prev_rep) if curr_rep else []
+    active_alerts = (
+        db.query(HealthAlert)
+        .filter(HealthAlert.patient_id == patient.id, HealthAlert.is_dismissed.is_(False))
+        .all()
+    )
+    summary_status, summary_text = build_health_analysis_summary(comparisons, active_alerts)
+    return {
+        "patient_id": patient.id,
+        "report_count": len(completed_reports),
+        "points": points,
+        "comparisons": comparisons,
+        "summary_status": summary_status,
+        "summary_text": summary_text,
+    }
+
+
+def _resolve_message_participants(db: Session, user: User, patient_id: int | None = None) -> tuple[Patient, User | None, User | None]:
+    role = user.role.name
+    if role == "patient":
+        patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+        if not patient:
+            raise HTTPException(status_code=403, detail="No linked patient record")
+        nurse = db.query(User).filter(User.id == patient.assigned_nurse_id).first() if patient.assigned_nurse_id else None
+        return patient, user, nurse
+    if role == "nurse":
+        if not patient_id:
+            raise HTTPException(status_code=400, detail="patient_id is required for nurse messages")
+        patient = db.query(Patient).filter(Patient.id == patient_id).first()
+        if not patient or patient.assigned_nurse_id != user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+        pat_user = db.query(User).filter(User.id == patient.patient_user_id).first() if patient.patient_user_id else None
+        return patient, pat_user, user
+    raise HTTPException(status_code=403, detail="Only patients and their assigned nurse can access messages")
+
+
+@app.get("/messages")
+def list_patient_nurse_messages(
+    patient_id: int | None = None,
+    user: User = Depends(require_roles("patient", "nurse")),
+    db: Session = Depends(get_db),
+):
+    """Fetch one-to-one messages between a patient and their assigned nurse."""
+    patient, pat_user, nurse = _resolve_message_participants(db, user, patient_id)
+    now = datetime.now(timezone.utc)
+    # Mark incoming messages addressed to the current user as read
+    (
+        db.query(PatientMessage)
+        .filter(
+            PatientMessage.patient_id == patient.id,
+            PatientMessage.recipient_user_id == user.id,
+            PatientMessage.is_read.is_(False),
+        )
+        .update({"is_read": True, "read_at": now}, synchronize_session=False)
+    )
+    db.commit()
+
+    rows = (
+        db.query(PatientMessage)
+        .filter(PatientMessage.patient_id == patient.id)
+        .order_by(PatientMessage.id.asc())
+        .limit(100)
+        .all()
+    )
+    return {
+        "patient_id": patient.id,
+        "patient_name": pat_user.full_name if pat_user else f"Patient #{patient.id}",
+        "assigned_nurse": {"id": nurse.id, "full_name": nurse.full_name} if nurse else None,
+        "messages": [
+            {
+                "id": m.id,
+                "patient_id": m.patient_id,
+                "sender_user_id": m.sender_user_id,
+                "recipient_user_id": m.recipient_user_id,
+                "is_mine": m.sender_user_id == user.id,
+                "body": m.body,
+                "is_read": m.is_read,
+                "read_at": m.read_at.isoformat() if m.read_at else None,
+                "created_at": m.created_at.isoformat(),
+            }
+            for m in rows
+        ],
+    }
+
+
+class SendMessageRequest(BaseModel):
+    body: str
+    patient_id: int | None = None
+
+
+@app.post("/messages", status_code=status.HTTP_201_CREATED)
+def send_patient_nurse_message(
+    req_body: SendMessageRequest,
+    request: Request,
+    user: User = Depends(require_roles("patient", "nurse")),
+    db: Session = Depends(get_db),
+):
+    """Send a message between a patient and their assigned nurse."""
+    text = (req_body.body or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
+    if len(text) > 2000:
+        raise HTTPException(status_code=400, detail="Message is too long (max 2000 characters)")
+
+    patient, pat_user, nurse = _resolve_message_participants(db, user, req_body.patient_id)
+    recipient = nurse if user.role.name == "patient" else pat_user
+    if not recipient:
+        raise HTTPException(status_code=400, detail="Recipient account is not linked yet")
+
+    msg = PatientMessage(
+        patient_id=patient.id,
+        sender_user_id=user.id,
+        recipient_user_id=recipient.id,
+        body=text,
+    )
+    db.add(msg)
+    _notify(db, recipient.id, f"New message from {user.full_name}: {text[:80]}")
+    db.commit()
+    db.refresh(msg)
+
+    log_audit(
+        db,
+        action="patient_message_sent",
+        user_id=user.id,
+        resource=f"patient:{patient.id}:message:{msg.id}",
+        details=f"to={recipient.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": msg.id,
+        "patient_id": msg.patient_id,
+        "sender_user_id": msg.sender_user_id,
+        "recipient_user_id": msg.recipient_user_id,
+        "is_mine": True,
+        "body": msg.body,
+        "is_read": msg.is_read,
+        "read_at": None,
+        "created_at": msg.created_at.isoformat(),
+    }
 
 
 @app.get("/family/me")

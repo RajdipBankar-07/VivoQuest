@@ -66,11 +66,10 @@ export async function syncMedicineNotifications(reminders: ReminderItem[]): Prom
       }
     }
 
-    // Group active medicine reminders by slot so we don't duplicate notifications
+    // Group active reminders by slot so we don't duplicate notifications
     const todayIso = new Date().toISOString().slice(0, 10);
     const bySlot: Record<string, ReminderItem[]> = {};
     for (const r of reminders) {
-      if (r.reminder_type && r.reminder_type !== "medicine") continue;
       if (r.end_date && r.end_date < todayIso) continue;
       const slot = (r.time_of_day || "").toLowerCase().trim();
       if (SLOT_HOURS[slot]) {
@@ -86,8 +85,8 @@ export async function syncMedicineNotifications(reminders: ReminderItem[]): Prom
       await Notifications.scheduleNotificationAsync({
         identifier: `vq-med-${slot}`,
         content: {
-          title: `${cfg.label} Medicine Reminder (${cfg.timeText})`,
-          body: `Time for: ${names}${extra}`,
+          title: `${cfg.label} Care & Medicine Reminder (${cfg.timeText})`,
+          body: `Scheduled: ${names}${extra}`,
           sound: true,
         },
         trigger: {

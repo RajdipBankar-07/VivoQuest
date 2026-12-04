@@ -5,6 +5,7 @@ import {
   Bell,
   Calendar,
   ChevronRight,
+  MessageCircle,
   Settings,
   ShoppingBag,
   Users,
@@ -13,6 +14,7 @@ import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { theme } from "../../theme";
 
 export type MoreDestination =
+  | "messages"
   | "alerts"
   | "notifications"
   | "schedule"
@@ -21,6 +23,7 @@ export type MoreDestination =
   | "settings";
 
 const MENU_ITEMS: { key: MoreDestination; title: string; subtitle: string }[] = [
+  { key: "messages", title: "Care Team Messages", subtitle: "Message your assigned home-care nurse" },
   { key: "alerts", title: "Health Alerts", subtitle: "Important care guidance & follow-up reminders" },
   { key: "notifications", title: "Notifications", subtitle: "Visit proposals, confirmations & updates" },
   { key: "schedule", title: "Schedule", subtitle: "Upcoming visits, completed visits & follow-up" },
@@ -32,6 +35,8 @@ const MENU_ITEMS: { key: MoreDestination; title: string; subtitle: string }[] = 
 function renderMenuIcon(key: MoreDestination) {
   const color = theme.colors.primary;
   switch (key) {
+    case "messages":
+      return <MessageCircle size={20} color={color} strokeWidth={2} />;
     case "alerts":
       return <AlertTriangle size={20} color={color} strokeWidth={2} />;
     case "notifications":

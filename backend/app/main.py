@@ -9,7 +9,7 @@ import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -35,6 +35,8 @@ from app.models import (
     Notification,
     Patient,
     PatientFile,
+    Product,
+    ProductClick,
     Reminder,
     Role,
     User,
@@ -43,6 +45,7 @@ from app.models import (
 )
 from app.reminders_util import backfill_approved_plan_reminders, create_reminders_for_plan
 from app.seed import seed_roles_and_admin
+from app.store_seed import seed_store_products
 from app.templates_seed import (
     evaluate_highlight,
     get_combined_fields_for_patient,
@@ -93,6 +96,7 @@ async def lifespan(_app: FastAPI):
         seed_roles_and_admin(db, hash_password)
         seed_care_templates(db)
         backfill_approved_plan_reminders(db)
+        seed_store_products(db)
     finally:
         db.close()
     yield
@@ -2928,3 +2932,189 @@ def doctor_add_note(
         "created_at": dn.created_at.isoformat(),
         "note": clean_note,
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 10: The Store (external seller links + click tracking)
+# ---------------------------------------------------------------------------
+
+STORE_CATEGORIES = ("Beds", "Chairs", "Nutrition", "Mobility", "Monitoring")
+
+
+class ProductCreateRequest(BaseModel):
+    name: str
+    short_description: str = ""
+    price_inr: int
+    category: str
+    image_url: str = ""
+    buy_link: str
+    seller_name: str = ""
+    is_active: bool = True
+
+
+class ProductUpdateRequest(BaseModel):
+    name: str | None = None
+    short_description: str | None = None
+    price_inr: int | None = None
+    category: str | None = None
+    image_url: str | None = None
+    buy_link: str | None = None
+    seller_name: str | None = None
+    is_active: bool | None = None
+
+
+def _serialize_product(p: Product, click_count: int | None = None) -> dict:
+    out = {
+        "id": p.id,
+        "name": p.name,
+        "short_description": p.short_description,
+        "price_inr": p.price_inr,
+        "category": p.category,
+        "image_url": p.image_url,
+        "buy_link": p.buy_link,
+        "seller_name": p.seller_name,
+        "is_active": p.is_active,
+        "created_at": p.created_at.isoformat(),
+    }
+    if click_count is not None:
+        out["click_count"] = click_count
+    return out
+
+
+@app.get("/store/products")
+def list_store_products(
+    category: str | None = None,
+    _user: User = Depends(require_roles("patient", "family", "admin")),
+    db: Session = Depends(get_db),
+):
+    """List active store products (accessible to patient, family, admin only)."""
+    q = db.query(Product).filter(Product.is_active.is_(True))
+    if category and category.strip() and category.strip().lower() != "all":
+        q = q.filter(func.lower(Product.category) == category.strip().lower())
+    rows = q.order_by(Product.id.asc()).all()
+    return [_serialize_product(p) for p in rows]
+
+
+@app.post("/store/products/{product_id}/click")
+def track_store_product_click(
+    product_id: int,
+    user: User = Depends(require_roles("patient", "family", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Record a Buy click for an active product and return the seller link."""
+    product = db.query(Product).filter(Product.id == product_id, Product.is_active.is_(True)).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    db.add(ProductClick(product_id=product.id, user_id=user.id))
+    db.commit()
+    return {"ok": True, "product_id": product.id, "buy_link": product.buy_link}
+
+
+@app.get("/admin/store/products")
+def admin_list_store_products(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: list all store products (including hidden) with click counts."""
+    counts = dict(
+        db.query(ProductClick.product_id, func.count(ProductClick.id))
+        .group_by(ProductClick.product_id)
+        .all()
+    )
+    rows = db.query(Product).order_by(Product.id.desc()).all()
+    return [_serialize_product(p, click_count=int(counts.get(p.id, 0))) for p in rows]
+
+
+@app.post("/admin/store/products", status_code=status.HTTP_201_CREATED)
+def admin_create_store_product(
+    body: ProductCreateRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: create a store product (buy_link must start with https://)."""
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Product name is required")
+    if body.price_inr <= 0:
+        raise HTTPException(status_code=400, detail="Price must be greater than 0")
+    buy_link = body.buy_link.strip()
+    if not buy_link.startswith("https://"):
+        raise HTTPException(status_code=400, detail="Buy link must start with https://")
+
+    p = Product(
+        name=name,
+        short_description=body.short_description.strip(),
+        price_inr=body.price_inr,
+        category=body.category.strip() or "Monitoring",
+        image_url=body.image_url.strip(),
+        buy_link=buy_link,
+        seller_name=body.seller_name.strip(),
+        is_active=body.is_active,
+    )
+    db.add(p)
+    db.commit()
+    db.refresh(p)
+
+    log_audit(
+        db,
+        action="product_created",
+        user_id=admin.id,
+        resource=f"product:{p.id}",
+        details=f"name={p.name}, category={p.category}, price_inr={p.price_inr}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_product(p, click_count=0)
+
+
+@app.put("/admin/store/products/{product_id}")
+def admin_update_store_product(
+    product_id: int,
+    body: ProductUpdateRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: edit or hide/show a store product."""
+    p = db.query(Product).filter(Product.id == product_id).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    if body.name is not None:
+        if not body.name.strip():
+            raise HTTPException(status_code=400, detail="Product name cannot be empty")
+        p.name = body.name.strip()
+    if body.short_description is not None:
+        p.short_description = body.short_description.strip()
+    if body.price_inr is not None:
+        if body.price_inr <= 0:
+            raise HTTPException(status_code=400, detail="Price must be greater than 0")
+        p.price_inr = body.price_inr
+    if body.category is not None:
+        p.category = body.category.strip() or p.category
+    if body.image_url is not None:
+        p.image_url = body.image_url.strip()
+    if body.buy_link is not None:
+        link = body.buy_link.strip()
+        if not link.startswith("https://"):
+            raise HTTPException(status_code=400, detail="Buy link must start with https://")
+        p.buy_link = link
+    if body.seller_name is not None:
+        p.seller_name = body.seller_name.strip()
+    if body.is_active is not None:
+        p.is_active = body.is_active
+
+    p.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(p)
+
+    click_count = db.query(ProductClick).filter(ProductClick.product_id == p.id).count()
+    log_audit(
+        db,
+        action="product_updated",
+        user_id=admin.id,
+        resource=f"product:{p.id}",
+        details=f"is_active={p.is_active}, price_inr={p.price_inr}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_product(p, click_count=click_count)

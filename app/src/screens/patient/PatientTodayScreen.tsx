@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { Linking, RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { fetchReminders, fetchVisits, markReminderDone, ReminderItem, Visit } from "../../api";
+import { WEB_BASE_URL } from "../../config";
 import { styles } from "../../styles";
 
 export default function PatientTodayScreen({
@@ -87,6 +88,12 @@ export default function PatientTodayScreen({
         </TouchableOpacity>
         <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={onOpenNotifications}>
           <Text style={styles.buttonSecondaryText}>Alerts</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.buttonSecondary, { flex: 1 }]}
+          onPress={() => Linking.openURL(`${WEB_BASE_URL}/store`)}
+        >
+          <Text style={styles.buttonSecondaryText}>Store</Text>
         </TouchableOpacity>
         <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={onLogout}>
           <Text style={styles.buttonSecondaryText}>Logout</Text>

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { Linking, RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { WEB_BASE_URL } from "../../config";
 import {
   fetchFamilyMe,
   fetchReminders,
@@ -92,6 +93,12 @@ export default function FamilyVisitsScreen({
             <Text style={styles.buttonText}>My Plan</Text>
           </TouchableOpacity>
         )}
+        <TouchableOpacity
+          style={[styles.buttonSecondary, { flex: 1 }]}
+          onPress={() => Linking.openURL(`${WEB_BASE_URL}/store`)}
+        >
+          <Text style={styles.buttonSecondaryText}>Store</Text>
+        </TouchableOpacity>
         <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={onLogout}>
           <Text style={styles.buttonSecondaryText}>Logout</Text>
         </TouchableOpacity>

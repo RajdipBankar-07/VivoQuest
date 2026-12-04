@@ -129,6 +129,9 @@ export default function AdminPage() {
           <Link href="/admin/visits">
             <button type="button" className="secondary">All Visits</button>
           </Link>
+          <Link href="/admin/store">
+            <button type="button" className="secondary">Manage Store</button>
+          </Link>
           <button type="button" className="secondary" onClick={handleLogout}>
             Logout
           </button>

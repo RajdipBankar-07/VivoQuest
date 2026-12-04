@@ -133,9 +133,14 @@ export default function FamilyPage() {
             {patientName ? `Viewing visits and completed reports for ${patientName}` : "Read-only access"}
           </div>
         </div>
-        <button type="button" className="secondary" onClick={handleLogout}>
-          Logout
-        </button>
+        <div className="row">
+          <button type="button" className="secondary" onClick={() => router.push("/store")}>
+            Store
+          </button>
+          <button type="button" className="secondary" onClick={handleLogout}>
+            Logout
+          </button>
+        </div>
       </div>
 
       {error && <div className="error">{error}</div>}

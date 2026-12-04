@@ -294,9 +294,14 @@ export default function PatientPage() {
           <h1>Patient Portal</h1>
           <div className="muted">Visits, reminders, approved plan, reports, and family consent</div>
         </div>
-        <button type="button" className="secondary" onClick={handleLogout}>
-          Logout
-        </button>
+        <div className="row">
+          <button type="button" className="secondary" onClick={() => router.push("/store")}>
+            Store
+          </button>
+          <button type="button" className="secondary" onClick={handleLogout}>
+            Logout
+          </button>
+        </div>
       </div>
 
       {error && <div className="error">{error}</div>}

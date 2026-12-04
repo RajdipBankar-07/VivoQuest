@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import SectionErrorBoundary from "@/components/SectionErrorBoundary";
 import VisitReportCard from "@/components/VisitReportCard";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -14,6 +15,7 @@ interface VisitItem {
   nurse_name: string;
   nurse_accepted: boolean;
   patient_accepted: boolean;
+  completed_at?: string | null;
   change_reason: string;
 }
 
@@ -380,7 +382,13 @@ export default function PatientPage() {
                     {v.visit_date} at {v.visit_time}
                   </td>
                   <td>{v.nurse_name || "-"}</td>
-                  <td><strong>{v.status}</strong></td>
+                  <td>
+                    <strong>
+                      {v.status === "COMPLETED"
+                        ? `Completed${v.completed_at ? ` (${new Date(v.completed_at).toLocaleDateString()})` : ""}`
+                        : v.status}
+                    </strong>
+                  </td>
                   <td>
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                       {v.status !== "COMPLETED" && v.status !== "CANCELLED" && v.status !== "UNASSIGNED" && (
@@ -435,19 +443,21 @@ export default function PatientPage() {
         )}
       </div>
 
-      <div className="card">
-        <h2>Approved Care Plan</h2>
-        {plans.length === 0 ? (
-          <div className="muted">No approved care plan yet.</div>
-        ) : (
-          <div>
-            <div><strong>Visits:</strong> {plans[0].plan.visits?.pattern}</div>
-            <div style={{ marginTop: 6 }}>
-              <strong>Follow-up:</strong> {plans[0].plan.follow_up?.date} with {plans[0].plan.follow_up?.doctor}
+      <SectionErrorBoundary title="Approved Care Plan">
+        <div className="card">
+          <h2>Approved Care Plan</h2>
+          {plans.length === 0 || !plans[0]?.plan ? (
+            <div className="muted">No approved care plan yet.</div>
+          ) : (
+            <div>
+              <div><strong>Visits:</strong> {plans[0]?.plan?.visits?.pattern || "—"}</div>
+              <div style={{ marginTop: 6 }}>
+                <strong>Follow-up:</strong> {plans[0]?.plan?.follow_up?.date || "—"} with {plans[0]?.plan?.follow_up?.doctor || "—"}
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      </SectionErrorBoundary>
 
       <div className="card">
         <h2>Family Members ({family.length}/6)</h2>

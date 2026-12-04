@@ -23,12 +23,14 @@ interface PlanDetail {
   template_ids: number[];
   status: string;
   rejection_reason: string;
+  approved_by_name?: string;
+  reviewed_at?: string | null;
   care_document_id: string | null;
   plan: {
-    visits: { pattern: string; dates: string[] };
-    medicines: MedicineItem[];
-    nutrition_advice: string[];
-    follow_up: { date: string; doctor: string; notes?: string };
+    visits?: { pattern?: string; dates?: string[] };
+    medicines?: MedicineItem[];
+    nutrition_advice?: string[];
+    follow_up?: { date?: string; doctor?: string; notes?: string };
   };
 }
 
@@ -271,73 +273,112 @@ export default function DoctorPlanReviewPage() {
         </div>
 
         <div className="card">
-          <h2>Care Plan ({detail?.status})</h2>
-          <label>Visit Pattern</label>
-          <input value={visitPattern} onChange={(e) => setVisitPattern(e.target.value)} disabled={!isDraft} />
-
-          <label>Visit Dates (comma separated)</label>
-          <input value={visitDates} onChange={(e) => setVisitDates(e.target.value)} disabled={!isDraft} />
-
-          <label>Medicines</label>
-          {medicines.map((m, i) => (
-            <div key={i} className="grid" style={{ gap: 8, marginBottom: 8 }}>
-              <input placeholder="Name" value={m.name} onChange={(e) => updateMed(i, "name", e.target.value)} disabled={!isDraft} />
-              <input placeholder="Dose" value={m.dose} onChange={(e) => updateMed(i, "dose", e.target.value)} disabled={!isDraft} />
-              <input placeholder="Timing" value={m.timing} onChange={(e) => updateMed(i, "timing", e.target.value)} disabled={!isDraft} />
-              <input placeholder="Duration" value={m.duration} onChange={(e) => updateMed(i, "duration", e.target.value)} disabled={!isDraft} />
-            </div>
-          ))}
-          {isDraft && (
-            <button
-              type="button"
-              className="secondary"
-              style={{ marginBottom: 14 }}
-              onClick={() => setMedicines([...medicines, { name: "", dose: "", timing: "", duration: "" }])}
-            >
-              + Add Medicine
-            </button>
-          )}
-
-          <label>Nutrition Advice (one per line)</label>
-          <textarea rows={4} value={nutritionText} onChange={(e) => setNutritionText(e.target.value)} disabled={!isDraft} />
-
-          <div className="grid">
+          <h2>Care Plan ({detail?.status || "—"})</h2>
+          {!isDraft ? (
             <div>
-              <label>Follow-up Date</label>
-              <input value={followUpDate} onChange={(e) => setFollowUpDate(e.target.value)} disabled={!isDraft} />
-            </div>
-            <div>
-              <label>Follow-up Doctor</label>
-              <input value={followUpDoctor} onChange={(e) => setFollowUpDoctor(e.target.value)} disabled={!isDraft} />
-            </div>
-          </div>
+              <p className="muted" style={{ marginBottom: 12 }}>
+                <strong>{detail?.status}</strong>
+                {detail?.approved_by_name ? ` by ${detail.approved_by_name}` : ""}
+                {detail?.reviewed_at ? ` on ${new Date(detail.reviewed_at).toLocaleString()}` : ""}
+                {detail?.rejection_reason ? ` — Reason: ${detail.rejection_reason}` : ""}
+              </p>
 
-          <div style={{ marginBottom: 16 }}>
-            <label>Visit Form Care Templates</label>
-            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 8 }}>
-              {templates.map((t) => (
-                <label key={t.id} style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
-                  <input
-                    type="checkbox"
-                    checked={selectedTemplateIds.includes(t.id)}
-                    onChange={(e) =>
-                      setSelectedTemplateIds((prev) =>
-                        e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id)
-                      )
-                    }
-                    style={{ width: "auto", marginBottom: 0 }}
-                  />
-                  {t.name}
-                </label>
-              ))}
-            </div>
-            <button type="button" className="secondary" disabled={busy} onClick={handleSaveTemplates}>
-              {busy ? "Please wait..." : "Save Care Templates"}
-            </button>
-          </div>
+              <p><strong>Visit Pattern:</strong> {visitPattern || "—"}</p>
+              <p><strong>Visit Dates:</strong> {visitDates || "—"}</p>
 
-          {isDraft ? (
+              <h3 style={{ marginTop: 14 }}>Medicines</h3>
+              {medicines.length === 0 ? (
+                <div className="muted">No medicines listed.</div>
+              ) : (
+                <ul style={{ paddingLeft: 20, marginTop: 6 }}>
+                  {medicines.map((m, i) => (
+                    <li key={i}>
+                      <strong>{m.name}</strong> {m.dose ? `— ${m.dose}` : ""} {m.timing ? `(${m.timing})` : ""}{" "}
+                      {m.duration ? `[${m.duration}]` : ""}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <h3 style={{ marginTop: 14 }}>Nutrition Advice</h3>
+              {nutritionText.trim() ? (
+                <ul style={{ paddingLeft: 20, marginTop: 6 }}>
+                  {nutritionText.split("\n").filter(Boolean).map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="muted">No nutrition advice listed.</div>
+              )}
+
+              <p style={{ marginTop: 14 }}>
+                <strong>Follow-up:</strong> {followUpDate || "—"} {followUpDoctor ? `with ${followUpDoctor}` : ""}
+              </p>
+            </div>
+          ) : (
             <>
+              <label>Visit Pattern</label>
+              <input value={visitPattern} onChange={(e) => setVisitPattern(e.target.value)} />
+
+              <label>Visit Dates (comma separated)</label>
+              <input value={visitDates} onChange={(e) => setVisitDates(e.target.value)} />
+
+              <label>Medicines</label>
+              {medicines.map((m, i) => (
+                <div key={i} className="grid" style={{ gap: 8, marginBottom: 8 }}>
+                  <input placeholder="Name" value={m.name} onChange={(e) => updateMed(i, "name", e.target.value)} />
+                  <input placeholder="Dose" value={m.dose} onChange={(e) => updateMed(i, "dose", e.target.value)} />
+                  <input placeholder="Timing" value={m.timing} onChange={(e) => updateMed(i, "timing", e.target.value)} />
+                  <input placeholder="Duration" value={m.duration} onChange={(e) => updateMed(i, "duration", e.target.value)} />
+                </div>
+              ))}
+              <button
+                type="button"
+                className="secondary"
+                style={{ marginBottom: 14 }}
+                onClick={() => setMedicines([...medicines, { name: "", dose: "", timing: "", duration: "" }])}
+              >
+                + Add Medicine
+              </button>
+
+              <label>Nutrition Advice (one per line)</label>
+              <textarea rows={4} value={nutritionText} onChange={(e) => setNutritionText(e.target.value)} />
+
+              <div className="grid">
+                <div>
+                  <label>Follow-up Date</label>
+                  <input value={followUpDate} onChange={(e) => setFollowUpDate(e.target.value)} />
+                </div>
+                <div>
+                  <label>Follow-up Doctor</label>
+                  <input value={followUpDoctor} onChange={(e) => setFollowUpDoctor(e.target.value)} />
+                </div>
+              </div>
+
+              <div style={{ marginBottom: 16 }}>
+                <label>Visit Form Care Templates</label>
+                <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 8 }}>
+                  {templates.map((t) => (
+                    <label key={t.id} style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
+                      <input
+                        type="checkbox"
+                        checked={selectedTemplateIds.includes(t.id)}
+                        onChange={(e) =>
+                          setSelectedTemplateIds((prev) =>
+                            e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id)
+                          )
+                        }
+                        style={{ width: "auto", marginBottom: 0 }}
+                      />
+                      {t.name}
+                    </label>
+                  ))}
+                </div>
+                <button type="button" className="secondary" disabled={busy} onClick={handleSaveTemplates}>
+                  {busy ? "Please wait..." : "Save Care Templates"}
+                </button>
+              </div>
+
               <div style={{ display: "flex", gap: 10, marginBottom: 16 }}>
                 <button type="button" className="secondary" disabled={busy} onClick={handleSave}>
                   {busy ? "Please wait..." : "Save Edits"}
@@ -361,11 +402,6 @@ export default function DoctorPlanReviewPage() {
                 {busy ? "Please wait..." : "Reject Plan"}
               </button>
             </>
-          ) : (
-            <div className="muted">
-              Status: <strong>{detail?.status}</strong>
-              {detail?.rejection_reason ? ` — Reason: ${detail.rejection_reason}` : ""}
-            </div>
           )}
         </div>
       </div>

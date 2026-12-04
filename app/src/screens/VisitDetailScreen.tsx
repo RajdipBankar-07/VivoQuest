@@ -24,8 +24,10 @@ export default function VisitDetailScreen({
   const [error, setError] = useState("");
 
   const todayStr = new Date().toISOString().slice(0, 10);
-  const canAcceptOrPropose =
+  const isLocked = visit.status === "COMPLETED" || visit.status === "CANCELLED" || visit.status === "UNASSIGNED";
+  const canAccept =
     visit.status === "PROPOSED" || visit.status === "PATIENT_ACCEPTED" || visit.status === "NURSE_ACCEPTED";
+  const canPropose = !isLocked;
   const canOpenForm = visit.status === "CONFIRMED" && todayStr >= visit.visit_date;
 
   async function handleAccept() {
@@ -76,16 +78,20 @@ export default function VisitDetailScreen({
           Date: {visit.visit_date} | Time: {visit.visit_time}
         </Text>
         <View style={styles.badge}>
-          <Text style={styles.badgeText}>Status: {visit.status}</Text>
+          <Text style={styles.badgeText}>
+            {visit.status === "COMPLETED"
+              ? `Completed${visit.completed_at ? ` (${new Date(visit.completed_at).toLocaleDateString()})` : ""}`
+              : `Status: ${visit.status}`}
+          </Text>
         </View>
         {visit.change_reason ? (
           <Text style={[styles.subtitle, { marginTop: 10 }]}>Note: {visit.change_reason}</Text>
         ) : null}
       </View>
 
-      {canAcceptOrPropose ? (
+      {canPropose ? (
         <View style={styles.card}>
-          {!visit.nurse_accepted && (
+          {canAccept && !visit.nurse_accepted && (
             <TouchableOpacity style={styles.button} onPress={handleAccept} disabled={busy}>
               <Text style={styles.buttonText}>{busy ? "Please wait..." : "Accept Visit"}</Text>
             </TouchableOpacity>

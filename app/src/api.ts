@@ -21,6 +21,7 @@ export interface Visit {
   status: string;
   nurse_accepted: boolean;
   patient_accepted: boolean;
+  completed_at?: string | null;
   change_reason: string;
 }
 

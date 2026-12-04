@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import SectionErrorBoundary from "@/components/SectionErrorBoundary";
 import VisitReportCard from "@/components/VisitReportCard";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -182,18 +183,24 @@ export default function FamilyPage() {
       )}
 
       {canViewPlan && plans.length > 0 && (
-        <div className="card">
-          <h2>Approved Care Plan</h2>
-          <div className="muted" style={{ marginBottom: 8 }}>
-            Approved by {plans[0].approved_by_name || "Doctor"} on{" "}
-            {plans[0].reviewed_at ? new Date(plans[0].reviewed_at).toLocaleDateString() : "-"}
-          </div>
-          {plans[0].plan.medicines.map((m, i) => (
-            <div key={i}>
-              <strong>{m.name}</strong> — {m.dose}, {m.timing} ({m.duration})
+        <SectionErrorBoundary title="Approved Care Plan">
+          <div className="card">
+            <h2>Approved Care Plan</h2>
+            <div className="muted" style={{ marginBottom: 8 }}>
+              Approved by {plans[0]?.approved_by_name || "Doctor"} on{" "}
+              {plans[0]?.reviewed_at ? new Date(plans[0].reviewed_at).toLocaleDateString() : "-"}
             </div>
-          ))}
-        </div>
+            {(Array.isArray(plans[0]?.plan?.medicines) ? plans[0].plan.medicines : []).length === 0 ? (
+              <div className="muted">No medicines listed.</div>
+            ) : (
+              (plans[0]?.plan?.medicines || []).map((m, i) => (
+                <div key={i}>
+                  <strong>{m.name || "Medicine"}</strong> — {m.dose || "—"}, {m.timing || "—"} ({m.duration || "—"})
+                </div>
+              ))
+            )}
+          </div>
+        </SectionErrorBoundary>
       )}
 
       <div className="card">

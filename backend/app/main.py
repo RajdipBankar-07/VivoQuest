@@ -826,7 +826,10 @@ def doctor_edit_plan(
     if not row:
         raise HTTPException(status_code=404, detail="Plan not found")
     if row.status != "DRAFT":
-        raise HTTPException(status_code=400, detail="Only DRAFT plans can be edited")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Plan is {row.status} and cannot be edited",
+        )
 
     row.plan_json = json.dumps(body.model_dump())
     row.updated_at = datetime.now(timezone.utc)
@@ -1270,8 +1273,13 @@ def accept_visit(
         raise HTTPException(status_code=404, detail="Visit not found")
 
     patient = _check_visit_actor(db, visit, user)
-    if visit.status in ("UNASSIGNED", "CANCELLED", "COMPLETED"):
-        raise HTTPException(status_code=400, detail=f"Cannot accept visit in status {visit.status}")
+    if visit.status in ("COMPLETED", "CANCELLED"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Visit is {visit.status} and cannot be accepted",
+        )
+    if visit.status == "UNASSIGNED":
+        raise HTTPException(status_code=400, detail="Cannot accept visit in status UNASSIGNED")
 
     if user.role.name == "nurse" and visit.nurse_accepted:
         return _serialize_visit(db, visit)
@@ -1322,8 +1330,13 @@ def propose_visit_time(
         raise HTTPException(status_code=404, detail="Visit not found")
 
     patient = _check_visit_actor(db, visit, user)
-    if visit.status in ("UNASSIGNED", "CANCELLED", "COMPLETED"):
-        raise HTTPException(status_code=400, detail=f"Cannot reschedule visit in status {visit.status}")
+    if visit.status in ("COMPLETED", "CANCELLED"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Visit is {visit.status} and cannot be rescheduled",
+        )
+    if visit.status == "UNASSIGNED":
+        raise HTTPException(status_code=400, detail="Cannot reschedule visit in status UNASSIGNED")
     if not body.reason.strip():
         raise HTTPException(status_code=400, detail="Reason for time change is required")
 

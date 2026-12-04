@@ -111,7 +111,11 @@ export default function PatientVisitsScreen({
                 Nurse: {v.nurse_name || "Unassigned"}
               </Text>
               <View style={styles.badge}>
-                <Text style={styles.badgeText}>{v.status}</Text>
+                <Text style={styles.badgeText}>
+                  {v.status === "COMPLETED"
+                    ? `Completed${v.completed_at ? ` (${new Date(v.completed_at).toLocaleDateString()})` : ""}`
+                    : v.status}
+                </Text>
               </View>
 
               {canAct && (

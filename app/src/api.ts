@@ -67,13 +67,42 @@ export interface ApprovedPlanItem {
   };
 }
 
+export interface CareTemplateField {
+  key: string;
+  label: string;
+  type: "number" | "yes_no" | "choice" | "scale" | "text";
+  unit?: string;
+  choices?: string[];
+  min?: number;
+  max?: number;
+  required?: boolean;
+  highlight_rule?: {
+    op: string;
+    value: string | number | boolean;
+  };
+}
+
+export interface VisitFormConfig {
+  patient_id: number;
+  templates: { id: number; slug?: string; name: string; description: string }[];
+  fields: CareTemplateField[];
+}
+
+export function fetchVisitForm(
+  token: string,
+  patientId: number
+): Promise<VisitFormConfig> {
+  return apiFetch(`/patients/${patientId}/visit-form`, token);
+}
+
 export interface VisitReportData {
   visit_id: number;
   patient_id: number;
   visit_date: string;
   visit_time: string;
   nurse_name: string;
-  vitals: { name: string; value: string; unit: string }[];
+  vitals: { name: string; value: string; unit: string; highlight?: boolean }[];
+  answers?: { key: string; label: string; value: string; highlight?: boolean }[];
   notes: string;
   photo_urls: string[];
 }
@@ -162,33 +191,52 @@ export async function submitVisitReport(
   token: string,
   visitId: number,
   form: {
-    bp_systolic: string;
-    bp_diastolic: string;
-    pulse: string;
-    weight: string;
-    blood_sugar: string;
-    spo2: string;
-    temperature: string;
+    answers?: Record<string, string | number>;
+    bp_systolic?: string;
+    bp_diastolic?: string;
+    pulse?: string;
+    weight?: string;
+    blood_sugar?: string;
+    spo2?: string;
+    temperature?: string;
     temperature_unit: "F" | "C";
     notes: string;
     photos: { file_name: string; content_type: string; data_base64: string }[];
   }
 ) {
+  const payload: Record<string, unknown> = {
+    temperature_unit: form.temperature_unit,
+    notes: form.notes,
+    photos: form.photos,
+  };
+  if (form.answers) {
+    payload.answers = form.answers;
+  }
+  if (form.bp_systolic !== undefined && form.bp_systolic !== "") {
+    payload.bp_systolic = Number(form.bp_systolic);
+  }
+  if (form.bp_diastolic !== undefined && form.bp_diastolic !== "") {
+    payload.bp_diastolic = Number(form.bp_diastolic);
+  }
+  if (form.pulse !== undefined && form.pulse !== "") {
+    payload.pulse = Number(form.pulse);
+  }
+  if (form.weight !== undefined && form.weight !== "") {
+    payload.weight = Number(form.weight);
+  }
+  if (form.blood_sugar !== undefined && form.blood_sugar !== "") {
+    payload.blood_sugar = Number(form.blood_sugar);
+  }
+  if (form.spo2 !== undefined && form.spo2 !== "") {
+    payload.spo2 = Number(form.spo2);
+  }
+  if (form.temperature !== undefined && form.temperature !== "") {
+    payload.temperature = Number(form.temperature);
+  }
   return apiFetch(`/visits/${visitId}/report-json`, token, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      bp_systolic: Number(form.bp_systolic),
-      bp_diastolic: Number(form.bp_diastolic),
-      pulse: Number(form.pulse),
-      weight: Number(form.weight),
-      blood_sugar: Number(form.blood_sugar),
-      spo2: Number(form.spo2),
-      temperature: Number(form.temperature),
-      temperature_unit: form.temperature_unit,
-      notes: form.notes,
-      photos: form.photos,
-    }),
+    body: JSON.stringify(payload),
   });
 }
 

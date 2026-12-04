@@ -61,12 +61,45 @@ export default function ReportDetailScreen({
                 }}
               >
                 <Text style={{ fontSize: 16, color: "#374151" }}>{v.name}</Text>
-                <Text style={{ fontSize: 20, fontWeight: "700", color: "#111827" }}>
+                <Text
+                  style={{
+                    fontSize: 20,
+                    fontWeight: "700",
+                    color: v.highlight ? "#B91C1C" : "#111827",
+                  }}
+                >
                   {v.value} {v.unit}
                 </Text>
               </View>
             ))}
           </View>
+
+          {report.answers && report.answers.length > 0 && (
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Care Checks</Text>
+              {report.answers.map((a, idx) => (
+                <View
+                  key={a.key || idx}
+                  style={{
+                    paddingVertical: 8,
+                    borderBottomWidth: idx < report.answers!.length - 1 ? 1 : 0,
+                    borderBottomColor: "#E5E7EB",
+                  }}
+                >
+                  <Text style={{ fontSize: 16, color: "#374151" }}>{a.label}</Text>
+                  <Text
+                    style={{
+                      fontSize: 20,
+                      fontWeight: "700",
+                      color: a.highlight ? "#B91C1C" : "#111827",
+                    }}
+                  >
+                    {a.value}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
 
           <View style={styles.card}>
             <Text style={styles.sectionTitle}>Nurse Notes</Text>

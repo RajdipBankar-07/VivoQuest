@@ -27,6 +27,7 @@ from app.extractor import extract_plan
 from app.models import (
     AuditLog,
     CarePlan,
+    CareTemplate,
     FamilyConsent,
     Notification,
     Patient,
@@ -39,6 +40,11 @@ from app.models import (
 )
 from app.reminders_util import backfill_approved_plan_reminders, create_reminders_for_plan
 from app.seed import seed_roles_and_admin
+from app.templates_seed import (
+    evaluate_highlight,
+    get_combined_fields_for_patient,
+    seed_care_templates,
+)
 
 
 def _ensure_patient_columns() -> None:
@@ -54,6 +60,7 @@ def _ensure_patient_columns() -> None:
         "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_tick_reminders BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS time_of_day VARCHAR(64) NOT NULL DEFAULT ''",
         "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS end_date VARCHAR(16)",
+        "ALTER TABLE patients ADD COLUMN IF NOT EXISTS template_ids_json TEXT NOT NULL DEFAULT '[]'",
     ]
     with engine.begin() as conn:
         for stmt in stmts:
@@ -80,6 +87,7 @@ async def lifespan(_app: FastAPI):
     db = SessionLocal()
     try:
         seed_roles_and_admin(db, hash_password)
+        seed_care_templates(db)
         backfill_approved_plan_reminders(db)
     finally:
         db.close()
@@ -382,6 +390,7 @@ def get_patient_detail(
         "price_per_visit": row.price_per_visit,
         "total_price": row.total_price,
         "visit_count": visit_count,
+        "template_ids": json.loads(row.template_ids_json or "[]"),
         "name": care_data.get("name", ""),
         "sex": care_data.get("gender", ""),
         "year_of_birth": care_data.get("year_of_birth"),
@@ -743,10 +752,11 @@ def doctor_get_plan(
         except httpx.HTTPError:
             patient_name = f"Patient #{patient.id}"
 
-    data = _serialize_plan(row)
+    data = _serialize_plan(row, db)
     data["patient_name"] = patient_name
     data["file_name"] = file_row.file_name if file_row else ""
     data["file_mime_type"] = file_row.mime_type if file_row else ""
+    data["template_ids"] = json.loads(patient.template_ids_json or "[]") if patient else []
     return data
 
 
@@ -1564,16 +1574,224 @@ class PhotoBase64Item(BaseModel):
 
 
 class SubmitReportJsonRequest(BaseModel):
-    bp_systolic: int
-    bp_diastolic: int
-    pulse: int
-    weight: float
-    blood_sugar: float
-    spo2: int
-    temperature: float
+    bp_systolic: int | None = None
+    bp_diastolic: int | None = None
+    pulse: int | None = None
+    weight: float | None = None
+    blood_sugar: float | None = None
+    spo2: int | None = None
+    temperature: float | None = None
     temperature_unit: str = "F"
     notes: str = ""
+    answers: dict | None = None
     photos: list[PhotoBase64Item] = []
+
+
+def _validate_and_save_dynamic_report(
+    db: Session,
+    visit_id: int,
+    user: User,
+    request: Request,
+    answers: dict,
+    temperature_unit: str,
+    notes: str,
+    photo_payloads: list[tuple[str, bytes]],
+) -> dict:
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the assigned nurse can submit this visit report")
+    if visit.status != "CONFIRMED":
+        raise HTTPException(status_code=400, detail="Visit must be CONFIRMED before submitting a report")
+
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    _, fields = get_combined_fields_for_patient(db, patient)
+    temp_unit = (temperature_unit or "F").strip().upper().lstrip("°")
+    if temp_unit not in ("F", "C"):
+        raise HTTPException(status_code=400, detail="Temperature unit must be F or C")
+
+    cleaned: dict = {}
+    for f in fields:
+        key = f["key"]
+        label = f["label"]
+        ftype = f["type"]
+        val = answers.get(key)
+        is_empty = val is None or str(val).strip() == ""
+        if f.get("required") and is_empty:
+            raise HTTPException(status_code=400, detail=f"{label} is required")
+        if is_empty:
+            continue
+
+        if ftype in ("number", "scale"):
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail=f"{label} must be a number")
+            if key == "temperature":
+                if temp_unit == "F" and not (85 <= num <= 112):
+                    raise HTTPException(status_code=400, detail="Body temperature must be between 85 and 112 °F")
+                if temp_unit == "C" and not (30 <= num <= 45):
+                    raise HTTPException(status_code=400, detail="Body temperature must be between 30 and 45 °C")
+            else:
+                fmin = f.get("min")
+                fmax = f.get("max")
+                if fmin is not None and num < fmin:
+                    raise HTTPException(status_code=400, detail=f"{label} must be at least {fmin}")
+                if fmax is not None and num > fmax:
+                    raise HTTPException(status_code=400, detail=f"{label} must be at most {fmax}")
+            cleaned[key] = int(num) if ftype == "scale" or key in ("bp_systolic", "bp_diastolic", "pulse", "spo2") else num
+        elif ftype == "yes_no":
+            sval = str(val).strip().lower()
+            if sval not in ("yes", "no"):
+                raise HTTPException(status_code=400, detail=f"{label} must be yes or no")
+            cleaned[key] = sval
+        elif ftype == "choice":
+            sval = str(val).strip()
+            choices = f.get("choices") or []
+            if sval not in choices:
+                raise HTTPException(status_code=400, detail=f"{label} must be one of: {', '.join(choices)}")
+            cleaned[key] = sval
+        else:
+            cleaned[key] = str(val).strip()
+
+    if "bp_systolic" in cleaned and "bp_diastolic" in cleaned:
+        if cleaned["bp_diastolic"] >= cleaned["bp_systolic"]:
+            raise HTTPException(status_code=400, detail="BP diastolic must be lower than BP systolic")
+
+    ucum_temp = {"code": "[degF]", "display": "°F"} if temp_unit == "F" else {"code": "Cel", "display": "°C"}
+    standard_keys = {"bp_systolic", "bp_diastolic", "pulse", "temperature", "spo2", "weight", "blood_sugar"}
+
+    try:
+        if not visit.care_encounter_id:
+            enc = care_client.create_encounter(patient.care_patient_id)
+            visit.care_encounter_id = str(enc["id"])
+            db.commit()
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        vital_cat = {
+            "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+            "code": "vital-signs",
+            "display": "Vital Signs",
+        }
+        obs_specs = []
+        if "bp_systolic" in cleaned and "bp_diastolic" in cleaned:
+            obs_specs.append(
+                {
+                    "encounter": visit.care_encounter_id,
+                    "status": "final",
+                    "category": vital_cat,
+                    "main_code": {"system": "http://loinc.org", "code": "85354-9", "display": "Blood pressure panel"},
+                    "effective_datetime": now_iso,
+                    "value_type": "string",
+                    "value": {"value": f"{cleaned['bp_systolic']}/{cleaned['bp_diastolic']} mmHg"},
+                    "component": [
+                        {
+                            "code": {"system": "http://loinc.org", "code": "8480-6", "display": "Systolic blood pressure"},
+                            "value": {"value": str(cleaned["bp_systolic"]), "unit": {"system": "http://unitsofmeasure.org", "code": "mm[Hg]", "display": "mmHg"}},
+                        },
+                        {
+                            "code": {"system": "http://loinc.org", "code": "8462-4", "display": "Diastolic blood pressure"},
+                            "value": {"value": str(cleaned["bp_diastolic"]), "unit": {"system": "http://unitsofmeasure.org", "code": "mm[Hg]", "display": "mmHg"}},
+                        },
+                    ],
+                }
+            )
+        if "pulse" in cleaned:
+            obs_specs.append({
+                "encounter": visit.care_encounter_id, "status": "final", "category": vital_cat,
+                "main_code": {"system": "http://loinc.org", "code": "8867-4", "display": "Heart rate"},
+                "effective_datetime": now_iso, "value_type": "quantity",
+                "value": {"value": str(cleaned["pulse"]), "unit": {"system": "http://unitsofmeasure.org", "code": "/min", "display": "bpm"}},
+            })
+        if "weight" in cleaned:
+            obs_specs.append({
+                "encounter": visit.care_encounter_id, "status": "final", "category": vital_cat,
+                "main_code": {"system": "http://loinc.org", "code": "29463-7", "display": "Body Weight"},
+                "effective_datetime": now_iso, "value_type": "quantity",
+                "value": {"value": str(cleaned["weight"]), "unit": {"system": "http://unitsofmeasure.org", "code": "kg", "display": "kg"}},
+            })
+        if "blood_sugar" in cleaned:
+            obs_specs.append({
+                "encounter": visit.care_encounter_id, "status": "final", "category": vital_cat,
+                "main_code": {"system": "http://loinc.org", "code": "2339-0", "display": "Glucose [Mass/volume] in Blood"},
+                "effective_datetime": now_iso, "value_type": "quantity",
+                "value": {"value": str(cleaned["blood_sugar"]), "unit": {"system": "http://unitsofmeasure.org", "code": "mg/dL", "display": "mg/dL"}},
+            })
+        if "spo2" in cleaned:
+            obs_specs.append({
+                "encounter": visit.care_encounter_id, "status": "final", "category": vital_cat,
+                "main_code": {"system": "http://loinc.org", "code": "59408-5", "display": "Oxygen saturation in Arterial blood by Pulse oximetry"},
+                "effective_datetime": now_iso, "value_type": "quantity",
+                "value": {"value": str(cleaned["spo2"]), "unit": {"system": "http://unitsofmeasure.org", "code": "%", "display": "%"}},
+            })
+        if "temperature" in cleaned:
+            obs_specs.append({
+                "encounter": visit.care_encounter_id, "status": "final", "category": vital_cat,
+                "main_code": {"system": "http://loinc.org", "code": "8310-5", "display": "Body temperature"},
+                "effective_datetime": now_iso, "value_type": "quantity",
+                "value": {"value": str(cleaned["temperature"]), "unit": {"system": "http://unitsofmeasure.org", **ucum_temp}},
+            })
+
+        obs_ids = [str(care_client.create_observation(patient.care_patient_id, spec)["id"]) for spec in obs_specs]
+        photo_ids = [
+            str(care_client.upload_visit_photo(patient.care_patient_id, fname, raw)["id"])
+            for fname, raw in photo_payloads
+        ]
+
+        note_lines = []
+        for f in fields:
+            k = f["key"]
+            if k not in standard_keys and k in cleaned:
+                note_lines.append(f"ANS|{k}|{f['label']}: {cleaned[k]}")
+        if notes.strip():
+            note_lines.append(f"NOTE: {notes.strip()}")
+        note_id = None
+        if note_lines:
+            note_id = str(care_client.upload_visit_note(patient.care_patient_id, visit.id, "\n".join(note_lines))["id"])
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed saving visit report to CARE: {exc}",
+        )
+
+    now = datetime.now(timezone.utc)
+    report = VisitReport(
+        visit_id=visit.id,
+        care_encounter_id=visit.care_encounter_id,
+        care_observation_ids=json.dumps(obs_ids),
+        care_photo_ids=json.dumps(photo_ids),
+        care_note_id=note_id,
+        submitted_by=user.id,
+    )
+    db.add(report)
+    visit.status = "COMPLETED"
+    visit.completed_at = now
+    visit.updated_at = now
+    _notify(db, patient.patient_user_id, f"Visit on {visit.visit_date} is COMPLETED. Report is available.")
+    db.commit()
+    db.refresh(report)
+
+    log_audit(
+        db,
+        action="visit_report_submitted",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"care_encounter_id={visit.care_encounter_id}, obs={len(obs_ids)}, photos={len(photo_ids)}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": report.id,
+        "visit_id": visit.id,
+        "status": visit.status,
+        "care_encounter_id": report.care_encounter_id,
+        "care_observation_ids": obs_ids,
+        "care_photo_ids": photo_ids,
+        "care_note_id": note_id,
+    }
 
 
 @app.post("/visits/{visit_id}/report-json", status_code=status.HTTP_201_CREATED)
@@ -1584,7 +1802,7 @@ def submit_visit_report_json(
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
-    """Nurse-only JSON report submission (supports base64 photos for Expo/RN)."""
+    """Nurse-only JSON report submission (supports base64 photos and dynamic template answers)."""
     if len(body.photos) > 3:
         raise HTTPException(status_code=400, detail="Maximum 3 photos allowed per visit")
 
@@ -1601,6 +1819,29 @@ def submit_visit_report_json(
             raise HTTPException(status_code=413, detail="Each photo must be 5 MB or less")
         if raw:
             photo_payloads.append((Path(p.file_name or "photo.jpg").name, raw))
+
+    if body.answers is not None:
+        return _validate_and_save_dynamic_report(
+            db=db,
+            visit_id=visit_id,
+            user=user,
+            request=request,
+            answers=body.answers,
+            temperature_unit=body.temperature_unit,
+            notes=body.notes,
+            photo_payloads=photo_payloads,
+        )
+
+    if None in (
+        body.bp_systolic,
+        body.bp_diastolic,
+        body.pulse,
+        body.weight,
+        body.blood_sugar,
+        body.spo2,
+        body.temperature,
+    ):
+        raise HTTPException(status_code=400, detail="All vital signs are required")
 
     return _save_visit_report(
         db=db,
@@ -1734,6 +1975,17 @@ def get_visit_report(
         "Body Weight": "Weight",
         "Body temperature": "Body temperature",
     }
+    _, template_fields = get_combined_fields_for_patient(db, patient)
+    fields_by_key = {f["key"]: f for f in template_fields}
+    KEY_BY_FRIENDLY = {
+        "Blood pressure": "bp_systolic",
+        "Pulse": "pulse",
+        "Oxygen level (SpO2)": "spo2",
+        "Blood sugar": "blood_sugar",
+        "Weight": "weight",
+        "Body temperature": "temperature",
+    }
+
     vitals = []
     for ob in raw_obs:
         raw_display = (ob.get("main_code") or {}).get("display", "Observation")
@@ -1747,7 +1999,29 @@ def get_visit_report(
             unit_str = "°F"
         elif unit_code == "Cel":
             unit_str = "°C"
-        vitals.append({"name": friendly_name, "value": val_str, "unit": unit_str})
+        fkey = KEY_BY_FRIENDLY.get(friendly_name, "")
+        highlight = evaluate_highlight(fields_by_key.get(fkey, {}), val_str) if fkey in fields_by_key else False
+        vitals.append({"name": friendly_name, "value": val_str, "unit": unit_str, "highlight": highlight})
+
+    answers = []
+    clean_notes = []
+    for line in (notes_text or "").splitlines():
+        if line.startswith("ANS|") and ":" in line:
+            meta, val = line.split(":", 1)
+            parts = meta.split("|", 2)
+            key = parts[1] if len(parts) > 1 else ""
+            label = parts[2] if len(parts) > 2 else key
+            val_clean = val.strip()
+            answers.append({
+                "key": key,
+                "label": label,
+                "value": val_clean,
+                "highlight": evaluate_highlight(fields_by_key.get(key, {}), val_clean),
+            })
+        elif line.startswith("NOTE:"):
+            clean_notes.append(line[5:].strip())
+        elif line.strip():
+            clean_notes.append(line.strip())
 
     photo_ids = json.loads(report.care_photo_ids or "[]")
     nurse = db.query(User).filter(User.id == visit.nurse_id).first() if visit.nurse_id else None
@@ -1767,7 +2041,8 @@ def get_visit_report(
         "visit_time": visit.visit_time,
         "nurse_name": nurse.full_name if nurse else "",
         "vitals": vitals,
-        "notes": notes_text,
+        "answers": answers,
+        "notes": "\n".join(clean_notes),
         "photo_urls": [f"/visits/{visit.id}/report/photos/{pid}" for pid in photo_ids],
     }
 
@@ -2139,3 +2414,83 @@ def mark_reminder_done(
         ip_address=request.client.host if request.client else "",
     )
     return {"id": reminder.id, "done_today": True}
+
+
+class UpdatePatientTemplatesRequest(BaseModel):
+    template_ids: list[int]
+
+
+@app.get("/care-templates")
+def list_care_templates(
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List all active care templates."""
+    rows = db.query(CareTemplate).filter(CareTemplate.is_active.is_(True)).order_by(CareTemplate.id.asc()).all()
+    return [
+        {
+            "id": t.id,
+            "slug": t.slug,
+            "name": t.name,
+            "description": t.description,
+            "fields": json.loads(t.fields_json),
+        }
+        for t in rows
+    ]
+
+
+@app.put("/patients/{patient_id}/templates")
+def set_patient_templates(
+    patient_id: int,
+    body: UpdatePatientTemplatesRequest,
+    request: Request,
+    user: User = Depends(require_roles("admin", "doctor")),
+    db: Session = Depends(get_db),
+):
+    """Admin or doctor: assign one or more care templates to a patient."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    unique_ids = list(dict.fromkeys(body.template_ids))
+    if unique_ids:
+        found = db.query(CareTemplate).filter(CareTemplate.id.in_(unique_ids), CareTemplate.is_active.is_(True)).all()
+        if len(found) != len(unique_ids):
+            raise HTTPException(status_code=400, detail="One or more template IDs are invalid")
+
+    patient.template_ids_json = json.dumps(unique_ids)
+    db.commit()
+
+    templates, fields = get_combined_fields_for_patient(db, patient)
+    log_audit(
+        db,
+        action="patient_templates_updated",
+        user_id=user.id,
+        resource=f"patient:{patient.id}",
+        details=f"template_ids={unique_ids}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "patient_id": patient.id,
+        "template_ids": unique_ids,
+        "templates": [{"id": t.id, "slug": t.slug, "name": t.name} for t in templates],
+        "fields": fields,
+    }
+
+
+@app.get("/patients/{patient_id}/visit-form")
+def get_patient_visit_form(
+    patient_id: int,
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return combined visit form fields for a patient (defaults to General)."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    templates, fields = get_combined_fields_for_patient(db, patient)
+    return {
+        "patient_id": patient.id,
+        "templates": [{"id": t.id, "slug": t.slug, "name": t.name} for t in templates],
+        "fields": fields,
+    }

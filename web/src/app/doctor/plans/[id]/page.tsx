@@ -20,6 +20,7 @@ interface PlanDetail {
   file_id: number;
   file_name: string;
   file_mime_type: string;
+  template_ids: number[];
   status: string;
   rejection_reason: string;
   care_document_id: string | null;
@@ -29,6 +30,11 @@ interface PlanDetail {
     nutrition_advice: string[];
     follow_up: { date: string; doctor: string; notes?: string };
   };
+}
+
+interface CareTemplateItem {
+  id: number;
+  name: string;
 }
 
 export default function DoctorPlanReviewPage() {
@@ -44,6 +50,8 @@ export default function DoctorPlanReviewPage() {
   const [nutritionText, setNutritionText] = useState("");
   const [followUpDate, setFollowUpDate] = useState("");
   const [followUpDoctor, setFollowUpDoctor] = useState("");
+  const [templates, setTemplates] = useState<CareTemplateItem[]>([]);
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<number[]>([]);
   const [rejectReason, setRejectReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -51,9 +59,10 @@ export default function DoctorPlanReviewPage() {
 
   const loadPlan = useCallback(async (token: string) => {
     try {
-      const res = await fetch(`${API_URL}/doctor/plans/${planId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const [res, tRes] = await Promise.all([
+        fetch(`${API_URL}/doctor/plans/${planId}`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/care-templates`, { headers: { Authorization: `Bearer ${token}` } }),
+      ]);
       if (res.status === 401 || res.status === 403) {
         localStorage.removeItem("vq_token");
         router.replace("/login");
@@ -65,6 +74,8 @@ export default function DoctorPlanReviewPage() {
       }
       const data: PlanDetail = await res.json();
       setDetail(data);
+      setSelectedTemplateIds(data.template_ids || []);
+      if (tRes.ok) setTemplates(await tRes.json());
       setVisitPattern(data.plan.visits?.pattern || "");
       setVisitDates((data.plan.visits?.dates || []).join(", "));
       setMedicines(data.plan.medicines || []);
@@ -135,6 +146,27 @@ export default function DoctorPlanReviewPage() {
       await saveEdits(token);
       setSuccess("Draft changes saved.");
       await loadPlan(token);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Save failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveTemplates() {
+    const token = localStorage.getItem("vq_token");
+    if (!token || !detail || busy) return;
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const res = await fetch(`${API_URL}/patients/${detail.patient_id}/templates`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ template_ids: selectedTemplateIds }),
+      });
+      if (!res.ok) throw new Error("Failed to save templates");
+      setSuccess("Care templates updated for this patient.");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Save failed");
     } finally {
@@ -278,6 +310,30 @@ export default function DoctorPlanReviewPage() {
               <label>Follow-up Doctor</label>
               <input value={followUpDoctor} onChange={(e) => setFollowUpDoctor(e.target.value)} disabled={!isDraft} />
             </div>
+          </div>
+
+          <div style={{ marginBottom: 16 }}>
+            <label>Visit Form Care Templates</label>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 8 }}>
+              {templates.map((t) => (
+                <label key={t.id} style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
+                  <input
+                    type="checkbox"
+                    checked={selectedTemplateIds.includes(t.id)}
+                    onChange={(e) =>
+                      setSelectedTemplateIds((prev) =>
+                        e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id)
+                      )
+                    }
+                    style={{ width: "auto", marginBottom: 0 }}
+                  />
+                  {t.name}
+                </label>
+              ))}
+            </div>
+            <button type="button" className="secondary" disabled={busy} onClick={handleSaveTemplates}>
+              {busy ? "Please wait..." : "Save Care Templates"}
+            </button>
           </div>
 
           {isDraft ? (

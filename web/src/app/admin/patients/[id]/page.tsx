@@ -17,6 +17,7 @@ interface PatientDetail {
   price_per_visit: number | null;
   total_price: number | null;
   visit_count: number;
+  template_ids: number[];
   name: string;
   sex: string;
   year_of_birth: number | null;
@@ -61,6 +62,13 @@ interface VisitItem {
   price: number | null;
 }
 
+interface CareTemplateItem {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+}
+
 export default function PatientDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -71,6 +79,8 @@ export default function PatientDetailPage() {
   const [plans, setPlans] = useState<CarePlanItem[]>([]);
   const [nurses, setNurses] = useState<NurseItem[]>([]);
   const [patientUsers, setPatientUsers] = useState<PatientUserItem[]>([]);
+  const [templates, setTemplates] = useState<CareTemplateItem[]>([]);
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<number[]>([]);
   const [visits, setVisits] = useState<VisitItem[]>([]);
   const [selectedNurseId, setSelectedNurseId] = useState<string>("");
   const [selectedPatientUserId, setSelectedPatientUserId] = useState<string>("");
@@ -86,12 +96,13 @@ export default function PatientDetailPage() {
 
   const loadData = useCallback(async (token: string) => {
     try {
-      const [pRes, fRes, plRes, nRes, puRes, vRes] = await Promise.all([
+      const [pRes, fRes, plRes, nRes, puRes, tRes, vRes] = await Promise.all([
         fetch(`${API_URL}/admin/patients/${patientId}`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/patients/${patientId}/files`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/patients/${patientId}/plans`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/admin/nurses`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/admin/patient-users`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/care-templates`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/visits?patient_id=${patientId}`, { headers: { Authorization: `Bearer ${token}` } }),
       ]);
       if (pRes.status === 401 || pRes.status === 403) {
@@ -105,6 +116,7 @@ export default function PatientDetailPage() {
       }
       const pData: PatientDetail = await pRes.json();
       setPatient(pData);
+      setSelectedTemplateIds(pData.template_ids || []);
       if (pData.assigned_nurse_id) setSelectedNurseId(String(pData.assigned_nurse_id));
       if (pData.patient_user_id) setSelectedPatientUserId(String(pData.patient_user_id));
       if (pData.price_per_visit != null) setPricePerVisit(String(pData.price_per_visit));
@@ -121,6 +133,7 @@ export default function PatientDetailPage() {
         setPatientUsers(puList);
         if (!pData.patient_user_id && puList.length > 0) setSelectedPatientUserId(String(puList[0].id));
       }
+      if (tRes.ok) setTemplates(await tRes.json());
       if (vRes.ok) setVisits(await vRes.json());
     } catch {
       setError("Could not reach backend");
@@ -293,6 +306,30 @@ export default function PatientDetailPage() {
       await loadData(token);
     } catch {
       setError("Could not reach backend");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveTemplates(e: FormEvent) {
+    e.preventDefault();
+    const token = localStorage.getItem("vq_token");
+    if (!token || busy) return;
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const res = await fetch(`${API_URL}/patients/${patientId}/templates`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ template_ids: selectedTemplateIds }),
+      });
+      if (!res.ok) {
+        setError("Failed to save care templates");
+        return;
+      }
+      setSuccess("Care templates updated.");
+      await loadData(token);
     } finally {
       setBusy(false);
     }
@@ -530,6 +567,35 @@ export default function PatientDetailPage() {
             </button>
           </form>
         </div>
+      </div>
+
+      <div className="card">
+        <h2>Care Templates (Visit Form)</h2>
+        <div className="muted" style={{ marginBottom: 10 }}>
+          If none selected, the nurse gets the General template.
+        </div>
+        <form onSubmit={handleSaveTemplates}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 8, marginBottom: 12 }}>
+            {templates.map((t) => (
+              <label key={t.id} style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 400 }}>
+                <input
+                  type="checkbox"
+                  checked={selectedTemplateIds.includes(t.id)}
+                  onChange={(e) =>
+                    setSelectedTemplateIds((prev) =>
+                      e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id)
+                    )
+                  }
+                  style={{ width: "auto", marginBottom: 0 }}
+                />
+                <span><strong>{t.name}</strong></span>
+              </label>
+            ))}
+          </div>
+          <button type="submit" disabled={busy}>
+            {busy ? "Please wait..." : "Save Care Templates"}
+          </button>
+        </form>
       </div>
 
       <div className="card">

@@ -9,7 +9,8 @@ interface ReportData {
   visit_date: string;
   visit_time: string;
   nurse_name: string;
-  vitals: { name: string; value: string; unit: string }[];
+  vitals: { name: string; value: string; unit: string; highlight?: boolean }[];
+  answers?: { key: string; label: string; value: string; highlight?: boolean }[];
   notes: string;
   photo_urls: string[];
 }
@@ -92,8 +93,16 @@ export default function VisitReportCard({
               {report.vitals.map((v, idx) => (
                 <tr key={idx}>
                   <td>{v.name}</td>
-                  <td>
+                  <td style={{ color: v.highlight ? "#b91c1c" : "inherit" }}>
                     <strong>{v.value}</strong> {v.unit}
+                  </td>
+                </tr>
+              ))}
+              {(report.answers || []).map((a, idx) => (
+                <tr key={`ans-${idx}`}>
+                  <td>{a.label}</td>
+                  <td style={{ color: a.highlight ? "#b91c1c" : "inherit" }}>
+                    <strong>{a.value}</strong>
                   </td>
                 </tr>
               ))}

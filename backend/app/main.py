@@ -1,8 +1,9 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import text
@@ -18,7 +19,7 @@ from app.auth import (
 )
 from app.care_client import care_client
 from app.database import Base, SessionLocal, engine, get_db
-from app.models import AuditLog, Patient, Role, User
+from app.models import AuditLog, Patient, PatientFile, Role, User
 from app.seed import seed_roles_and_admin
 
 
@@ -299,3 +300,198 @@ def list_patients(
         ip_address=ip,
     )
     return items
+
+
+@app.get("/admin/patients/{patient_id}")
+def get_patient_detail(
+    patient_id: int,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: fetch a single patient enriched with CARE details."""
+    row = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    try:
+        care_data = care_client.get_patient(row.care_patient_id)
+    except httpx.HTTPError:
+        care_data = {"name": "(CARE unavailable)", "gender": "", "phone_number": "", "address": ""}
+    return {
+        "id": row.id,
+        "care_patient_id": row.care_patient_id,
+        "created_by": row.created_by,
+        "created_at": row.created_at.isoformat(),
+        "name": care_data.get("name", ""),
+        "sex": care_data.get("gender", ""),
+        "year_of_birth": care_data.get("year_of_birth"),
+        "phone": care_data.get("phone_number", ""),
+        "address": care_data.get("address", ""),
+    }
+
+
+ALLOWED_MIME_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
+ALLOWED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
+MAX_FILE_BYTES = 10 * 1024 * 1024
+
+
+@app.post("/patients/{patient_id}/files", status_code=status.HTTP_201_CREATED)
+async def upload_patient_file(
+    patient_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: upload a discharge summary (PDF or photo, max 10 MB) to CARE."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    file_name = Path(file.filename or "document").name
+    ext = Path(file_name).suffix.lower()
+    mime_type = (file.content_type or "").lower()
+    if mime_type not in ALLOWED_MIME_TYPES or ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF, JPG, PNG, or WEBP files are allowed",
+        )
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if len(data) > MAX_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="File exceeds 10 MB limit")
+
+    try:
+        care_file = care_client.upload_discharge_summary(
+            patient.care_patient_id, file_name, data
+        )
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"CARE rejected file upload: {exc.response.text}",
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not reach CARE: {exc}",
+        )
+
+    file_row = PatientFile(
+        patient_id=patient.id,
+        care_file_id=str(care_file["id"]),
+        file_name=file_name,
+        mime_type=mime_type,
+        size_bytes=len(data),
+        uploaded_by=admin.id,
+    )
+    db.add(file_row)
+    db.commit()
+    db.refresh(file_row)
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        action="file_uploaded",
+        user_id=admin.id,
+        resource=f"patient:{patient.id}:file:{file_row.id}",
+        details=f"care_file_id={file_row.care_file_id}, size={file_row.size_bytes}",
+        ip_address=ip,
+    )
+
+    return {
+        "id": file_row.id,
+        "patient_id": file_row.patient_id,
+        "care_file_id": file_row.care_file_id,
+        "file_name": file_row.file_name,
+        "mime_type": file_row.mime_type,
+        "size_bytes": file_row.size_bytes,
+        "uploaded_by": file_row.uploaded_by,
+        "created_at": file_row.created_at.isoformat(),
+    }
+
+
+@app.get("/patients/{patient_id}/files")
+def list_patient_files(
+    patient_id: int,
+    request: Request,
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """List uploaded discharge summary metadata for a patient."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    rows = (
+        db.query(PatientFile)
+        .filter(PatientFile.patient_id == patient.id)
+        .order_by(PatientFile.id.desc())
+        .all()
+    )
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        action="files_listed",
+        user_id=user.id,
+        resource=f"patient:{patient.id}:files",
+        details=f"count={len(rows)}",
+        ip_address=ip,
+    )
+
+    return [
+        {
+            "id": f.id,
+            "patient_id": f.patient_id,
+            "care_file_id": f.care_file_id,
+            "file_name": f.file_name,
+            "mime_type": f.mime_type,
+            "size_bytes": f.size_bytes,
+            "uploaded_by": f.uploaded_by,
+            "created_at": f.created_at.isoformat(),
+        }
+        for f in rows
+    ]
+
+
+@app.get("/patients/{patient_id}/files/{file_id}/download")
+def download_patient_file(
+    patient_id: int,
+    file_id: int,
+    request: Request,
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Protected proxy download: streams file from CARE through our backend."""
+    file_row = (
+        db.query(PatientFile)
+        .filter(PatientFile.id == file_id, PatientFile.patient_id == patient_id)
+        .first()
+    )
+    if not file_row:
+        raise HTTPException(status_code=404, detail="File not found")
+
+    try:
+        content, mime_type = care_client.download_file_bytes(file_row.care_file_id)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not download file from CARE: {exc}",
+        )
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        action="file_downloaded",
+        user_id=user.id,
+        resource=f"patient:{patient_id}:file:{file_row.id}",
+        details=f"care_file_id={file_row.care_file_id}",
+        ip_address=ip,
+    )
+
+    return Response(
+        content=content,
+        media_type=file_row.mime_type or mime_type,
+        headers={"Content-Disposition": f'inline; filename="{file_row.file_name}"'},
+    )

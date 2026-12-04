@@ -1,3 +1,6 @@
+import base64
+from urllib.parse import urlparse
+
 import httpx
 
 from app.config import settings
@@ -93,6 +96,51 @@ class CareClient:
             res = client.get(f"{self.base_url}/api/v1/patient/{care_patient_id}/", headers=headers)
             res.raise_for_status()
             return res.json()
+
+    def upload_discharge_summary(
+        self, care_patient_id: str, file_name: str, file_bytes: bytes
+    ) -> dict:
+        """Upload a discharge summary file to CARE linked to a patient."""
+        payload = {
+            "name": file_name,
+            "original_name": file_name,
+            "file_type": "patient",
+            "file_category": "discharge_summary",
+            "associating_id": care_patient_id,
+            "file_data": base64.b64encode(file_bytes).decode("ascii"),
+        }
+        with httpx.Client(timeout=30.0) as client:
+            token = self._login(client)
+            headers = {"Authorization": f"Bearer {token}"}
+            res = client.post(
+                f"{self.base_url}/api/v1/files/upload-file/",
+                headers=headers,
+                json=payload,
+            )
+            res.raise_for_status()
+            return res.json()
+
+    def download_file_bytes(self, care_file_id: str) -> tuple[bytes, str]:
+        """Fetch signed URL from CARE on the server side and download file bytes."""
+        with httpx.Client(timeout=30.0) as client:
+            token = self._login(client)
+            headers = {"Authorization": f"Bearer {token}"}
+            meta_res = client.get(
+                f"{self.base_url}/api/v1/files/{care_file_id}/",
+                headers=headers,
+            )
+            meta_res.raise_for_status()
+            meta = meta_res.json()
+            signed_url = meta["read_signed_url"]
+
+            # When backend runs inside Docker, CARE's MinIO URL may say localhost:9100
+            care_host = urlparse(self.base_url).hostname
+            if care_host and care_host not in ("localhost", "127.0.0.1"):
+                signed_url = signed_url.replace("http://localhost:9100", f"http://{care_host}:9100")
+
+            file_res = client.get(signed_url)
+            file_res.raise_for_status()
+            return file_res.content, meta.get("mime_type") or "application/octet-stream"
 
 
 care_client = CareClient()

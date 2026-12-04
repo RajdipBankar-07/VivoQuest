@@ -1,3 +1,4 @@
+import uuid
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -16,7 +17,7 @@ def _admin_headers(client: TestClient) -> dict[str, str]:
 
 def test_patients_admin_only_and_care_roundtrip():
     fake_care_patient = {
-        "id": "11111111-2222-3333-4444-555555555555",
+        "id": str(uuid.uuid4()),
         "name": "Ravi Kumar",
         "gender": "male",
         "year_of_birth": 1970,

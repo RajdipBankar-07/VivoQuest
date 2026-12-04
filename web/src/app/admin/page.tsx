@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
@@ -219,18 +220,28 @@ export default function AdminPage() {
                 <th>Phone</th>
                 <th>Address</th>
                 <th>CARE ID</th>
+                <th>Files</th>
               </tr>
             </thead>
             <tbody>
               {patients.map((p) => (
                 <tr key={p.id}>
                   <td>{p.id}</td>
-                  <td>{p.name}</td>
+                  <td>
+                    <Link href={`/admin/patients/${p.id}`} style={{ color: "#0f766e", fontWeight: 500 }}>
+                      {p.name}
+                    </Link>
+                  </td>
                   <td>{p.sex}</td>
                   <td>{p.year_of_birth ?? "-"}</td>
                   <td>{p.phone}</td>
                   <td>{p.address || "-"}</td>
                   <td className="muted">{p.care_patient_id}</td>
+                  <td>
+                    <Link href={`/admin/patients/${p.id}`} style={{ color: "#0f766e" }}>
+                      Open
+                    </Link>
+                  </td>
                 </tr>
               ))}
             </tbody>

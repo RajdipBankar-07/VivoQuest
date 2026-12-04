@@ -30,3 +30,16 @@ def seed_roles_and_admin(db: Session, hash_password_fn) -> None:
             )
         )
         db.commit()
+
+    doctor_role = db.query(Role).filter(Role.name == "doctor").first()
+    if doctor_role and not db.query(User).filter(User.email == "doctor@vivoquest.com").first():
+        db.add(
+            User(
+                email="doctor@vivoquest.com",
+                full_name="Dr. Mehta",
+                password_hash=hash_password_fn("Doctor123!"),
+                role_id=doctor_role.id,
+                is_active=True,
+            )
+        )
+        db.commit()

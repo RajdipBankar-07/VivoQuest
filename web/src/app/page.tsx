@@ -8,7 +8,16 @@ export default function HomePage() {
 
   useEffect(() => {
     const token = localStorage.getItem("vq_token");
-    router.replace(token ? "/admin" : "/login");
+    if (!token) {
+      router.replace("/login");
+      return;
+    }
+    try {
+      const user = JSON.parse(localStorage.getItem("vq_user") || "{}");
+      router.replace(user.role === "doctor" ? "/doctor" : "/admin");
+    } catch {
+      router.replace("/login");
+    }
   }, [router]);
 
   return <div className="container">Redirecting...</div>;

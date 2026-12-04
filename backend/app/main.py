@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 
 import httpx
@@ -19,7 +20,8 @@ from app.auth import (
 )
 from app.care_client import care_client
 from app.database import Base, SessionLocal, engine, get_db
-from app.models import AuditLog, Patient, PatientFile, Role, User
+from app.extractor import extract_plan
+from app.models import AuditLog, CarePlan, Patient, PatientFile, Role, User
 from app.seed import seed_roles_and_admin
 
 
@@ -495,3 +497,272 @@ def download_patient_file(
         media_type=file_row.mime_type or mime_type,
         headers={"Content-Disposition": f'inline; filename="{file_row.file_name}"'},
     )
+
+
+def _serialize_plan(plan: CarePlan) -> dict:
+    return {
+        "id": plan.id,
+        "patient_id": plan.patient_id,
+        "file_id": plan.file_id,
+        "status": plan.status,
+        "plan": json.loads(plan.plan_json),
+        "rejection_reason": plan.rejection_reason,
+        "care_document_id": plan.care_document_id,
+        "created_by": plan.created_by,
+        "reviewed_by": plan.reviewed_by,
+        "reviewed_at": plan.reviewed_at.isoformat() if plan.reviewed_at else None,
+        "created_at": plan.created_at.isoformat(),
+        "updated_at": plan.updated_at.isoformat(),
+    }
+
+
+class PlanContentRequest(BaseModel):
+    visits: dict
+    medicines: list[dict]
+    nutrition_advice: list[str]
+    follow_up: dict
+
+
+class RejectPlanRequest(BaseModel):
+    reason: str
+
+
+@app.post(
+    "/patients/{patient_id}/files/{file_id}/draft-plan",
+    status_code=status.HTTP_201_CREATED,
+)
+def create_draft_plan(
+    patient_id: int,
+    file_id: int,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: extract a DRAFT care plan from an uploaded discharge summary."""
+    file_row = (
+        db.query(PatientFile)
+        .filter(PatientFile.id == file_id, PatientFile.patient_id == patient_id)
+        .first()
+    )
+    if not file_row:
+        raise HTTPException(status_code=404, detail="Patient file not found")
+
+    try:
+        file_bytes, mime_type = care_client.download_file_bytes(file_row.care_file_id)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not read file from CARE: {exc}",
+        )
+
+    plan_data = extract_plan(file_bytes, file_row.file_name, mime_type)
+    plan_row = CarePlan(
+        patient_id=patient_id,
+        file_id=file_id,
+        status="DRAFT",
+        plan_json=json.dumps(plan_data),
+        created_by=admin.id,
+    )
+    db.add(plan_row)
+    db.commit()
+    db.refresh(plan_row)
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        action="plan_draft_created",
+        user_id=admin.id,
+        resource=f"plan:{plan_row.id}",
+        details=f"patient_id={patient_id}, file_id={file_id}, status=DRAFT",
+        ip_address=ip,
+    )
+    return _serialize_plan(plan_row)
+
+
+@app.get("/patients/{patient_id}/plans")
+def list_patient_plans(
+    patient_id: int,
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """List plans for a patient. Nurse, patient, and family ONLY see APPROVED plans."""
+    query = db.query(CarePlan).filter(CarePlan.patient_id == patient_id)
+    if user.role.name in ("nurse", "patient", "family"):
+        query = query.filter(CarePlan.status == "APPROVED")
+    rows = query.order_by(CarePlan.id.desc()).all()
+    return [_serialize_plan(r) for r in rows]
+
+
+@app.get("/doctor/plans")
+def doctor_list_plans(
+    status_filter: str | None = None,
+    _doctor: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Doctor-only: list plans for review."""
+    query = db.query(CarePlan)
+    if status_filter:
+        query = query.filter(CarePlan.status == status_filter.upper())
+    rows = query.order_by(CarePlan.id.desc()).all()
+
+    results = []
+    for row in rows:
+        patient = db.query(Patient).filter(Patient.id == row.patient_id).first()
+        file_row = db.query(PatientFile).filter(PatientFile.id == row.file_id).first()
+        patient_name = ""
+        if patient:
+            try:
+                patient_name = care_client.get_patient(patient.care_patient_id).get("name", "")
+            except httpx.HTTPError:
+                patient_name = f"Patient #{patient.id}"
+        item = _serialize_plan(row)
+        item["patient_name"] = patient_name
+        item["file_name"] = file_row.file_name if file_row else ""
+        item["file_mime_type"] = file_row.mime_type if file_row else ""
+        results.append(item)
+    return results
+
+
+@app.get("/doctor/plans/{plan_id}")
+def doctor_get_plan(
+    plan_id: int,
+    _doctor: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Doctor-only: fetch a single plan with patient and file metadata."""
+    row = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Plan not found")
+    patient = db.query(Patient).filter(Patient.id == row.patient_id).first()
+    file_row = db.query(PatientFile).filter(PatientFile.id == row.file_id).first()
+
+    patient_name = ""
+    if patient:
+        try:
+            patient_name = care_client.get_patient(patient.care_patient_id).get("name", "")
+        except httpx.HTTPError:
+            patient_name = f"Patient #{patient.id}"
+
+    data = _serialize_plan(row)
+    data["patient_name"] = patient_name
+    data["file_name"] = file_row.file_name if file_row else ""
+    data["file_mime_type"] = file_row.mime_type if file_row else ""
+    return data
+
+
+@app.put("/doctor/plans/{plan_id}")
+def doctor_edit_plan(
+    plan_id: int,
+    body: PlanContentRequest,
+    request: Request,
+    doctor: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Doctor-only: edit a DRAFT plan before approval."""
+    row = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Plan not found")
+    if row.status != "DRAFT":
+        raise HTTPException(status_code=400, detail="Only DRAFT plans can be edited")
+
+    row.plan_json = json.dumps(body.model_dump())
+    row.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(row)
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        action="plan_edited",
+        user_id=doctor.id,
+        resource=f"plan:{row.id}",
+        details=f"patient_id={row.patient_id}",
+        ip_address=ip,
+    )
+    return _serialize_plan(row)
+
+
+@app.post("/doctor/plans/{plan_id}/approve")
+def doctor_approve_plan(
+    plan_id: int,
+    request: Request,
+    doctor: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Doctor-only: approve a DRAFT plan and save it in CARE."""
+    row = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Plan not found")
+    if row.status != "DRAFT":
+        raise HTTPException(status_code=400, detail="Only DRAFT plans can be approved")
+
+    patient = db.query(Patient).filter(Patient.id == row.patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    plan_data = json.loads(row.plan_json)
+    try:
+        care_doc = care_client.upload_approved_plan(patient.care_patient_id, row.id, plan_data)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not save approved plan in CARE: {exc}",
+        )
+
+    now = datetime.now(timezone.utc)
+    row.status = "APPROVED"
+    row.care_document_id = str(care_doc["id"])
+    row.reviewed_by = doctor.id
+    row.reviewed_at = now
+    row.updated_at = now
+    db.commit()
+    db.refresh(row)
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        action="plan_approved",
+        user_id=doctor.id,
+        resource=f"plan:{row.id}",
+        details=f"care_document_id={row.care_document_id}",
+        ip_address=ip,
+    )
+    return _serialize_plan(row)
+
+
+@app.post("/doctor/plans/{plan_id}/reject")
+def doctor_reject_plan(
+    plan_id: int,
+    body: RejectPlanRequest,
+    request: Request,
+    doctor: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Doctor-only: reject a DRAFT plan with a reason."""
+    row = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Plan not found")
+    if row.status != "DRAFT":
+        raise HTTPException(status_code=400, detail="Only DRAFT plans can be rejected")
+    if not body.reason.strip():
+        raise HTTPException(status_code=400, detail="Rejection reason is required")
+
+    now = datetime.now(timezone.utc)
+    row.status = "REJECTED"
+    row.rejection_reason = body.reason.strip()
+    row.reviewed_by = doctor.id
+    row.reviewed_at = now
+    row.updated_at = now
+    db.commit()
+    db.refresh(row)
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        action="plan_rejected",
+        user_id=doctor.id,
+        resource=f"plan:{row.id}",
+        details=f"reason={row.rejection_reason}",
+        ip_address=ip,
+    )
+    return _serialize_plan(row)

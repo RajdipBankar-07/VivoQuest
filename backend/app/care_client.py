@@ -6,6 +6,38 @@ import httpx
 from app.config import settings
 
 
+def _build_simple_pdf(lines: list[str]) -> bytes:
+    """Build a minimal valid single-page PDF containing plain text lines."""
+    escaped = [
+        line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        for line in lines[:35]
+    ]
+    text_ops = ["BT", "/F1 10 Tf", "50 750 Td", "14 TL"]
+    for idx, line in enumerate(escaped):
+        text_ops.append(f"({line}) Tj" if idx == 0 else f"T* ({line}) Tj")
+    text_ops.append("ET")
+    stream = "\n".join(text_ops).encode("latin-1", errors="replace")
+
+    objs = [
+        b"1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n",
+        b"2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n",
+        b"3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>endobj\n",
+        b"4 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj\n",
+        f"5 0 obj<< /Length {len(stream)} >>stream\n".encode("ascii") + stream + b"\nendstream endobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    return bytes(out)
+
+
 class CareClient:
     """Minimal HTTP client for CARE EMR."""
 
@@ -115,6 +147,35 @@ class CareClient:
             "file_category": "discharge_summary",
             "associating_id": care_patient_id,
             "file_data": base64.b64encode(file_bytes).decode("ascii"),
+        }
+        with httpx.Client(timeout=30.0) as client:
+            res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
+            return res.json()
+
+    def upload_approved_plan(
+        self, care_patient_id: str, plan_id: int, plan_data: dict
+    ) -> dict:
+        """Save an approved care plan as a PDF document linked to the patient in CARE."""
+        lines = [f"VivoQuest Approved Care Plan #{plan_id}", ""]
+        visits = plan_data.get("visits", {})
+        if isinstance(visits, dict) and visits.get("pattern"):
+            lines.append(f"Visits: {visits['pattern']}")
+        for m in plan_data.get("medicines", []):
+            lines.append(f"Med: {m.get('name', '')} | {m.get('dose', '')} | {m.get('timing', '')} | {m.get('duration', '')}")
+        for n in plan_data.get("nutrition_advice", []):
+            lines.append(f"Nutrition: {n}")
+        fu = plan_data.get("follow_up", {})
+        if fu:
+            lines.append(f"Follow-up: {fu.get('date', '')} with {fu.get('doctor', '')}")
+
+        pdf_bytes = _build_simple_pdf(lines)
+        payload = {
+            "name": f"Approved Care Plan #{plan_id}",
+            "original_name": f"approved_plan_{plan_id}.pdf",
+            "file_type": "patient",
+            "file_category": "unspecified",
+            "associating_id": care_patient_id,
+            "file_data": base64.b64encode(pdf_bytes).decode("ascii"),
         }
         with httpx.Client(timeout=30.0) as client:
             res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)

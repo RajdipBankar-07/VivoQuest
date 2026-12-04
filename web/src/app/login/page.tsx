@@ -29,7 +29,7 @@ export default function LoginPage() {
       }
       localStorage.setItem("vq_token", data.access_token);
       localStorage.setItem("vq_user", JSON.stringify(data.user));
-      router.push("/admin");
+      router.push(data.user?.role === "doctor" ? "/doctor" : "/admin");
     } catch {
       setError("Could not connect to backend");
     } finally {

@@ -25,6 +25,14 @@ interface PatientFileItem {
   created_at: string;
 }
 
+interface CarePlanItem {
+  id: number;
+  file_id: number;
+  status: string;
+  rejection_reason: string;
+  created_at: string;
+}
+
 export default function PatientDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -32,18 +40,23 @@ export default function PatientDetailPage() {
 
   const [patient, setPatient] = useState<PatientDetail | null>(null);
   const [files, setFiles] = useState<PatientFileItem[]>([]);
+  const [plans, setPlans] = useState<CarePlanItem[]>([]);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [draftingFileId, setDraftingFileId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
   const loadData = useCallback(async (token: string) => {
     try {
-      const [pRes, fRes] = await Promise.all([
+      const [pRes, fRes, plRes] = await Promise.all([
         fetch(`${API_URL}/admin/patients/${patientId}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
         fetch(`${API_URL}/patients/${patientId}/files`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`${API_URL}/patients/${patientId}/plans`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
       ]);
@@ -57,9 +70,8 @@ export default function PatientDetailPage() {
         return;
       }
       setPatient(await pRes.json());
-      if (fRes.ok) {
-        setFiles(await fRes.json());
-      }
+      if (fRes.ok) setFiles(await fRes.json());
+      if (plRes.ok) setPlans(await plRes.json());
     } catch {
       setError("Could not reach backend");
     }
@@ -140,6 +152,34 @@ export default function PatientDetailPage() {
     }
   }
 
+  async function handleCreateDraft(fileId: number) {
+    const token = localStorage.getItem("vq_token");
+    if (!token) {
+      router.replace("/login");
+      return;
+    }
+    setError("");
+    setSuccess("");
+    setDraftingFileId(fileId);
+    try {
+      const res = await fetch(`${API_URL}/patients/${patientId}/files/${fileId}/draft-plan`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Failed to create draft plan");
+        return;
+      }
+      setSuccess(`Draft plan #${data.id} created (status: ${data.status}). Waiting for doctor review.`);
+      await loadData(token);
+    } catch {
+      setError("Could not reach backend");
+    } finally {
+      setDraftingFileId(null);
+    }
+  }
+
   return (
     <div className="container">
       <div className="header">
@@ -189,7 +229,7 @@ export default function PatientDetailPage() {
                 <th>Type</th>
                 <th>Size</th>
                 <th>Uploaded At</th>
-                <th>Action</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -199,11 +239,46 @@ export default function PatientDetailPage() {
                   <td>{f.mime_type}</td>
                   <td>{(f.size_bytes / 1024).toFixed(1)} KB</td>
                   <td className="muted">{new Date(f.created_at).toLocaleString()}</td>
-                  <td>
+                  <td style={{ display: "flex", gap: 8 }}>
                     <button type="button" className="secondary" onClick={() => handleDownload(f.id)}>
                       View / Download
                     </button>
+                    <button
+                      type="button"
+                      disabled={draftingFileId === f.id}
+                      onClick={() => handleCreateDraft(f.id)}
+                    >
+                      {draftingFileId === f.id ? "Creating..." : "Create Draft Plan"}
+                    </button>
                   </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <div className="card">
+        <h2>Care Plans ({plans.length})</h2>
+        {plans.length === 0 ? (
+          <div className="muted">No plans created yet.</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Plan ID</th>
+                <th>Status</th>
+                <th>Rejection Reason</th>
+                <th>Created At</th>
+              </tr>
+            </thead>
+            <tbody>
+              {plans.map((pl) => (
+                <tr key={pl.id}>
+                  <td>#{pl.id}</td>
+                  <td><strong>{pl.status}</strong></td>
+                  <td>{pl.rejection_reason || "-"}</td>
+                  <td className="muted">{new Date(pl.created_at).toLocaleString()}</td>
                 </tr>
               ))}
             </tbody>

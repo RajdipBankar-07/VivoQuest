@@ -22,13 +22,16 @@ from app.auth import (
     verify_password,
 )
 from app.care_client import care_client
+from app.config import settings
 from app.database import Base, SessionLocal, engine, get_db
 from app.extractor import extract_plan
 from app.models import (
     AuditLog,
     CarePlan,
     CareTemplate,
+    DoctorNote,
     FamilyConsent,
+    LoginAttempt,
     Notification,
     Patient,
     PatientFile,
@@ -45,6 +48,7 @@ from app.templates_seed import (
     get_combined_fields_for_patient,
     seed_care_templates,
 )
+from app.vitals_config import VITALS_SAFE_RANGES, is_vital_outside_safe_range
 
 
 def _ensure_patient_columns() -> None:
@@ -126,8 +130,41 @@ def health_check(db: Session = Depends(get_db)):
 
 @app.post("/auth/login")
 def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
-    """Authenticate user, log the login attempt, and return a JWT token."""
+    """Authenticate user with rate limiting, log the attempt, and return a JWT token."""
     ip = request.client.host if request.client else ""
+    email_key = body.email.strip().lower()
+    window_start = datetime.now(timezone.utc) - timedelta(minutes=settings.login_rate_limit_window_minutes)
+
+    last_success = (
+        db.query(LoginAttempt)
+        .filter(LoginAttempt.email == email_key, LoginAttempt.success.is_(True), LoginAttempt.attempted_at >= window_start)
+        .order_by(LoginAttempt.attempted_at.desc())
+        .first()
+    )
+    since = last_success.attempted_at if last_success else window_start
+    recent_failures = (
+        db.query(LoginAttempt)
+        .filter(
+            LoginAttempt.email == email_key,
+            LoginAttempt.success.is_(False),
+            LoginAttempt.attempted_at >= since,
+        )
+        .count()
+    )
+    if recent_failures >= settings.login_rate_limit_attempts:
+        log_audit(
+            db,
+            action="login_rate_limited",
+            user_id=None,
+            resource="auth",
+            details=f"email={email_key}",
+            ip_address=ip,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed login attempts. Please try again in {settings.login_rate_limit_window_minutes} minutes.",
+        )
+
     user = (
         db.query(User)
         .options(joinedload(User.role))
@@ -136,6 +173,8 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     )
 
     if not user or not user.is_active or not verify_password(body.password, user.password_hash):
+        db.add(LoginAttempt(email=email_key, success=False))
+        db.commit()
         log_audit(
             db,
             action="login_failed",
@@ -149,6 +188,8 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
             detail="Invalid email or password",
         )
 
+    db.add(LoginAttempt(email=email_key, success=True))
+    db.commit()
     token = create_access_token(user.id, user.role.name)
     log_audit(
         db,
@@ -494,6 +535,10 @@ def list_patient_files(
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    if user.role.name == "nurse":
+        assigned = db.query(Visit).filter(Visit.patient_id == patient.id, Visit.nurse_id == user.id).first()
+        if not assigned:
+            raise HTTPException(status_code=403, detail="Access denied")
 
     rows = (
         db.query(PatientFile)
@@ -541,6 +586,10 @@ def download_patient_file(
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    if user.role.name == "nurse":
+        assigned = db.query(Visit).filter(Visit.patient_id == patient.id, Visit.nurse_id == user.id).first()
+        if not assigned:
+            raise HTTPException(status_code=403, detail="Access denied")
 
     file_row = (
         db.query(PatientFile)
@@ -1985,6 +2034,13 @@ def get_visit_report(
         "Weight": "weight",
         "Body temperature": "temperature",
     }
+    RANGE_KEY_BY_FRIENDLY = {
+        "Blood pressure": "bp",
+        "Pulse": "pulse",
+        "Oxygen level (SpO2)": "spo2",
+        "Blood sugar": "blood_sugar",
+        "Body temperature": "temperature",
+    }
 
     vitals = []
     for ob in raw_obs:
@@ -2000,7 +2056,11 @@ def get_visit_report(
         elif unit_code == "Cel":
             unit_str = "°C"
         fkey = KEY_BY_FRIENDLY.get(friendly_name, "")
-        highlight = evaluate_highlight(fields_by_key.get(fkey, {}), val_str) if fkey in fields_by_key else False
+        rkey = RANGE_KEY_BY_FRIENDLY.get(friendly_name, "")
+        highlight = (
+            (evaluate_highlight(fields_by_key.get(fkey, {}), val_str) if fkey in fields_by_key else False)
+            or (is_vital_outside_safe_range(rkey, val_str, unit_str) if rkey else False)
+        )
         vitals.append({"name": friendly_name, "value": val_str, "unit": unit_str, "highlight": highlight})
 
     answers = []
@@ -2090,6 +2150,10 @@ def _require_patient_or_admin(db: Session, patient_id: int, user: User) -> Patie
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    if user.role.name == "nurse":
+        assigned = db.query(Visit).filter(Visit.patient_id == patient.id, Visit.nurse_id == user.id).first()
+        if not assigned:
+            raise HTTPException(status_code=403, detail="Access denied")
     return patient
 
 
@@ -2146,6 +2210,10 @@ def list_family_members(
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    if user.role.name == "nurse":
+        assigned = db.query(Visit).filter(Visit.patient_id == patient.id, Visit.nurse_id == user.id).first()
+        if not assigned:
+            raise HTTPException(status_code=403, detail="Access denied")
 
     rows = (
         db.query(FamilyConsent, User)
@@ -2481,16 +2549,382 @@ def set_patient_templates(
 @app.get("/patients/{patient_id}/visit-form")
 def get_patient_visit_form(
     patient_id: int,
-    _user: User = Depends(get_current_user),
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient")),
     db: Session = Depends(get_db),
 ):
     """Return combined visit form fields for a patient (defaults to General)."""
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
+    if user.role.name == "patient" and patient.patient_user_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
     templates, fields = get_combined_fields_for_patient(db, patient)
     return {
         "patient_id": patient.id,
         "templates": [{"id": t.id, "slug": t.slug, "name": t.name} for t in templates],
         "fields": fields,
+    }
+
+
+class DoctorNoteRequest(BaseModel):
+    note: str
+
+
+def _build_report_from_care(db: Session, visit: Visit, patient: Patient, report: VisitReport) -> dict:
+    raw_obs = care_client.get_observations(patient.care_patient_id, report.care_encounter_id)
+    notes_text = care_client.get_visit_note_text(report.care_note_id) if report.care_note_id else ""
+
+    FRIENDLY_VITAL_LABELS = {
+        "Blood pressure panel": "Blood pressure",
+        "Heart rate": "Pulse",
+        "Oxygen saturation in Arterial blood by Pulse oximetry": "Oxygen level (SpO2)",
+        "Glucose [Mass/volume] in Blood": "Blood sugar",
+        "Body Weight": "Weight",
+        "Body temperature": "Body temperature",
+    }
+    _, template_fields = get_combined_fields_for_patient(db, patient)
+    fields_by_key = {f["key"]: f for f in template_fields}
+    KEY_BY_FRIENDLY = {
+        "Blood pressure": "bp_systolic",
+        "Pulse": "pulse",
+        "Oxygen level (SpO2)": "spo2",
+        "Blood sugar": "blood_sugar",
+        "Weight": "weight",
+        "Body temperature": "temperature",
+    }
+    RANGE_KEY_BY_FRIENDLY = {
+        "Blood pressure": "bp",
+        "Pulse": "pulse",
+        "Oxygen level (SpO2)": "spo2",
+        "Blood sugar": "blood_sugar",
+        "Body temperature": "temperature",
+    }
+
+    vitals = []
+    for ob in raw_obs:
+        raw_display = (ob.get("main_code") or {}).get("display", "Observation")
+        friendly_name = FRIENDLY_VITAL_LABELS.get(raw_display, raw_display)
+        val_obj = ob.get("value") or {}
+        val_str = val_obj.get("value", "")
+        unit_obj = val_obj.get("unit") or {}
+        unit_str = unit_obj.get("display", "")
+        unit_code = unit_obj.get("code", "")
+        if unit_code == "[degF]" or unit_str == "deg":
+            unit_str = "°F"
+        elif unit_code == "Cel":
+            unit_str = "°C"
+        fkey = KEY_BY_FRIENDLY.get(friendly_name, "")
+        rkey = RANGE_KEY_BY_FRIENDLY.get(friendly_name, "")
+        highlight = (
+            (evaluate_highlight(fields_by_key.get(fkey, {}), val_str) if fkey in fields_by_key else False)
+            or (is_vital_outside_safe_range(rkey, val_str, unit_str) if rkey else False)
+        )
+        vitals.append({"name": friendly_name, "value": val_str, "unit": unit_str, "highlight": highlight})
+
+    answers = []
+    clean_notes = []
+    for line in (notes_text or "").splitlines():
+        if line.startswith("ANS|") and ":" in line:
+            meta, val = line.split(":", 1)
+            parts = meta.split("|", 2)
+            key = parts[1] if len(parts) > 1 else ""
+            label = parts[2] if len(parts) > 2 else key
+            val_clean = val.strip()
+            answers.append({
+                "key": key,
+                "label": label,
+                "value": val_clean,
+                "highlight": evaluate_highlight(fields_by_key.get(key, {}), val_clean),
+            })
+        elif line.startswith("NOTE:"):
+            clean_notes.append(line[5:].strip())
+        elif line.strip():
+            clean_notes.append(line.strip())
+
+    photo_ids = json.loads(report.care_photo_ids or "[]")
+    nurse = db.query(User).filter(User.id == visit.nurse_id).first() if visit.nurse_id else None
+    return {
+        "visit_id": visit.id,
+        "patient_id": patient.id,
+        "visit_date": visit.visit_date,
+        "visit_time": visit.visit_time,
+        "nurse_name": nurse.full_name if nurse else "",
+        "vitals": vitals,
+        "answers": answers,
+        "notes": "\n".join(clean_notes),
+        "photo_urls": [f"/visits/{visit.id}/report/photos/{pid}" for pid in photo_ids],
+    }
+
+
+def _extract_trend_point(report_payload: dict) -> dict:
+    point: dict = {
+        "visit_id": report_payload["visit_id"],
+        "visit_date": report_payload["visit_date"],
+        "bp": None,
+        "pulse": None,
+        "weight": None,
+        "blood_sugar": None,
+        "spo2": None,
+        "temperature": None,
+        "alerts": [],
+    }
+    for v in report_payload.get("vitals", []):
+        name = v["name"]
+        val = str(v["value"]).strip()
+        unit = str(v.get("unit") or "").strip()
+        if name == "Blood pressure":
+            point["bp"] = val.split()[0]
+        elif name == "Pulse":
+            point["pulse"] = f"{val} {unit}".strip()
+        elif name == "Weight":
+            point["weight"] = f"{val} {unit}".strip()
+        elif name == "Blood sugar":
+            point["blood_sugar"] = f"{val} {unit}".strip()
+        elif name == "Oxygen level (SpO2)":
+            point["spo2"] = f"{val} {unit}".strip()
+        elif name == "Body temperature":
+            point["temperature"] = f"{val} {unit}".strip()
+        if v.get("highlight"):
+            point["alerts"].append(name)
+    return point
+
+
+@app.get("/doctor/patients")
+def doctor_list_patients(
+    _doctor: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Doctor-only patient list."""
+    patients = db.query(Patient).order_by(Patient.id.desc()).all()
+    cur_year = datetime.now(timezone.utc).year
+    out = []
+    for p in patients:
+        try:
+            care_data = care_client.get_patient(p.care_patient_id)
+        except httpx.HTTPError:
+            care_data = {"name": f"Patient #{p.id}", "gender": "", "phone_number": "", "address": ""}
+        yob = care_data.get("year_of_birth")
+        age = (cur_year - yob) if isinstance(yob, int) else None
+        latest_plan = db.query(CarePlan).filter(CarePlan.patient_id == p.id).order_by(CarePlan.id.desc()).first()
+        visits = db.query(Visit).filter(Visit.patient_id == p.id).all()
+        out.append({
+            "id": p.id,
+            "name": care_data.get("name", ""),
+            "age": age,
+            "sex": care_data.get("gender", ""),
+            "phone": care_data.get("phone_number", ""),
+            "address": care_data.get("address", ""),
+            "latest_plan_status": latest_plan.status if latest_plan else None,
+            "visit_count": len(visits),
+            "completed_visit_count": sum(1 for v in visits if v.status == "COMPLETED"),
+        })
+    return out
+
+
+@app.get("/doctor/patients/{patient_id}")
+def doctor_get_patient_detail(
+    patient_id: int,
+    request: Request,
+    doctor: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Doctor-only patient detail: info, approved plan, files, visits, reports, vitals trend, doctor notes."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    templates, _ = get_combined_fields_for_patient(db, patient)
+    approved_plan = (
+        db.query(CarePlan)
+        .filter(CarePlan.patient_id == patient.id, CarePlan.status == "APPROVED")
+        .order_by(CarePlan.id.desc())
+        .first()
+    )
+    files = (
+        db.query(PatientFile)
+        .filter(PatientFile.patient_id == patient.id)
+        .order_by(PatientFile.id.desc())
+        .all()
+    )
+    visits = (
+        db.query(Visit)
+        .filter(Visit.patient_id == patient.id)
+        .order_by(Visit.visit_date.desc(), Visit.id.desc())
+        .all()
+    )
+
+    completed_reports = []
+    for v in reversed(visits):  # chronological for trend
+        if v.status == "COMPLETED":
+            rep = db.query(VisitReport).filter(VisitReport.visit_id == v.id).first()
+            if rep:
+                try:
+                    completed_reports.append(_build_report_from_care(db, v, patient, rep))
+                except httpx.HTTPError as exc:
+                    raise HTTPException(status_code=502, detail=f"Could not read report from CARE: {exc}")
+
+    vitals_trend = [_extract_trend_point(r) for r in completed_reports]
+    completed_reports.reverse()  # newest first for display
+
+    note_rows = (
+        db.query(DoctorNote)
+        .filter(DoctorNote.patient_id == patient.id)
+        .order_by(DoctorNote.id.desc())
+        .all()
+    )
+    doctor_notes = []
+    for dn in note_rows:
+        doc_user = db.query(User).filter(User.id == dn.doctor_id).first()
+        try:
+            note_text = care_client.get_doctor_note_text(dn.care_note_id)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Could not read doctor note from CARE: {exc}")
+        doctor_notes.append({
+            "id": dn.id,
+            "doctor_id": dn.doctor_id,
+            "doctor_name": doc_user.full_name if doc_user else f"Doctor #{dn.doctor_id}",
+            "created_at": dn.created_at.isoformat(),
+            "note": note_text,
+        })
+
+    log_audit(
+        db,
+        action="doctor_patient_viewed",
+        user_id=doctor.id,
+        resource=f"patient:{patient.id}",
+        details=f"reports={len(completed_reports)}, notes={len(doctor_notes)}",
+        ip_address=request.client.host if request.client else "",
+    )
+
+    try:
+        care_data = care_client.get_patient(patient.care_patient_id)
+    except httpx.HTTPError:
+        care_data = {"name": f"Patient #{patient.id}", "gender": "", "phone_number": "", "address": ""}
+    yob = care_data.get("year_of_birth")
+    age = (datetime.now(timezone.utc).year - yob) if isinstance(yob, int) else None
+
+    return {
+        "patient": {
+            "id": patient.id,
+            "name": care_data.get("name", ""),
+            "age": age,
+            "sex": care_data.get("gender", ""),
+            "phone": care_data.get("phone_number", ""),
+            "address": care_data.get("address", ""),
+            "template_ids": json.loads(patient.template_ids_json or "[]"),
+            "templates": [{"id": t.id, "slug": t.slug, "name": t.name} for t in templates],
+        },
+        "approved_plan": _serialize_plan(approved_plan, db) if approved_plan else None,
+        "files": [
+            {
+                "id": f.id,
+                "file_name": f.file_name,
+                "mime_type": f.mime_type,
+                "size_bytes": f.size_bytes,
+                "created_at": f.created_at.isoformat(),
+            }
+            for f in files
+        ],
+        "visits": [_serialize_visit(db, v) for v in visits],
+        "completed_reports": completed_reports,
+        "vitals_trend": vitals_trend,
+        "safe_ranges": VITALS_SAFE_RANGES,
+        "doctor_notes": doctor_notes,
+    }
+
+
+@app.get("/doctor/patients/{patient_id}/notes")
+def doctor_list_notes(
+    patient_id: int,
+    request: Request,
+    doctor: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Doctor-only clinical notes for a patient."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    note_rows = (
+        db.query(DoctorNote)
+        .filter(DoctorNote.patient_id == patient.id)
+        .order_by(DoctorNote.id.desc())
+        .all()
+    )
+    out = []
+    for dn in note_rows:
+        doc_user = db.query(User).filter(User.id == dn.doctor_id).first()
+        try:
+            note_text = care_client.get_doctor_note_text(dn.care_note_id)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Could not read doctor note from CARE: {exc}")
+        out.append({
+            "id": dn.id,
+            "doctor_id": dn.doctor_id,
+            "doctor_name": doc_user.full_name if doc_user else f"Doctor #{dn.doctor_id}",
+            "created_at": dn.created_at.isoformat(),
+            "note": note_text,
+        })
+    log_audit(
+        db,
+        action="doctor_notes_viewed",
+        user_id=doctor.id,
+        resource=f"patient:{patient.id}:notes",
+        details=f"count={len(out)}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return out
+
+
+@app.post("/doctor/patients/{patient_id}/notes", status_code=status.HTTP_201_CREATED)
+def doctor_add_note(
+    patient_id: int,
+    body: DoctorNoteRequest,
+    request: Request,
+    doctor: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Doctor-only: add a clinical note saved in CARE linked to the patient."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    clean_note = (body.note or "").strip()
+    if not clean_note:
+        raise HTTPException(status_code=400, detail="Clinical note cannot be empty")
+
+    now = datetime.now(timezone.utc)
+    try:
+        saved = care_client.upload_doctor_note(
+            patient.care_patient_id,
+            doctor.id,
+            doctor.full_name,
+            now.isoformat(),
+            clean_note,
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Failed saving doctor note to CARE: {exc}")
+
+    dn = DoctorNote(
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        care_note_id=str(saved["id"]),
+        created_at=now,
+    )
+    db.add(dn)
+    db.commit()
+    db.refresh(dn)
+
+    log_audit(
+        db,
+        action="doctor_note_added",
+        user_id=doctor.id,
+        resource=f"patient:{patient.id}:note:{dn.id}",
+        details=f"doctor_id={doctor.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": dn.id,
+        "doctor_id": doctor.id,
+        "doctor_name": doctor.full_name,
+        "created_at": dn.created_at.isoformat(),
+        "note": clean_note,
     }

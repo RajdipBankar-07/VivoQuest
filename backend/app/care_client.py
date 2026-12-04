@@ -368,5 +368,51 @@ class CareClient:
             lines = lines[1:]
         return "\n".join(line for line in lines if line.strip())
 
+    def upload_doctor_note(
+        self,
+        care_patient_id: str,
+        doctor_id: int,
+        doctor_name: str,
+        created_iso: str,
+        note: str,
+    ) -> dict:
+        """Save a doctor clinical note as a PDF document linked to the patient in CARE."""
+        lines = [
+            f"VivoQuest Doctor Clinical Note",
+            f"Doctor ID: {doctor_id} ({doctor_name})",
+            f"Time: {created_iso}",
+            "",
+        ] + note.splitlines()
+        pdf_bytes = _build_simple_pdf(lines)
+        payload = {
+            "name": f"Doctor Note ({created_iso[:10]})",
+            "original_name": f"doctor_note_{doctor_id}_{created_iso[:10]}.pdf",
+            "file_type": "patient",
+            "file_category": "unspecified",
+            "associating_id": care_patient_id,
+            "file_data": base64.b64encode(pdf_bytes).decode("ascii"),
+        }
+        with httpx.Client(timeout=30.0) as client:
+            res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
+            return res.json()
+
+    def get_doctor_note_text(self, care_note_id: str) -> str:
+        """Download a doctor note PDF from CARE and extract the clinical note body."""
+        import re
+
+        raw_bytes, _ = self.download_file_bytes(care_note_id)
+        text = raw_bytes.decode("latin-1", errors="replace")
+        matches = re.findall(r"\(([^()]*)\)\s*Tj", text)
+        lines = [
+            m.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+            for m in matches
+        ]
+        # Skip the 3 metadata header lines if present
+        if lines and lines[0].startswith("VivoQuest Doctor Clinical Note"):
+            lines = lines[1:]
+            while lines and (lines[0].startswith("Doctor ID:") or lines[0].startswith("Time:")):
+                lines = lines[1:]
+        return "\n".join(line for line in lines if line.strip())
+
 
 care_client = CareClient()

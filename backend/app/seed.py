@@ -1,6 +1,7 @@
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import Patient, Role, User
 
 ROLES = [
@@ -18,6 +19,9 @@ def seed_roles_and_admin(db: Session, hash_password_fn) -> None:
         if not db.query(Role).filter(Role.name == name).first():
             db.add(Role(name=name, description=description))
     db.commit()
+
+    if settings.env.lower() == "production":
+        return
 
     defaults = [
         ("admin", "admin@vivoquest.com", "VivoQuest Admin", "Admin123!"),

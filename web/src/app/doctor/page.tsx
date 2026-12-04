@@ -66,9 +66,14 @@ export default function DoctorDashboardPage() {
           <h1>Doctor — Care Plan Review</h1>
           <div className="muted">Review draft plans against the original discharge summary</div>
         </div>
-        <button type="button" className="secondary" onClick={handleLogout}>
-          Logout
-        </button>
+        <div className="row">
+          <Link href="/doctor/patients">
+            <button type="button">My Patients</button>
+          </Link>
+          <button type="button" className="secondary" onClick={handleLogout}>
+            Logout
+          </button>
+        </div>
       </div>
 
       <div className="card">

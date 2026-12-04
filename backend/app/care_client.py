@@ -11,30 +11,45 @@ class CareClient:
 
     def __init__(self, base_url: str | None = None):
         self.base_url = (base_url or settings.care_base_url).rstrip("/")
+        self._access_token: str | None = None
         self._geo_org_id: str | None = None
         self._facility_id: str | None = None
 
-    def _login(self, client: httpx.Client) -> str:
+    def _login(self, client: httpx.Client, force: bool = False) -> str:
+        if self._access_token and not force:
+            return self._access_token
         res = client.post(
             f"{self.base_url}/api/v1/auth/login/",
             json={"username": settings.care_username, "password": settings.care_password},
         )
         res.raise_for_status()
-        return res.json()["access"]
+        self._access_token = res.json()["access"]
+        return self._access_token
 
-    def _ensure_geo_org(self, client: httpx.Client, headers: dict) -> str:
+    def _request(self, client: httpx.Client, method: str, path: str, **kwargs) -> httpx.Response:
+        token = self._login(client)
+        headers = {**kwargs.pop("headers", {}), "Authorization": f"Bearer {token}"}
+        res = client.request(method, f"{self.base_url}{path}", headers=headers, **kwargs)
+        if res.status_code == 401:
+            token = self._login(client, force=True)
+            headers["Authorization"] = f"Bearer {token}"
+            res = client.request(method, f"{self.base_url}{path}", headers=headers, **kwargs)
+        res.raise_for_status()
+        return res
+
+    def _ensure_geo_org(self, client: httpx.Client) -> str:
         if self._geo_org_id:
             return self._geo_org_id
-        res = client.get(f"{self.base_url}/api/v1/organization/?org_type=govt", headers=headers)
-        res.raise_for_status()
+        res = self._request(client, "GET", "/api/v1/organization/?org_type=govt")
         results = res.json().get("results", [])
         if results:
             self._geo_org_id = results[0]["id"]
             return self._geo_org_id
 
-        create_res = client.post(
-            f"{self.base_url}/api/v1/organization/",
-            headers=headers,
+        create_res = self._request(
+            client,
+            "POST",
+            "/api/v1/organization/",
             json={
                 "name": "VivoQuest District",
                 "org_type": "govt",
@@ -42,23 +57,22 @@ class CareClient:
                 "metadata": {"govt_org_type": "state"},
             },
         )
-        create_res.raise_for_status()
         self._geo_org_id = create_res.json()["id"]
         return self._geo_org_id
 
-    def _ensure_facility(self, client: httpx.Client, headers: dict, geo_org_id: str) -> str:
+    def _ensure_facility(self, client: httpx.Client, geo_org_id: str) -> str:
         if self._facility_id:
             return self._facility_id
-        res = client.get(f"{self.base_url}/api/v1/facility/", headers=headers)
-        res.raise_for_status()
+        res = self._request(client, "GET", "/api/v1/facility/")
         results = res.json().get("results", [])
         if results:
             self._facility_id = results[0]["id"]
             return self._facility_id
 
-        create_res = client.post(
-            f"{self.base_url}/api/v1/facility/",
-            headers=headers,
+        create_res = self._request(
+            client,
+            "POST",
+            "/api/v1/facility/",
             json={
                 "name": "VivoQuest Home Care Hub",
                 "description": "Home care facility for VivoQuest",
@@ -71,30 +85,23 @@ class CareClient:
                 "is_public": False,
             },
         )
-        create_res.raise_for_status()
         self._facility_id = create_res.json()["id"]
         return self._facility_id
 
     def create_patient(self, payload: dict) -> dict:
         """Ensure org & facility exist, then create a patient in CARE."""
         with httpx.Client(timeout=20.0) as client:
-            token = self._login(client)
-            headers = {"Authorization": f"Bearer {token}"}
-            geo_org_id = self._ensure_geo_org(client, headers)
-            self._ensure_facility(client, headers, geo_org_id)
+            geo_org_id = self._ensure_geo_org(client)
+            self._ensure_facility(client, geo_org_id)
 
             care_payload = {**payload, "geo_organization": geo_org_id}
-            res = client.post(f"{self.base_url}/api/v1/patient/", headers=headers, json=care_payload)
-            res.raise_for_status()
+            res = self._request(client, "POST", "/api/v1/patient/", json=care_payload)
             return res.json()
 
     def get_patient(self, care_patient_id: str) -> dict:
         """Fetch a single patient record from CARE."""
         with httpx.Client(timeout=20.0) as client:
-            token = self._login(client)
-            headers = {"Authorization": f"Bearer {token}"}
-            res = client.get(f"{self.base_url}/api/v1/patient/{care_patient_id}/", headers=headers)
-            res.raise_for_status()
+            res = self._request(client, "GET", f"/api/v1/patient/{care_patient_id}/")
             return res.json()
 
     def upload_discharge_summary(
@@ -110,26 +117,13 @@ class CareClient:
             "file_data": base64.b64encode(file_bytes).decode("ascii"),
         }
         with httpx.Client(timeout=30.0) as client:
-            token = self._login(client)
-            headers = {"Authorization": f"Bearer {token}"}
-            res = client.post(
-                f"{self.base_url}/api/v1/files/upload-file/",
-                headers=headers,
-                json=payload,
-            )
-            res.raise_for_status()
+            res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
             return res.json()
 
     def download_file_bytes(self, care_file_id: str) -> tuple[bytes, str]:
         """Fetch signed URL from CARE on the server side and download file bytes."""
         with httpx.Client(timeout=30.0) as client:
-            token = self._login(client)
-            headers = {"Authorization": f"Bearer {token}"}
-            meta_res = client.get(
-                f"{self.base_url}/api/v1/files/{care_file_id}/",
-                headers=headers,
-            )
-            meta_res.raise_for_status()
+            meta_res = self._request(client, "GET", f"/api/v1/files/{care_file_id}/")
             meta = meta_res.json()
             signed_url = meta["read_signed_url"]
 

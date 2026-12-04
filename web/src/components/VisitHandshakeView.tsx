@@ -32,6 +32,7 @@ export default function VisitHandshakeView({ role }: { role: "nurse" | "patient"
   const [newDate, setNewDate] = useState("");
   const [newTime, setNewTime] = useState("");
   const [reason, setReason] = useState("");
+  const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
@@ -64,42 +65,52 @@ export default function VisitHandshakeView({ role }: { role: "nurse" | "patient"
 
   async function handleAccept(visitId: number) {
     const token = localStorage.getItem("vq_token");
-    if (!token) return;
+    if (!token || busyId === visitId) return;
     setError("");
     setSuccess("");
-    const res = await fetch(`${API_URL}/visits/${visitId}/accept`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.detail || "Could not accept visit");
-      return;
+    setBusyId(visitId);
+    try {
+      const res = await fetch(`${API_URL}/visits/${visitId}/accept`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Could not accept visit");
+        return;
+      }
+      setSuccess(`Visit #${visitId} status: ${data.status}`);
+      await loadAll(token);
+    } finally {
+      setBusyId(null);
     }
-    setSuccess(`Visit #${visitId} status: ${data.status}`);
-    await loadAll(token);
   }
 
   async function handlePropose(e: FormEvent, visitId: number) {
     e.preventDefault();
     const token = localStorage.getItem("vq_token");
-    if (!token) return;
+    if (!token || busyId === visitId) return;
     setError("");
     setSuccess("");
-    const res = await fetch(`${API_URL}/visits/${visitId}/propose-time`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ visit_date: newDate, visit_time: newTime, reason }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.detail || "Could not propose new time");
-      return;
+    setBusyId(visitId);
+    try {
+      const res = await fetch(`${API_URL}/visits/${visitId}/propose-time`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ visit_date: newDate, visit_time: newTime, reason }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Could not propose new time");
+        return;
+      }
+      setSuccess(`New time proposed for Visit #${visitId}. Waiting for the other side.`);
+      setEditingId(null);
+      setReason("");
+      await loadAll(token);
+    } finally {
+      setBusyId(null);
     }
-    setSuccess(`New time proposed for Visit #${visitId}. Waiting for the other side.`);
-    setEditingId(null);
-    setReason("");
-    await loadAll(token);
   }
 
   async function markRead(notifId: number) {
@@ -189,12 +200,13 @@ export default function VisitHandshakeView({ role }: { role: "nurse" | "patient"
                   </td>
                   <td>
                     <div style={{ display: "flex", gap: 8, marginBottom: editingId === v.id ? 8 : 0 }}>
-                      <button type="button" onClick={() => handleAccept(v.id)}>
-                        Accept
+                      <button type="button" disabled={busyId === v.id} onClick={() => handleAccept(v.id)}>
+                        {busyId === v.id ? "Please wait..." : "Accept"}
                       </button>
                       <button
                         type="button"
                         className="secondary"
+                        disabled={busyId === v.id}
                         onClick={() => {
                           setEditingId(editingId === v.id ? null : v.id);
                           setNewDate(v.visit_date);
@@ -224,7 +236,9 @@ export default function VisitHandshakeView({ role }: { role: "nurse" | "patient"
                           placeholder="Reason for time change"
                           required
                         />
-                        <button type="submit">Send Proposal</button>
+                        <button type="submit" disabled={busyId === v.id}>
+                          {busyId === v.id ? "Please wait..." : "Send Proposal"}
+                        </button>
                       </form>
                     )}
                   </td>

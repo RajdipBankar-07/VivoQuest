@@ -12,6 +12,7 @@ export default function NotificationsScreen({
 }) {
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [busyId, setBusyId] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     setRefreshing(true);
@@ -27,8 +28,14 @@ export default function NotificationsScreen({
   }, [load]);
 
   async function handleRead(id: number) {
-    await markNotificationRead(token, id);
-    await load();
+    if (busyId === id) return;
+    setBusyId(id);
+    try {
+      await markNotificationRead(token, id);
+      await load();
+    } finally {
+      setBusyId(null);
+    }
   }
 
   return (
@@ -57,8 +64,11 @@ export default function NotificationsScreen({
               <TouchableOpacity
                 style={[styles.buttonSecondary, { marginTop: 10, marginBottom: 0 }]}
                 onPress={() => handleRead(n.id)}
+                disabled={busyId === n.id}
               >
-                <Text style={styles.buttonSecondaryText}>Mark as Read</Text>
+                <Text style={styles.buttonSecondaryText}>
+                  {busyId === n.id ? "Please wait..." : "Mark as Read"}
+                </Text>
               </TouchableOpacity>
             )}
           </View>

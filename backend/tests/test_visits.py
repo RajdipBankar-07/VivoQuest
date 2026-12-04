@@ -138,7 +138,7 @@ def test_visit_handshake_pricing_notifications_and_isolation():
         prop = client.post(
             f"/visits/{visit_id}/propose-time",
             headers=pat1_h,
-            json={"visit_date": "2026-12-06", "visit_time": "04:00 PM", "reason": "Doctor appointment in morning"},
+            json={"visit_date": "2026-12-15", "visit_time": "04:00 PM", "reason": "Doctor appointment in morning"},
         )
         assert prop.status_code == 200
         assert prop.json()["status"] == "PROPOSED"

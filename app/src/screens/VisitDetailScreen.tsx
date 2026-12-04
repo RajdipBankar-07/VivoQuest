@@ -87,7 +87,7 @@ export default function VisitDetailScreen({
         <View style={styles.card}>
           {!visit.nurse_accepted && (
             <TouchableOpacity style={styles.button} onPress={handleAccept} disabled={busy}>
-              <Text style={styles.buttonText}>{busy ? "Saving..." : "Accept Visit"}</Text>
+              <Text style={styles.buttonText}>{busy ? "Please wait..." : "Accept Visit"}</Text>
             </TouchableOpacity>
           )}
           <TouchableOpacity
@@ -107,7 +107,7 @@ export default function VisitDetailScreen({
               <Text style={styles.label}>Reason</Text>
               <TextInput style={styles.input} value={reason} onChangeText={setReason} placeholder="Why change?" />
               <TouchableOpacity style={styles.button} onPress={handlePropose} disabled={busy}>
-                <Text style={styles.buttonText}>Send New Time</Text>
+                <Text style={styles.buttonText}>{busy ? "Please wait..." : "Send New Time"}</Text>
               </TouchableOpacity>
             </View>
           )}

@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -8,6 +8,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Respon
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.auth import (
@@ -38,6 +39,19 @@ def _ensure_patient_columns() -> None:
     with engine.begin() as conn:
         for stmt in stmts:
             conn.execute(text(stmt))
+        # Add unique constraint on (plan_id, visit_date) when no duplicates exist
+        conn.execute(
+            text(
+                """
+                DO $$
+                BEGIN
+                    ALTER TABLE visits ADD CONSTRAINT uq_visits_plan_date UNIQUE (plan_id, visit_date);
+                EXCEPTION
+                    WHEN duplicate_table OR duplicate_object OR unique_violation THEN NULL;
+                END $$;
+                """
+            )
+        )
 
 
 @asynccontextmanager
@@ -567,10 +581,19 @@ def create_draft_plan(
     file_row = (
         db.query(PatientFile)
         .filter(PatientFile.id == file_id, PatientFile.patient_id == patient_id)
+        .with_for_update()
         .first()
     )
     if not file_row:
         raise HTTPException(status_code=404, detail="Patient file not found")
+
+    existing_draft = (
+        db.query(CarePlan)
+        .filter(CarePlan.file_id == file_id, CarePlan.status == "DRAFT")
+        .first()
+    )
+    if existing_draft:
+        raise HTTPException(status_code=409, detail="A DRAFT plan already exists for this file")
 
     try:
         file_bytes, mime_type = care_client.download_file_bytes(file_row.care_file_id)
@@ -715,11 +738,11 @@ def doctor_approve_plan(
     db: Session = Depends(get_db),
 ):
     """Doctor-only: approve a DRAFT plan and save it in CARE."""
-    row = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
+    row = db.query(CarePlan).filter(CarePlan.id == plan_id).with_for_update().first()
     if not row:
         raise HTTPException(status_code=404, detail="Plan not found")
     if row.status != "DRAFT":
-        raise HTTPException(status_code=400, detail="Only DRAFT plans can be approved")
+        raise HTTPException(status_code=409, detail=f"Plan is already {row.status}")
 
     patient = db.query(Patient).filter(Patient.id == row.patient_id).first()
     if not patient:
@@ -764,11 +787,11 @@ def doctor_reject_plan(
     db: Session = Depends(get_db),
 ):
     """Doctor-only: reject a DRAFT plan with a reason."""
-    row = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
+    row = db.query(CarePlan).filter(CarePlan.id == plan_id).with_for_update().first()
     if not row:
         raise HTTPException(status_code=404, detail="Plan not found")
     if row.status != "DRAFT":
-        raise HTTPException(status_code=400, detail="Only DRAFT plans can be rejected")
+        raise HTTPException(status_code=409, detail=f"Plan is already {row.status}")
     if not body.reason.strip():
         raise HTTPException(status_code=400, detail="Rejection reason is required")
 
@@ -794,8 +817,21 @@ def doctor_reject_plan(
 
 
 def _notify(db: Session, user_id: int | None, text_msg: str) -> None:
-    if user_id:
+    if not user_id:
+        return
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=60)
+    recent = (
+        db.query(Notification)
+        .filter(
+            Notification.user_id == user_id,
+            Notification.text == text_msg,
+            Notification.created_at >= cutoff,
+        )
+        .first()
+    )
+    if not recent:
         db.add(Notification(user_id=user_id, text=text_msg))
+        db.flush()
 
 
 def _serialize_visit(db: Session, v: Visit) -> dict:
@@ -916,12 +952,15 @@ def create_visits_from_plan(
     admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    """Admin-only: create UNASSIGNED visits from an APPROVED plan."""
-    plan = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
+    """Admin-only: create UNASSIGNED visits from an APPROVED plan (idempotent)."""
+    plan = db.query(CarePlan).filter(CarePlan.id == plan_id).with_for_update().first()
     if not plan:
         raise HTTPException(status_code=404, detail="Plan not found")
     if plan.status != "APPROVED":
         raise HTTPException(status_code=400, detail="Visits can only be created from an APPROVED plan")
+
+    if db.query(Visit).filter(Visit.plan_id == plan.id).first():
+        raise HTTPException(status_code=409, detail="Visits already created for this plan")
 
     plan_data = json.loads(plan.plan_json)
     dates = plan_data.get("visits", {}).get("dates", [])
@@ -941,7 +980,12 @@ def create_visits_from_plan(
         )
         db.add(v)
         created.append(v)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Visits already created for this plan")
+
     for v in created:
         db.refresh(v)
 
@@ -964,8 +1008,8 @@ def assign_nurse(
     admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    """Admin-only: assign a nurse to a patient and propose all UNASSIGNED visits."""
-    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    """Admin-only: assign a nurse to a patient and propose all UNASSIGNED visits (idempotent)."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).with_for_update().first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
 
@@ -973,12 +1017,16 @@ def assign_nurse(
     if not nurse or nurse.role.name != "nurse":
         raise HTTPException(status_code=400, detail="Selected user is not a nurse")
 
-    patient.assigned_nurse_id = nurse.id
     unassigned = (
         db.query(Visit)
         .filter(Visit.patient_id == patient.id, Visit.status == "UNASSIGNED")
+        .with_for_update()
         .all()
     )
+    if patient.assigned_nurse_id == nurse.id and not unassigned:
+        return {"patient_id": patient.id, "nurse_id": nurse.id, "proposed_count": 0, "already_assigned": True}
+
+    patient.assigned_nurse_id = nurse.id
     now = datetime.now(timezone.utc)
     for v in unassigned:
         v.nurse_id = nurse.id
@@ -1089,14 +1137,19 @@ def accept_visit(
     user: User = Depends(require_roles("nurse", "patient")),
     db: Session = Depends(get_db),
 ):
-    """Nurse or patient accepts the proposed visit date/time."""
-    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    """Nurse or patient accepts the proposed visit date/time (idempotent)."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).with_for_update().first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
 
     patient = _check_visit_actor(db, visit, user)
     if visit.status in ("UNASSIGNED", "CANCELLED", "COMPLETED"):
         raise HTTPException(status_code=400, detail=f"Cannot accept visit in status {visit.status}")
+
+    if user.role.name == "nurse" and visit.nurse_accepted:
+        return _serialize_visit(db, visit)
+    if user.role.name == "patient" and visit.patient_accepted:
+        return _serialize_visit(db, visit)
 
     if user.role.name == "nurse":
         visit.nurse_accepted = True
@@ -1137,7 +1190,7 @@ def propose_visit_time(
     db: Session = Depends(get_db),
 ):
     """Nurse or patient proposes a new date/time; clears both acceptances and resets to PROPOSED."""
-    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    visit = db.query(Visit).filter(Visit.id == visit_id).with_for_update().first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
 
@@ -1147,9 +1200,32 @@ def propose_visit_time(
     if not body.reason.strip():
         raise HTTPException(status_code=400, detail="Reason for time change is required")
 
-    visit.visit_date = body.visit_date.strip()
-    visit.visit_time = body.visit_time.strip()
-    visit.change_reason = body.reason.strip()
+    new_date = body.visit_date.strip()
+    new_time = body.visit_time.strip()
+    new_reason = body.reason.strip()
+    if (
+        visit.status == "PROPOSED"
+        and visit.visit_date == new_date
+        and visit.visit_time == new_time
+        and visit.change_reason == new_reason
+    ):
+        return _serialize_visit(db, visit)
+
+    if new_date != visit.visit_date:
+        collision = (
+            db.query(Visit)
+            .filter(Visit.plan_id == visit.plan_id, Visit.visit_date == new_date, Visit.id != visit.id)
+            .first()
+        )
+        if collision:
+            raise HTTPException(
+                status_code=400,
+                detail="Another visit for this plan is already scheduled on that date",
+            )
+
+    visit.visit_date = new_date
+    visit.visit_time = new_time
+    visit.change_reason = new_reason
     visit.nurse_accepted = False
     visit.patient_accepted = False
     visit.status = "PROPOSED"

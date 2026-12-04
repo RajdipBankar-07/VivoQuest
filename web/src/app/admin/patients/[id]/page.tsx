@@ -365,7 +365,7 @@ export default function PatientDetailPage() {
             required
           />
           <button type="submit" disabled={uploading || !selectedFile}>
-            {uploading ? "Uploading..." : "Upload File"}
+            {uploading ? "Please wait..." : "Upload File"}
           </button>
         </form>
       </div>
@@ -399,7 +399,7 @@ export default function PatientDetailPage() {
                       disabled={draftingFileId === f.id}
                       onClick={() => handleCreateDraft(f.id)}
                     >
-                      {draftingFileId === f.id ? "Creating..." : "Create Draft Plan"}
+                      {draftingFileId === f.id ? "Please wait..." : "Create Draft Plan"}
                     </button>
                   </td>
                 </tr>
@@ -437,7 +437,7 @@ export default function PatientDetailPage() {
                   <td>
                     {pl.status === "APPROVED" ? (
                       <button type="button" disabled={busy} onClick={() => handleCreateVisits(pl.id)}>
-                        Create Visits
+                        {busy ? "Please wait..." : "Create Visits"}
                       </button>
                     ) : (
                       <span className="muted">Waiting for doctor approval</span>
@@ -474,7 +474,7 @@ export default function PatientDetailPage() {
               ))}
             </select>
             <button type="submit" disabled={busy || patientUsers.length === 0}>
-              Save Patient Login
+              {busy ? "Please wait..." : "Save Patient Login"}
             </button>
           </form>
         </div>
@@ -496,7 +496,7 @@ export default function PatientDetailPage() {
               ))}
             </select>
             <button type="submit" disabled={busy || nurses.length === 0}>
-              Assign Nurse &amp; Propose Visits
+              {busy ? "Please wait..." : "Assign Nurse & Propose Visits"}
             </button>
           </form>
         </div>
@@ -526,7 +526,7 @@ export default function PatientDetailPage() {
               onChange={(e) => setTotalPrice(e.target.value)}
             />
             <button type="submit" disabled={busy}>
-              Save Pricing
+              {busy ? "Please wait..." : "Save Pricing"}
             </button>
           </form>
         </div>

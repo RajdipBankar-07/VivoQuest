@@ -284,10 +284,10 @@ export default function DoctorPlanReviewPage() {
             <>
               <div style={{ display: "flex", gap: 10, marginBottom: 16 }}>
                 <button type="button" className="secondary" disabled={busy} onClick={handleSave}>
-                  Save Edits
+                  {busy ? "Please wait..." : "Save Edits"}
                 </button>
                 <button type="button" disabled={busy} onClick={handleApprove}>
-                  Approve Plan
+                  {busy ? "Please wait..." : "Approve Plan"}
                 </button>
               </div>
               <label>Rejection Reason (if rejecting)</label>
@@ -302,7 +302,7 @@ export default function DoctorPlanReviewPage() {
                 onClick={handleReject}
                 style={{ background: "#b91c1c" }}
               >
-                Reject Plan
+                {busy ? "Please wait..." : "Reject Plan"}
               </button>
             </>
           ) : (

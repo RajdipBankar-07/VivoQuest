@@ -78,6 +78,7 @@ def _ensure_patient_columns() -> None:
         "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS time_of_day VARCHAR(64) NOT NULL DEFAULT ''",
         "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS end_date VARCHAR(16)",
         "ALTER TABLE patients ADD COLUMN IF NOT EXISTS template_ids_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS is_dismissed BOOLEAN NOT NULL DEFAULT FALSE",
     ]
     with engine.begin() as conn:
         for stmt in stmts:
@@ -1446,7 +1447,7 @@ def list_notifications(
     """List notifications for the logged-in user."""
     rows = (
         db.query(Notification)
-        .filter(Notification.user_id == user.id)
+        .filter(Notification.user_id == user.id, Notification.is_dismissed.is_(False))
         .order_by(Notification.id.desc())
         .limit(50)
         .all()
@@ -1476,6 +1477,41 @@ def mark_notification_read(
     n.is_read = True
     db.commit()
     return {"id": n.id, "is_read": n.is_read}
+
+
+@app.post("/notifications/read-all")
+def mark_all_notifications_read(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Mark all active notifications for the logged-in user as read."""
+    updated = (
+        db.query(Notification)
+        .filter(
+            Notification.user_id == user.id,
+            Notification.is_dismissed.is_(False),
+            Notification.is_read.is_(False),
+        )
+        .update({"is_read": True}, synchronize_session=False)
+    )
+    db.commit()
+    return {"marked_read": updated}
+
+
+@app.post("/notifications/{notif_id}/dismiss")
+def dismiss_notification(
+    notif_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Dismiss a notification from the active notification list."""
+    n = db.query(Notification).filter(Notification.id == notif_id, Notification.user_id == user.id).first()
+    if not n:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    n.is_dismissed = True
+    n.is_read = True
+    db.commit()
+    return {"id": n.id, "is_dismissed": True}
 
 
 def _resolve_alert_patient_id(db: Session, user: User, patient_id: int | None = None) -> int:

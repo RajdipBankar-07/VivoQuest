@@ -174,12 +174,20 @@ export default function App() {
                 setPatientSub(null);
                 selectPatientTab("plan");
               }}
+              onOpenReport={(vid) => {
+                setSelectedVisit({ id: vid } as Visit);
+                setPatientSub("report_detail");
+              }}
             />
           ) : patientSub === "notifications" ? (
             <NotificationsScreen
               token={token}
               patientName={user.full_name}
               onBack={() => setPatientSub(null)}
+              onNavigateTab={(tab) => {
+                setPatientSub(null);
+                selectPatientTab(tab);
+              }}
             />
           ) : patientSub === "schedule" ? (
             <PatientScheduleScreen

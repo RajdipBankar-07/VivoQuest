@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { AlertTriangle, Calendar, ClipboardList, Pill } from "lucide-react-native";
+import { AlertTriangle, Calendar, CheckCircle2, ClipboardList, Pill, ShieldCheck } from "lucide-react-native";
+import { CircularProgressRing } from "../../components/CircularProgressRing";
 import { syncMedicineNotifications } from "../../notifications";
 import { downloadAndShareVisitReportPdf } from "../../pdfReport";
 import {
@@ -129,6 +130,8 @@ export default function PatientTodayScreen({
   const unreadNotifs = notifs.filter((n) => !n.is_read);
   const pendingMeds = reminders.filter((r) => !r.done_today);
   const doneMeds = reminders.filter((r) => r.done_today);
+  const medProgress = reminders.length > 0 ? doneMeds.length / reminders.length : 1;
+  const medPct = reminders.length > 0 ? Math.round(medProgress * 100) : 100;
 
   const TIME_SLOTS = ["morning", "afternoon", "evening", "night", "when needed", "daily"];
   const groupedMeds: Record<string, ReminderItem[]> = {};
@@ -175,6 +178,61 @@ export default function PatientTodayScreen({
           <LoadingState count={4} />
         ) : (
           <>
+            {/* Hero Daily Care Summary */}
+            <View
+              style={{
+                backgroundColor: theme.colors.card,
+                borderRadius: theme.radii.xl,
+                borderWidth: 1,
+                borderColor: theme.colors.primarySoft,
+                padding: 18,
+                marginBottom: 12,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 16,
+                ...theme.shadow.elevated,
+              }}
+            >
+              <CircularProgressRing
+                progress={reminders.length > 0 ? medProgress : 0}
+                size={80}
+                strokeWidth={8}
+                label={reminders.length > 0 ? `${medPct}%` : "0%"}
+                sublabel="Doses"
+                color={pendingMeds.length === 0 && reminders.length > 0 ? theme.colors.successText : theme.colors.primary}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary }}>
+                  {reminders.length === 0
+                    ? "Daily Care Summary"
+                    : pendingMeds.length === 0
+                      ? "All doses taken today!"
+                      : `${pendingMeds.length} medicine dose${pendingMeds.length === 1 ? "" : "s"} due today`}
+                </Text>
+                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 4, lineHeight: 19 }}>
+                  {upcomingVisit
+                    ? `Next visit: ${upcomingVisit.visit_date} at ${upcomingVisit.visit_time}`
+                    : "No upcoming nurse visit scheduled."}
+                </Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8 }}>
+                  <CheckCircle2
+                    size={14}
+                    color={latestPlan ? theme.colors.successText : theme.colors.warningText}
+                    strokeWidth={2.2}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: "700",
+                      color: latestPlan ? theme.colors.successText : theme.colors.warningText,
+                    }}
+                  >
+                    {latestPlan ? "Care Plan Approved" : "Care Plan Pending Review"}
+                  </Text>
+                </View>
+              </View>
+            </View>
+
             {/* Health Overview */}
             <SectionHeader title="Health Overview" />
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
@@ -183,38 +241,44 @@ export default function PatientTodayScreen({
                 value={`${doneMeds.length}/${reminders.length}`}
                 subtext={reminders.length === 0 ? "No doses today" : `${pendingMeds.length} remaining`}
                 tone={pendingMeds.length === 0 && reminders.length > 0 ? "green" : "teal"}
+                icon={<Pill size={15} color={theme.colors.primary} strokeWidth={2.2} />}
               />
               <HealthSummaryCard
                 label="Next Visit"
                 value={upcomingVisit ? upcomingVisit.visit_date.slice(5) : "None"}
                 subtext={upcomingVisit ? upcomingVisit.visit_time : "No upcoming visit"}
                 tone="blue"
+                icon={<Calendar size={15} color={theme.colors.infoText} strokeWidth={2.2} />}
               />
               <HealthSummaryCard
-                label="Last Completed"
+                label="Latest Report"
                 value={latestCompleted ? latestCompleted.visit_date.slice(5) : "—"}
-                subtext={latestCompleted ? latestCompleted.nurse_name || "Visit done" : "No reports yet"}
+                subtext={latestCompleted ? "Completed • PDF Ready" : "No reports yet"}
                 tone="green"
+                icon={<ClipboardList size={15} color={theme.colors.successText} strokeWidth={2.2} />}
               />
               <HealthSummaryCard
                 label="Care Plan"
                 value={latestPlan ? "Approved" : "Pending"}
                 subtext={latestPlan?.approved_by_name || "Awaiting doctor"}
                 tone={latestPlan ? "green" : "amber"}
+                icon={
+                  <ShieldCheck
+                    size={15}
+                    color={latestPlan ? theme.colors.successText : theme.colors.warningText}
+                    strokeWidth={2.2}
+                  />
+                }
               />
             </View>
 
-            {/* Today's Visit */}
-            <SectionHeader title="Today's Visit" actionLabel="All Visits →" onAction={onOpenVisits} />
-            {todaysVisits.length === 0 ? (
-              <EmptyState
-                icon={<Calendar size={26} color={theme.colors.primary} strokeWidth={2} />}
-                title="No visit scheduled today"
-                description="View your Visits calendar to check upcoming appointments."
-                actionLabel="Open Visits"
-                onAction={onOpenVisits}
-              />
-            ) : (
+            {/* Today's / Next Visit */}
+            <SectionHeader
+              title={todaysVisits.length > 0 ? "Today's Visit" : "Next Upcoming Visit"}
+              actionLabel="All Visits →"
+              onAction={onOpenVisits}
+            />
+            {todaysVisits.length > 0 ? (
               todaysVisits.map((v) => (
                 <VisitCard
                   key={v.id}
@@ -225,6 +289,22 @@ export default function PatientTodayScreen({
                   onViewReport={() => onSelectReport(v)}
                 />
               ))
+            ) : upcomingVisit ? (
+              <VisitCard
+                visit={upcomingVisit}
+                busy={busyVisitId === upcomingVisit.id}
+                onAccept={() => handleAcceptVisit(upcomingVisit.id)}
+                onPropose={onOpenVisits}
+                onViewReport={() => onSelectReport(upcomingVisit)}
+              />
+            ) : (
+              <EmptyState
+                icon={<Calendar size={26} color={theme.colors.primary} strokeWidth={2} />}
+                title="No upcoming visits"
+                description="View your Visits calendar to check past or scheduled appointments."
+                actionLabel="Open Visits"
+                onAction={onOpenVisits}
+              />
             )}
 
             {/* Today's Medicines */}

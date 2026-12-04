@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { Info, LogOut } from "lucide-react-native";
 import { AuthUser } from "../../api";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
@@ -63,9 +64,12 @@ export default function PatientSettingsScreen({
             ...theme.shadow.card,
           }}
         >
-          <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
-            VivoQuest Home Care App
-          </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Info size={17} color={theme.colors.primary} strokeWidth={2.2} />
+            <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
+              VivoQuest Home Care App
+            </Text>
+          </View>
           <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 4, lineHeight: 20 }}>
             Follow your doctor&apos;s instructions. Contact the hospital directly if you feel worse or need urgent medical help.
           </Text>
@@ -75,6 +79,9 @@ export default function PatientSettingsScreen({
           onPress={() => setConfirmLogout(true)}
           style={{
             marginTop: 24,
+            flexDirection: "row",
+            justifyContent: "center",
+            gap: 8,
             backgroundColor: theme.colors.dangerBg,
             borderWidth: 1,
             borderColor: theme.colors.dangerBorder,
@@ -83,6 +90,7 @@ export default function PatientSettingsScreen({
             alignItems: "center",
           }}
         >
+          <LogOut size={18} color={theme.colors.dangerText} strokeWidth={2.2} />
           <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.dangerText }}>Log Out</Text>
         </TouchableOpacity>
       </ScrollView>

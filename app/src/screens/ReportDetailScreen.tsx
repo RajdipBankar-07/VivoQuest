@@ -179,7 +179,7 @@ export default function ReportDetailScreen({
               </View>
             </View>
 
-            {/* Visit Metadata Card */}
+            {/* Patient & Visit Metadata Card */}
             <View
               style={{
                 backgroundColor: theme.colors.card,
@@ -191,20 +191,48 @@ export default function ReportDetailScreen({
                 ...theme.shadow.card,
               }}
             >
-              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                <Text style={{ fontSize: 17, fontWeight: "700", color: theme.colors.textPrimary }}>
-                  {report.visit_date} • {report.visit_time}
-                </Text>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.primary, textTransform: "uppercase" }}>
+                    {report.patient_name || patientName}
+                    {report.patient_age ? ` • ${report.patient_age} yrs` : ""}
+                    {report.patient_sex ? ` • ${report.patient_sex}` : ""}
+                  </Text>
+                  <Text style={{ fontSize: 17, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 2 }}>
+                    {report.visit_date} • {report.visit_time}
+                  </Text>
+                </View>
                 <StatusBadge status="COMPLETED" />
               </View>
-              <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 4 }}>
+              <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 6 }}>
                 Recorded by {report.nurse_name || "Nurse"}
               </Text>
-              {report.treating_doctor ? (
-                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2 }}>
-                  Treating Doctor: {report.treating_doctor}
-                  {report.follow_up_date ? ` • Follow-up: ${report.follow_up_date}` : ""}
-                </Text>
+              {report.treating_doctor || report.doctor_review_status || report.follow_up_date ? (
+                <View
+                  style={{
+                    marginTop: 10,
+                    paddingTop: 10,
+                    borderTopWidth: 1,
+                    borderTopColor: theme.colors.border,
+                    gap: 3,
+                  }}
+                >
+                  {report.treating_doctor ? (
+                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                      Treating Doctor: <Text style={{ fontWeight: "700", color: theme.colors.textPrimary }}>{report.treating_doctor}</Text>
+                    </Text>
+                  ) : null}
+                  {report.doctor_review_status ? (
+                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                      Care Plan Status: <Text style={{ fontWeight: "700", color: theme.colors.successText }}>{report.doctor_review_status}</Text>
+                    </Text>
+                  ) : null}
+                  {report.follow_up_date ? (
+                    <Text style={{ fontSize: 13, color: theme.colors.textSecondary }}>
+                      Follow-Up Date: <Text style={{ fontWeight: "700", color: theme.colors.textPrimary }}>{report.follow_up_date}</Text>
+                    </Text>
+                  ) : null}
+                </View>
               ) : null}
             </View>
 
@@ -223,18 +251,23 @@ export default function ReportDetailScreen({
                     key={idx}
                     style={{
                       width: "48%",
-                      backgroundColor: theme.colors.card,
+                      backgroundColor: v.highlight ? theme.colors.dangerBg : theme.colors.card,
                       borderRadius: theme.radii.md,
                       borderWidth: 1,
-                      borderColor: theme.colors.border,
+                      borderColor: v.highlight ? theme.colors.dangerBorder : theme.colors.border,
                       padding: 14,
                       ...theme.shadow.card,
                     }}
                   >
-                    <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.textSecondary }}>
-                      {v.name}
-                    </Text>
-                    <Text style={{ fontSize: 19, fontWeight: "800", color: theme.colors.textPrimary, marginTop: 4 }}>
+                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 4 }}>
+                      <Text style={{ fontSize: 12, fontWeight: "700", color: v.highlight ? theme.colors.dangerText : theme.colors.textSecondary, flex: 1 }}>
+                        {v.name}
+                      </Text>
+                      {v.highlight ? (
+                        <Text style={{ fontSize: 10, fontWeight: "800", color: theme.colors.dangerText }}>REVIEW</Text>
+                      ) : null}
+                    </View>
+                    <Text style={{ fontSize: 19, fontWeight: "800", color: v.highlight ? theme.colors.dangerText : theme.colors.textPrimary, marginTop: 4 }}>
                       {v.value} {v.unit}
                     </Text>
                   </View>

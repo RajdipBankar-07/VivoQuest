@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { Bell, Calendar, ChevronDown, ChevronUp, Pill, Utensils } from "lucide-react-native";
+import { CircularProgressRing } from "../../components/CircularProgressRing";
 import {
   ApprovedPlanItem,
   fetchApprovedPlans,
@@ -173,21 +174,34 @@ export default function PatientPlanScreen({
               <View
                 style={{
                   backgroundColor: theme.colors.card,
-                  borderRadius: theme.radii.md,
+                  borderRadius: theme.radii.lg,
                   borderWidth: 1,
-                  borderColor: theme.colors.border,
-                  padding: 14,
+                  borderColor: theme.colors.primarySoft,
+                  padding: 16,
                   marginBottom: 12,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 16,
+                  ...theme.shadow.card,
                 }}
               >
-                <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 6 }}>
-                  <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textSecondary }}>
-                    Today&apos;s Progress
+                <CircularProgressRing
+                  progress={reminders.length > 0 ? doneCount / reminders.length : 0}
+                  size={68}
+                  strokeWidth={7}
+                  label={`${pct}%`}
+                  color={doneCount === reminders.length ? theme.colors.successText : theme.colors.primary}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 15, fontWeight: "800", color: theme.colors.textPrimary }}>
+                    Today&apos;s Medication Progress
                   </Text>
-                  <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.primary }}>{pct}%</Text>
-                </View>
-                <View style={{ height: 8, borderRadius: 4, backgroundColor: theme.colors.neutralBg, overflow: "hidden" }}>
-                  <View style={{ height: 8, width: `${pct}%`, backgroundColor: theme.colors.primary }} />
+                  <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 3 }}>
+                    {doneCount} of {reminders.length} dose{reminders.length === 1 ? "" : "s"} marked as taken today
+                  </Text>
+                  <View style={{ height: 6, borderRadius: 3, backgroundColor: theme.colors.neutralBg, overflow: "hidden", marginTop: 8 }}>
+                    <View style={{ height: 6, width: `${pct}%`, backgroundColor: theme.colors.primary }} />
+                  </View>
                 </View>
               </View>
             ) : null}

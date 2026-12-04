@@ -231,6 +231,8 @@ export default function PatientVisitsScreen({
                   const iso = `${calYear}-${String(calMonth + 1).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
                   const dayList = visitsByDate[iso] || [];
                   const isSelected = iso === selectedDate;
+                  const isToday = iso === getLocalIsoDate(now);
+                  const primaryColor = dayList.length > 0 ? markerColorForStatus(dayList[0].status) : "transparent";
                   return (
                     <TouchableOpacity
                       key={iso}
@@ -240,37 +242,54 @@ export default function PatientVisitsScreen({
                       }}
                       style={{
                         width: "14.28%",
-                        height: 44,
+                        height: 46,
                         alignItems: "center",
                         justifyContent: "center",
-                        borderRadius: 10,
-                        backgroundColor: isSelected ? theme.colors.primary : "transparent",
                       }}
                     >
-                      <Text
+                      <View
                         style={{
-                          fontSize: 14,
-                          fontWeight: isSelected || dayList.length > 0 ? "700" : "500",
-                          color: isSelected ? "#FFFFFF" : theme.colors.textPrimary,
+                          width: 34,
+                          height: 34,
+                          borderRadius: 17,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          backgroundColor: isSelected
+                            ? theme.colors.primary
+                            : dayList.length > 0
+                              ? `${primaryColor}18`
+                              : "transparent",
+                          borderWidth: isSelected ? 0 : isToday ? 1.5 : dayList.length > 0 ? 1.5 : 0,
+                          borderColor: isToday && dayList.length === 0 ? theme.colors.primary : primaryColor,
                         }}
                       >
-                        {dayNum}
-                      </Text>
+                        <Text
+                          style={{
+                            fontSize: 13,
+                            fontWeight: isSelected || isToday || dayList.length > 0 ? "800" : "500",
+                            color: isSelected ? "#FFFFFF" : theme.colors.textPrimary,
+                          }}
+                        >
+                          {dayNum}
+                        </Text>
+                      </View>
                       {dayList.length > 0 ? (
                         <View style={{ flexDirection: "row", gap: 2, marginTop: 2 }}>
                           {dayList.slice(0, 3).map((dv) => (
                             <View
                               key={dv.id}
                               style={{
-                                width: 6,
-                                height: 6,
-                                borderRadius: 3,
-                                backgroundColor: isSelected ? "#FFFFFF" : markerColorForStatus(dv.status),
+                                width: 5,
+                                height: 5,
+                                borderRadius: 2.5,
+                                backgroundColor: markerColorForStatus(dv.status),
                               }}
                             />
                           ))}
                         </View>
-                      ) : null}
+                      ) : (
+                        <View style={{ height: 7 }} />
+                      )}
                     </TouchableOpacity>
                   );
                 })}

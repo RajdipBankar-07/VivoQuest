@@ -232,6 +232,14 @@ export function markNotificationRead(token: string, notifId: number) {
   return apiFetch(`/notifications/${notifId}/read`, token, { method: "POST" });
 }
 
+export function markAllNotificationsRead(token: string) {
+  return apiFetch(`/notifications/read-all`, token, { method: "POST" });
+}
+
+export function dismissNotification(token: string, notifId: number) {
+  return apiFetch(`/notifications/${notifId}/dismiss`, token, { method: "POST" });
+}
+
 export function fetchHealthAlerts(
   token: string,
   filterBy: "all" | "unread" | "health" | "medication" = "all"

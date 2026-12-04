@@ -204,16 +204,26 @@ export default function PatientFamilyScreen({
             }}
           />
 
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-            <Text style={{ fontSize: 14, color: theme.colors.textPrimary, flex: 1 }}>
-              Can see medicines and plan
-            </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 12, gap: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 14, fontWeight: "600", color: theme.colors.textPrimary }}>
+                Can see medicines and plan
+              </Text>
+              <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 2 }}>
+                Read-only view of your approved medicines, nutrition advice, and follow-up date.
+              </Text>
+            </View>
             <Switch value={canViewPlan} onValueChange={setCanViewPlan} />
           </View>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
-            <Text style={{ fontSize: 14, color: theme.colors.textPrimary, flex: 1 }}>
-              Can tick reminders as done
-            </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 16, gap: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 14, fontWeight: "600", color: theme.colors.textPrimary }}>
+                Can tick reminders as done
+              </Text>
+              <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 2 }}>
+                Allows marking daily medicine reminders as taken on your behalf.
+              </Text>
+            </View>
             <Switch value={canTickReminders} onValueChange={setCanTickReminders} />
           </View>
 

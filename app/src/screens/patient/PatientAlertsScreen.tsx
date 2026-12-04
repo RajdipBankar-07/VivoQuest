@@ -8,8 +8,10 @@ import {
   markHealthAlertRead,
 } from "../../api";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
+import { SectionHeader } from "../../components/SectionHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { StatusBadge } from "../../components/StatusBadge";
+import { SwipeableRow } from "../../components/SwipeableRow";
 import { theme } from "../../theme";
 
 type AlertFilter = "all" | "unread" | "health" | "medication";
@@ -63,11 +65,13 @@ export default function PatientAlertsScreen({
   patientName,
   onBack,
   onOpenPlan,
+  onOpenReport,
 }: {
   token: string;
   patientName: string;
   onBack: () => void;
   onOpenPlan?: () => void;
+  onOpenReport?: (visitId: number) => void;
 }) {
   const [alerts, setAlerts] = useState<HealthAlertItem[]>([]);
   const [filter, setFilter] = useState<AlertFilter>("all");
@@ -201,164 +205,183 @@ export default function PatientAlertsScreen({
             const isMed = a.category === "medication";
             const isFollowUp = a.alert_type === "follow_up";
             const d = a.details || {};
+            const visitIdNum = typeof d.visit_id === "number" ? d.visit_id : null;
             return (
-              <View
+              <SwipeableRow
                 key={a.id}
-                style={{
-                  backgroundColor: theme.colors.card,
-                  borderRadius: theme.radii.lg,
-                  borderWidth: 1,
-                  borderColor: a.is_read ? theme.colors.border : pStyle.border,
-                  padding: 16,
-                  marginBottom: 12,
-                  opacity: a.is_read ? 0.88 : 1,
-                  ...theme.shadow.card,
-                }}
+                enabled={!a.is_critical && busyId === null}
+                onSwipeDismiss={() => handleDismiss(a)}
               >
-                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+                <View
+                  style={{
+                    backgroundColor: theme.colors.card,
+                    borderRadius: theme.radii.lg,
+                    borderWidth: 1,
+                    borderColor: a.is_read ? theme.colors.border : pStyle.border,
+                    padding: 16,
+                    opacity: a.is_read ? 0.9 : 1,
+                    ...theme.shadow.card,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+                      <View
+                        style={{
+                          width: 34,
+                          height: 34,
+                          borderRadius: 9,
+                          backgroundColor: pStyle.bg,
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        {isMed ? (
+                          <Pill size={17} color={pStyle.text} strokeWidth={2.2} />
+                        ) : isFollowUp ? (
+                          <Calendar size={17} color={pStyle.text} strokeWidth={2.2} />
+                        ) : (
+                          <AlertTriangle size={17} color={pStyle.text} strokeWidth={2.2} />
+                        )}
+                      </View>
+                      <StatusBadge status={pStyle.badgeStatus} labelOverride={pStyle.label} />
+                      {!a.is_read ? <StatusBadge status="CONFIRMED" labelOverride="New" /> : null}
+                    </View>
+                    <Text style={{ fontSize: 11, color: theme.colors.textSecondary }}>
+                      {new Date(a.created_at).toLocaleDateString()}
+                    </Text>
+                  </View>
+
+                  <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 10 }}>
+                    {a.title}
+                  </Text>
+                  <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 4, lineHeight: 20 }}>
+                    {a.message}
+                  </Text>
+
+                  {/* Clinical / Medication Measurements Box */}
+                  {d.current_value || d.scheduled_time || d.follow_up_date ? (
                     <View
                       style={{
-                        width: 34,
-                        height: 34,
-                        borderRadius: 9,
-                        backgroundColor: pStyle.bg,
-                        alignItems: "center",
-                        justifyContent: "center",
+                        backgroundColor: theme.colors.neutralBg,
+                        borderRadius: theme.radii.md,
+                        padding: 10,
+                        marginTop: 10,
+                        gap: 3,
                       }}
                     >
-                      {isMed ? (
-                        <Pill size={17} color={pStyle.text} strokeWidth={2.2} />
-                      ) : isFollowUp ? (
-                        <Calendar size={17} color={pStyle.text} strokeWidth={2.2} />
-                      ) : (
-                        <AlertTriangle size={17} color={pStyle.text} strokeWidth={2.2} />
-                      )}
+                      {d.current_value ? (
+                        <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.textPrimary }}>
+                          Recorded: {d.current_value} {d.unit || ""} ({d.visit_date || "Latest visit"})
+                        </Text>
+                      ) : null}
+                      {d.previous_value ? (
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                          Previous ({d.previous_date}): {d.previous_value} {d.unit || ""} • {d.change_text || ""}
+                        </Text>
+                      ) : null}
+                      {d.scheduled_time ? (
+                        <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textPrimary }}>
+                          Scheduled: {d.scheduled_time} {d.dose ? `• ${d.dose}` : ""}
+                        </Text>
+                      ) : null}
+                      {d.follow_up_date ? (
+                        <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textPrimary }}>
+                          Follow-up Date: {d.follow_up_date} {d.doctor ? `with ${d.doctor}` : ""}
+                        </Text>
+                      ) : null}
                     </View>
-                    <StatusBadge status={pStyle.badgeStatus} labelOverride={pStyle.label} />
-                    {!a.is_read ? <StatusBadge status="CONFIRMED" labelOverride="New" /> : null}
-                  </View>
-                  <Text style={{ fontSize: 11, color: theme.colors.textSecondary }}>
-                    {new Date(a.created_at).toLocaleDateString()}
-                  </Text>
-                </View>
-
-                <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 10 }}>
-                  {a.title}
-                </Text>
-                <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 4, lineHeight: 20 }}>
-                  {a.message}
-                </Text>
-
-                {/* Clinical / Medication Measurements Box */}
-                {d.current_value || d.scheduled_time || d.follow_up_date ? (
-                  <View
-                    style={{
-                      backgroundColor: theme.colors.neutralBg,
-                      borderRadius: theme.radii.md,
-                      padding: 10,
-                      marginTop: 10,
-                      gap: 3,
-                    }}
-                  >
-                    {d.current_value ? (
-                      <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.textPrimary }}>
-                        Recorded: {d.current_value} {d.unit || ""} ({d.visit_date || "Latest visit"})
-                      </Text>
-                    ) : null}
-                    {d.previous_value ? (
-                      <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
-                        Previous ({d.previous_date}): {d.previous_value} {d.unit || ""} • {d.change_text || ""}
-                      </Text>
-                    ) : null}
-                    {d.scheduled_time ? (
-                      <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textPrimary }}>
-                        Scheduled: {d.scheduled_time} {d.dose ? `• ${d.dose}` : ""}
-                      </Text>
-                    ) : null}
-                    {d.follow_up_date ? (
-                      <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textPrimary }}>
-                        Follow-up Date: {d.follow_up_date} {d.doctor ? `with ${d.doctor}` : ""}
-                      </Text>
-                    ) : null}
-                  </View>
-                ) : null}
-
-                {d.recommendation ? (
-                  <Text style={{ fontSize: 13, fontWeight: "600", color: pStyle.text, marginTop: 8 }}>
-                    Next Step: {d.recommendation}
-                  </Text>
-                ) : null}
-
-                {/* Action Buttons */}
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
-                  {isMed && onOpenPlan ? (
-                    <TouchableOpacity
-                      onPress={onOpenPlan}
-                      style={{
-                        backgroundColor: theme.colors.primary,
-                        borderRadius: theme.radii.md,
-                        paddingHorizontal: 14,
-                        paddingVertical: 9,
-                      }}
-                    >
-                      <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>Open My Plan</Text>
-                    </TouchableOpacity>
                   ) : null}
 
-                  {!a.is_read ? (
-                    <TouchableOpacity
-                      disabled={busyId === a.id}
-                      onPress={() => handleRead(a.id)}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 5,
-                        backgroundColor: theme.colors.primaryTint,
-                        borderRadius: theme.radii.md,
-                        borderWidth: 1,
-                        borderColor: theme.colors.primarySoft,
-                        paddingHorizontal: 12,
-                        paddingVertical: 9,
-                        opacity: busyId === a.id ? 0.6 : 1,
-                      }}
-                    >
-                      <Check size={14} color={theme.colors.primaryDark} strokeWidth={2.4} />
-                      <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.primaryDark }}>
-                        Mark Read
-                      </Text>
-                    </TouchableOpacity>
-                  ) : null}
-
-                  {!a.is_critical ? (
-                    <TouchableOpacity
-                      disabled={busyId === a.id}
-                      onPress={() => handleDismiss(a)}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 4,
-                        backgroundColor: "#FFFFFF",
-                        borderRadius: theme.radii.md,
-                        borderWidth: 1,
-                        borderColor: theme.colors.borderStrong,
-                        paddingHorizontal: 12,
-                        paddingVertical: 9,
-                        opacity: busyId === a.id ? 0.6 : 1,
-                      }}
-                    >
-                      <X size={14} color={theme.colors.textSecondary} strokeWidth={2.2} />
-                      <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textSecondary }}>
-                        Dismiss
-                      </Text>
-                    </TouchableOpacity>
-                  ) : (
-                    <Text style={{ fontSize: 12, color: theme.colors.dangerText, fontWeight: "600", alignSelf: "center" }}>
-                      Requires doctor review
+                  {d.recommendation ? (
+                    <Text style={{ fontSize: 13, fontWeight: "600", color: pStyle.text, marginTop: 8 }}>
+                      Next Step: {d.recommendation}
                     </Text>
-                  )}
+                  ) : null}
+
+                  {/* Action Buttons */}
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+                    {isMed && onOpenPlan ? (
+                      <TouchableOpacity
+                        onPress={onOpenPlan}
+                        style={{
+                          backgroundColor: theme.colors.primary,
+                          borderRadius: theme.radii.md,
+                          paddingHorizontal: 14,
+                          paddingVertical: 9,
+                        }}
+                      >
+                        <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>Open My Plan</Text>
+                      </TouchableOpacity>
+                    ) : null}
+
+                    {!isMed && visitIdNum && onOpenReport ? (
+                      <TouchableOpacity
+                        onPress={() => onOpenReport(visitIdNum)}
+                        style={{
+                          backgroundColor: theme.colors.primary,
+                          borderRadius: theme.radii.md,
+                          paddingHorizontal: 14,
+                          paddingVertical: 9,
+                        }}
+                      >
+                        <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>Open Report</Text>
+                      </TouchableOpacity>
+                    ) : null}
+
+                    {!a.is_read ? (
+                      <TouchableOpacity
+                        disabled={busyId === a.id}
+                        onPress={() => handleRead(a.id)}
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 5,
+                          backgroundColor: theme.colors.primaryTint,
+                          borderRadius: theme.radii.md,
+                          borderWidth: 1,
+                          borderColor: theme.colors.primarySoft,
+                          paddingHorizontal: 12,
+                          paddingVertical: 9,
+                          opacity: busyId === a.id ? 0.6 : 1,
+                        }}
+                      >
+                        <Check size={14} color={theme.colors.primaryDark} strokeWidth={2.4} />
+                        <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.primaryDark }}>
+                          Mark Read
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+
+                    {!a.is_critical ? (
+                      <TouchableOpacity
+                        disabled={busyId === a.id}
+                        onPress={() => handleDismiss(a)}
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 4,
+                          backgroundColor: "#FFFFFF",
+                          borderRadius: theme.radii.md,
+                          borderWidth: 1,
+                          borderColor: theme.colors.borderStrong,
+                          paddingHorizontal: 12,
+                          paddingVertical: 9,
+                          opacity: busyId === a.id ? 0.6 : 1,
+                        }}
+                      >
+                        <X size={14} color={theme.colors.textSecondary} strokeWidth={2.2} />
+                        <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textSecondary }}>
+                          Dismiss
+                        </Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <Text style={{ fontSize: 12, color: theme.colors.dangerText, fontWeight: "600", alignSelf: "center" }}>
+                        Requires doctor review
+                      </Text>
+                    )}
+                  </View>
                 </View>
-              </View>
+              </SwipeableRow>
             );
           })
         )}

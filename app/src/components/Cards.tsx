@@ -11,17 +11,19 @@ export function HealthSummaryCard({
   value,
   subtext,
   tone = "teal",
+  icon,
 }: {
   label: string;
   value: string;
   subtext?: string;
   tone?: "teal" | "blue" | "green" | "amber";
+  icon?: React.ReactNode;
 }) {
-  const accent = {
-    teal: theme.colors.primary,
-    blue: theme.colors.infoText,
-    green: theme.colors.successText,
-    amber: theme.colors.warningText,
+  const palette = {
+    teal: { text: theme.colors.primary, bg: theme.colors.primaryTint },
+    blue: { text: theme.colors.infoText, bg: theme.colors.infoBg },
+    green: { text: theme.colors.successText, bg: theme.colors.successBg },
+    amber: { text: theme.colors.warningText, bg: theme.colors.warningBg },
   }[tone];
 
   return (
@@ -30,21 +32,37 @@ export function HealthSummaryCard({
         flex: 1,
         minWidth: "46%",
         backgroundColor: theme.colors.card,
-        borderRadius: theme.radii.md,
+        borderRadius: theme.radii.lg,
         borderWidth: 1,
         borderColor: theme.colors.border,
         padding: 14,
         ...theme.shadow.card,
       }}
     >
-      <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.textSecondary }}>
-        {label}
-      </Text>
-      <Text style={{ fontSize: 20, fontWeight: "800", color: accent, marginTop: 4 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+        <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.textSecondary, flex: 1 }}>
+          {label}
+        </Text>
+        {icon ? (
+          <View
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 8,
+              backgroundColor: palette.bg,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            {icon}
+          </View>
+        ) : null}
+      </View>
+      <Text style={{ fontSize: 21, fontWeight: "800", color: palette.text, marginTop: 6 }}>
         {value}
       </Text>
       {subtext ? (
-        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 2 }} numberOfLines={1}>
+        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 3 }} numberOfLines={1}>
           {subtext}
         </Text>
       ) : null}

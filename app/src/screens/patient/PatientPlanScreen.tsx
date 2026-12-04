@@ -1,99 +1,281 @@
-import React, { useEffect, useState } from "react";
-import { ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { ApprovedPlanItem, fetchApprovedPlans } from "../../api";
-import { styles } from "../../styles";
+import React, { useCallback, useEffect, useState } from "react";
+import { RefreshControl, ScrollView, Text, View } from "react-native";
+import {
+  ApprovedPlanItem,
+  fetchApprovedPlans,
+  fetchReminders,
+  markReminderDone,
+  ReminderItem,
+} from "../../api";
+import { MedicineCard } from "../../components/Cards";
+import { PatientAppHeader } from "../../components/PatientAppHeader";
+import { SectionHeader } from "../../components/SectionHeader";
+import { EmptyState, ErrorState, LoadingState } from "../../components/States";
+import { StatusBadge } from "../../components/StatusBadge";
+import { theme } from "../../theme";
+
+const TIME_SLOTS = ["morning", "afternoon", "evening", "night", "when needed", "daily"];
 
 export default function PatientPlanScreen({
   token,
   patientId,
+  patientName = "Patient",
+  readOnlyChecklist = false,
   onBack,
+  onOpenNotifications,
+  onOpenSettings,
 }: {
   token: string;
   patientId: number;
-  onBack: () => void;
+  patientName?: string;
+  readOnlyChecklist?: boolean;
+  onBack?: () => void;
+  onOpenNotifications?: () => void;
+  onOpenSettings?: () => void;
 }) {
   const [planItem, setPlanItem] = useState<ApprovedPlanItem | null>(null);
-  const [error, setError] = useState("");
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [error, setError] = useState("");
 
-  useEffect(() => {
-    fetchApprovedPlans(token, patientId)
-      .then((list) => setPlanItem(list[0] || null))
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : "Could not load plan"))
-      .finally(() => setLoading(false));
+  const load = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setError("");
+    try {
+      const [plans, rems] = await Promise.all([
+        fetchApprovedPlans(token, patientId),
+        fetchReminders(token).catch(() => []),
+      ]);
+      setPlanItem(plans[0] || null);
+      setReminders(rems);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not load treatment plan");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, [token, patientId]);
 
+  useEffect(() => {
+    load(false);
+  }, [load]);
+
+  async function handleDone(id: number) {
+    if (busyId !== null || readOnlyChecklist) return;
+    setBusyId(id);
+    setError("");
+    try {
+      await markReminderDone(token, id);
+      setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, done_today: true } : r)));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not mark dose done");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const doneCount = reminders.filter((r) => r.done_today).length;
+  const pct = reminders.length > 0 ? Math.round((doneCount / reminders.length) * 100) : 0;
+
+  const groupedReminders: Record<string, ReminderItem[]> = {};
+  for (const r of reminders) {
+    const slot = (r.time_of_day || "daily").toLowerCase();
+    if (!groupedReminders[slot]) groupedReminders[slot] = [];
+    groupedReminders[slot].push(r);
+  }
+  const orderedSlots = [
+    ...TIME_SLOTS.filter((s) => groupedReminders[s]?.length),
+    ...Object.keys(groupedReminders).filter((s) => !TIME_SLOTS.includes(s)),
+  ];
+
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
-      <TouchableOpacity style={styles.buttonSecondary} onPress={onBack}>
-        <Text style={styles.buttonSecondaryText}>&larr; Back</Text>
-      </TouchableOpacity>
+    <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+      <PatientAppHeader
+        title="My Treatment Plan"
+        patientName={patientName}
+        onBack={onBack}
+        onOpenNotifications={onOpenNotifications}
+        onOpenSettings={onOpenSettings}
+      />
 
-      <Text style={styles.title}>My Plan</Text>
+      <ScrollView
+        contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
+      >
+        {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
 
-      {error ? (
-        <View style={styles.errorBox}>
-          <Text style={styles.errorText}>{error}</Text>
-        </View>
-      ) : null}
+        {loading ? (
+          <LoadingState count={3} />
+        ) : !planItem ? (
+          <EmptyState
+            icon="💊"
+            title="No approved care plan yet"
+            description="Once your doctor reviews and approves your discharge plan, your medicines and advice will appear here."
+          />
+        ) : (
+          <>
+            {/* Plan Approval Header */}
+            <View
+              style={{
+                backgroundColor: theme.colors.successBg,
+                borderRadius: theme.radii.lg,
+                borderWidth: 1,
+                borderColor: theme.colors.successBorder,
+                padding: 16,
+              }}
+            >
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.successText, flex: 1 }}>
+                  Approved by {planItem.approved_by_name || "Doctor"}
+                </Text>
+                <StatusBadge status="APPROVED" />
+              </View>
+              <Text style={{ fontSize: 13, color: theme.colors.successText, marginTop: 4 }}>
+                Approval Date: {planItem.reviewed_at ? new Date(planItem.reviewed_at).toLocaleDateString() : "—"}
+              </Text>
+              <Text style={{ fontSize: 14, color: theme.colors.textPrimary, marginTop: 8, lineHeight: 20 }}>
+                Follow your doctor&apos;s instructions. Contact the hospital if you feel worse.
+              </Text>
+            </View>
 
-      {loading ? <Text style={styles.subtitle}>Loading care plan...</Text> : null}
-
-      {!loading && !error && !planItem ? (
-        <Text style={styles.subtitle}>No approved care plan yet.</Text>
-      ) : null}
-
-      {planItem && (
-        <>
-          <View style={[styles.card, { backgroundColor: "#ECFDF5", borderColor: "#065F46" }]}>
-            <Text style={{ fontSize: 17, fontWeight: "700", color: "#065F46" }}>
-              Approved by {planItem.approved_by_name || "Doctor"} on{" "}
-              {planItem.reviewed_at ? new Date(planItem.reviewed_at).toLocaleDateString() : "-"}
-            </Text>
-            <Text style={{ fontSize: 16, color: "#111827", marginTop: 8 }}>
-              Follow your doctor&apos;s instructions. Contact the hospital if you feel worse.
-            </Text>
-          </View>
-
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>Medicines</Text>
-            {planItem.plan.medicines.map((m, i) => (
+            {/* Daily Medication Tracking */}
+            <SectionHeader title={`Today's Medication Tracking (${doneCount}/${reminders.length})`} />
+            {reminders.length > 0 ? (
               <View
-                key={i}
                 style={{
-                  paddingVertical: 8,
-                  borderBottomWidth: i < planItem.plan.medicines.length - 1 ? 1 : 0,
-                  borderBottomColor: "#E5E7EB",
+                  backgroundColor: theme.colors.card,
+                  borderRadius: theme.radii.md,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  padding: 14,
+                  marginBottom: 12,
                 }}
               >
-                <Text style={{ fontSize: 18, fontWeight: "700", color: "#111827" }}>{m.name}</Text>
-                <Text style={{ fontSize: 16, color: "#374151", marginTop: 2 }}>
-                  {m.dose} • {m.timing} • {m.duration}
-                </Text>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 6 }}>
+                  <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textSecondary }}>
+                    Today&apos;s Progress
+                  </Text>
+                  <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.primary }}>{pct}%</Text>
+                </View>
+                <View style={{ height: 8, borderRadius: 4, backgroundColor: theme.colors.neutralBg, overflow: "hidden" }}>
+                  <View style={{ height: 8, width: `${pct}%`, backgroundColor: theme.colors.primary }} />
+                </View>
               </View>
-            ))}
-          </View>
+            ) : null}
 
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>Nutrition Advice</Text>
-            {planItem.plan.nutrition_advice.map((n, i) => (
-              <Text key={i} style={{ fontSize: 17, color: "#111827", marginBottom: 6 }}>
-                • {n}
+            {orderedSlots.length === 0 ? (
+              <EmptyState icon="💊" title="No daily doses scheduled" description="No active medicine reminders for today." />
+            ) : (
+              orderedSlots.map((slot) => (
+                <View key={slot} style={{ marginBottom: 8 }}>
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: "700",
+                      color: theme.colors.textSecondary,
+                      textTransform: "uppercase",
+                      marginBottom: 6,
+                    }}
+                  >
+                    {slot}
+                  </Text>
+                  {groupedReminders[slot].map((r) => (
+                    <MedicineCard
+                      key={r.id}
+                      reminder={r}
+                      busy={busyId === r.id}
+                      onMarkDone={readOnlyChecklist ? undefined : () => handleDone(r.id)}
+                    />
+                  ))}
+                </View>
+              ))
+            )}
+
+            {/* Prescribed Medicines Reference */}
+            <SectionHeader title="Prescribed Medicines" />
+            <View
+              style={{
+                backgroundColor: theme.colors.card,
+                borderRadius: theme.radii.lg,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                padding: 16,
+                ...theme.shadow.card,
+              }}
+            >
+              {(planItem.plan?.medicines || []).length === 0 ? (
+                <Text style={{ fontSize: 14, color: theme.colors.textSecondary }}>No medicines listed.</Text>
+              ) : (
+                (planItem.plan?.medicines || []).map((m, i) => (
+                  <View
+                    key={i}
+                    style={{
+                      paddingVertical: 10,
+                      borderBottomWidth: i < (planItem.plan?.medicines || []).length - 1 ? 1 : 0,
+                      borderBottomColor: theme.colors.border,
+                    }}
+                  >
+                    <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>{m.name}</Text>
+                    <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 2 }}>
+                      {[m.dose, m.timing, m.duration].filter(Boolean).join(" • ")}
+                    </Text>
+                  </View>
+                ))
+              )}
+            </View>
+
+            {/* Nutrition Advice */}
+            <SectionHeader title="Nutrition & Care Advice" />
+            <View
+              style={{
+                backgroundColor: theme.colors.card,
+                borderRadius: theme.radii.lg,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                padding: 16,
+                ...theme.shadow.card,
+              }}
+            >
+              {(planItem.plan?.nutrition_advice || []).length === 0 ? (
+                <Text style={{ fontSize: 14, color: theme.colors.textSecondary }}>No nutrition advice listed.</Text>
+              ) : (
+                (planItem.plan?.nutrition_advice || []).map((n, i) => (
+                  <Text key={i} style={{ fontSize: 15, color: theme.colors.textPrimary, marginBottom: 6, lineHeight: 22 }}>
+                    • {n}
+                  </Text>
+                ))
+              )}
+            </View>
+
+            {/* Follow-up */}
+            <SectionHeader title="Doctor Follow-Up" />
+            <View
+              style={{
+                backgroundColor: theme.colors.card,
+                borderRadius: theme.radii.lg,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                padding: 16,
+                ...theme.shadow.card,
+              }}
+            >
+              <Text style={{ fontSize: 15, fontWeight: "600", color: theme.colors.textPrimary }}>
+                Date: {planItem.plan?.follow_up?.date || "Not specified"}
               </Text>
-            ))}
-          </View>
+              <Text style={{ fontSize: 15, color: theme.colors.textSecondary, marginTop: 4 }}>
+                Doctor: {planItem.plan?.follow_up?.doctor || "—"}
+              </Text>
+            </View>
 
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>Follow-Up</Text>
-            <Text style={{ fontSize: 17, color: "#111827" }}>
-              Date: {planItem.plan.follow_up?.date || "-"}
+            <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 14, textAlign: "center" }}>
+              Daily medicine tracking reflects today&apos;s completion status. Historical day-by-day adherence logs are not stored in the current backend.
             </Text>
-            <Text style={{ fontSize: 17, color: "#111827", marginTop: 4 }}>
-              Doctor: {planItem.plan.follow_up?.doctor || "-"}
-            </Text>
-          </View>
-        </>
-      )}
-    </ScrollView>
+          </>
+        )}
+      </ScrollView>
+    </View>
   );
 }

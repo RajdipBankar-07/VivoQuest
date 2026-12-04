@@ -1,48 +1,82 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Linking, RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { fetchReminders, fetchVisits, markReminderDone, ReminderItem, Visit } from "../../api";
-import { WEB_BASE_URL } from "../../config";
-import { styles } from "../../styles";
+import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import {
+  ApprovedPlanItem,
+  fetchApprovedPlans,
+  fetchNotifications,
+  fetchPatientMe,
+  fetchReminders,
+  fetchVisits,
+  getLocalIsoDate,
+  markReminderDone,
+  NotificationItem,
+  ReminderItem,
+  Visit,
+} from "../../api";
+import { HealthSummaryCard, MedicineCard, ReportCard, VisitCard } from "../../components/Cards";
+import { PatientAppHeader } from "../../components/PatientAppHeader";
+import { SectionHeader } from "../../components/SectionHeader";
+import { EmptyState, ErrorState, LoadingState } from "../../components/States";
+import { theme } from "../../theme";
 
 export default function PatientTodayScreen({
   token,
+  patientName,
   onOpenVisits,
   onOpenReports,
+  onSelectReport,
   onOpenPlan,
-  onOpenFamily,
+  onOpenAlerts,
   onOpenNotifications,
-  onLogout,
+  onOpenSettings,
 }: {
   token: string;
+  patientName: string;
   onOpenVisits: () => void;
   onOpenReports: () => void;
+  onSelectReport: (v: Visit) => void;
   onOpenPlan: () => void;
-  onOpenFamily: () => void;
+  onOpenAlerts: () => void;
   onOpenNotifications: () => void;
-  onLogout: () => void;
+  onOpenSettings: () => void;
 }) {
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [visits, setVisits] = useState<Visit[]>([]);
+  const [notifs, setNotifs] = useState<NotificationItem[]>([]);
+  const [latestPlan, setLatestPlan] = useState<ApprovedPlanItem | null>(null);
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
-    setRefreshing(true);
+  const load = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
     setError("");
     try {
-      const [r, v] = await Promise.all([fetchReminders(token), fetchVisits(token)]);
+      const [r, v, n, me] = await Promise.all([
+        fetchReminders(token),
+        fetchVisits(token),
+        fetchNotifications(token),
+        fetchPatientMe(token).catch(() => null),
+      ]);
       setReminders(r);
       setVisits(v);
+      setNotifs(n);
+      if (me?.id) {
+        const plans = await fetchApprovedPlans(token, me.id).catch(() => []);
+        setLatestPlan(plans[0] || null);
+      }
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not load today's data");
+      setError(e instanceof Error ? e.message : "Could not load today's care summary");
     } finally {
+      setLoading(false);
       setRefreshing(false);
     }
   }, [token]);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
 
   async function handleDone(id: number) {
@@ -51,114 +85,161 @@ export default function PatientTodayScreen({
     setError("");
     try {
       await markReminderDone(token, id);
-      await load();
+      setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, done_today: true } : r)));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not mark done");
+      setError(e instanceof Error ? e.message : "Could not mark dose done");
     } finally {
       setBusyId(null);
     }
   }
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalIsoDate();
   const todaysVisits = visits.filter((v) => v.visit_date === todayStr);
+  const upcomingVisit = visits.find(
+    (v) => v.visit_date >= todayStr && v.status !== "COMPLETED" && v.status !== "CANCELLED"
+  );
+  const completedVisits = visits.filter((v) => v.status === "COMPLETED");
+  const latestCompleted = completedVisits[0] || null;
+  const unreadNotifs = notifs.filter((n) => !n.is_read);
+  const pendingMeds = reminders.filter((r) => !r.done_today);
+  const doneMeds = reminders.filter((r) => r.done_today);
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.container}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} />}
-    >
-      <Text style={styles.title}>Patient Home</Text>
+    <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+      <PatientAppHeader
+        patientName={patientName}
+        showGreeting
+        unreadCount={unreadNotifs.length}
+        onOpenNotifications={onOpenNotifications}
+        onOpenSettings={onOpenSettings}
+      />
 
-      <View style={styles.row}>
-        <TouchableOpacity style={[styles.button, { flex: 1 }]} onPress={onOpenVisits}>
-          <Text style={styles.buttonText}>Visits</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.button, { flex: 1 }]} onPress={onOpenReports}>
-          <Text style={styles.buttonText}>Reports</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.button, { flex: 1 }]} onPress={onOpenPlan}>
-          <Text style={styles.buttonText}>My Plan</Text>
-        </TouchableOpacity>
-      </View>
+      <ScrollView
+        contentContainerStyle={{ padding: 16, paddingBottom: 28 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
+      >
+        {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
 
-      <View style={styles.row}>
-        <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={onOpenFamily}>
-          <Text style={styles.buttonSecondaryText}>Family</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={onOpenNotifications}>
-          <Text style={styles.buttonSecondaryText}>Alerts</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.buttonSecondary, { flex: 1 }]}
-          onPress={() => Linking.openURL(`${WEB_BASE_URL}/store`)}
-        >
-          <Text style={styles.buttonSecondaryText}>Store</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={onLogout}>
-          <Text style={styles.buttonSecondaryText}>Logout</Text>
-        </TouchableOpacity>
-      </View>
-
-      {error ? (
-        <View style={styles.errorBox}>
-          <Text style={styles.errorText}>{error}</Text>
-        </View>
-      ) : null}
-
-      <Text style={styles.sectionTitle}>Today&apos;s Visit ({todaysVisits.length})</Text>
-      {todaysVisits.length === 0 ? (
-        <Text style={styles.subtitle}>No visit scheduled for today.</Text>
-      ) : (
-        todaysVisits.map((v) => (
-          <View key={v.id} style={styles.card}>
-            <Text style={{ fontSize: 19, fontWeight: "700", color: "#111827" }}>
-              {v.visit_date} at {v.visit_time}
-            </Text>
-            <Text style={{ fontSize: 17, color: "#374151", marginTop: 4 }}>
-              Nurse: {v.nurse_name || "Unassigned"}
-            </Text>
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{v.status}</Text>
+        {loading ? (
+          <LoadingState count={4} />
+        ) : (
+          <>
+            {/* Health Overview */}
+            <SectionHeader title="Health Overview" />
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+              <HealthSummaryCard
+                label="Today's Medicines"
+                value={`${doneMeds.length}/${reminders.length}`}
+                subtext={reminders.length === 0 ? "No doses today" : `${pendingMeds.length} remaining`}
+                tone={pendingMeds.length === 0 && reminders.length > 0 ? "green" : "teal"}
+              />
+              <HealthSummaryCard
+                label="Next Visit"
+                value={upcomingVisit ? upcomingVisit.visit_date.slice(5) : "None"}
+                subtext={upcomingVisit ? upcomingVisit.visit_time : "No upcoming visit"}
+                tone="blue"
+              />
+              <HealthSummaryCard
+                label="Last Completed"
+                value={latestCompleted ? latestCompleted.visit_date.slice(5) : "—"}
+                subtext={latestCompleted ? latestCompleted.nurse_name || "Visit done" : "No reports yet"}
+                tone="green"
+              />
+              <HealthSummaryCard
+                label="Care Plan"
+                value={latestPlan ? "Approved" : "Pending"}
+                subtext={latestPlan?.approved_by_name || "Awaiting doctor"}
+                tone={latestPlan ? "green" : "amber"}
+              />
             </View>
-          </View>
-        ))
-      )}
 
-      <Text style={styles.sectionTitle}>Today&apos;s Reminders ({reminders.length})</Text>
-      {reminders.length === 0 ? (
-        <Text style={styles.subtitle}>No reminders yet (created after doctor approves plan).</Text>
-      ) : (
-        reminders.map((r) => (
-          <View key={r.id} style={styles.card}>
-            <Text style={{ fontSize: 19, fontWeight: "700", color: "#111827" }}>
-              {r.reminder_type === "medicine"
-                ? `${r.title}${r.time_of_day ? ` (${r.time_of_day})` : ""}`
-                : "Nutrition Advice"}
-            </Text>
-            <Text style={{ fontSize: 17, color: "#374151", marginTop: 4 }}>
-              {r.reminder_type === "medicine"
-                ? `${r.dose} • ${r.timing}${r.duration ? ` (${r.duration})` : ""}`
-                : r.advice_text}
-            </Text>
-            {r.done_today ? (
-              <Text style={{ fontSize: 17, fontWeight: "700", color: "#065F46", marginTop: 10 }}>
-                Done today
-              </Text>
+            {/* Today's Visit */}
+            <SectionHeader title="Today's Visit" actionLabel="All Visits →" onAction={onOpenVisits} />
+            {todaysVisits.length === 0 ? (
+              <EmptyState
+                icon="📅"
+                title="No visit scheduled today"
+                description="View your Visits calendar to check upcoming appointments."
+                actionLabel="Open Visits"
+                onAction={onOpenVisits}
+              />
             ) : (
-              <TouchableOpacity
-                style={[styles.button, { marginTop: 12, marginBottom: 0 }]}
-                disabled={busyId === r.id}
-                onPress={() => handleDone(r.id)}
-              >
-                <Text style={styles.buttonText}>
-                  {busyId === r.id ? "Please wait..." : "Mark Done"}
-                </Text>
-              </TouchableOpacity>
+              todaysVisits.map((v) => (
+                <VisitCard
+                  key={v.id}
+                  visit={v}
+                  onAccept={onOpenVisits}
+                  onPropose={onOpenVisits}
+                  onViewReport={() => onSelectReport(v)}
+                />
+              ))
             )}
-          </View>
-        ))
-      )}
-    </ScrollView>
+
+            {/* Today's Medicines */}
+            <SectionHeader title="Today's Medicines" actionLabel="My Plan →" onAction={onOpenPlan} />
+            {reminders.length === 0 ? (
+              <EmptyState
+                icon="💊"
+                title="No medicine reminders today"
+                description="Daily medicine checklists appear once your care plan is approved."
+              />
+            ) : (
+              <>
+                {pendingMeds.map((r) => (
+                  <MedicineCard
+                    key={r.id}
+                    reminder={r}
+                    busy={busyId === r.id}
+                    onMarkDone={() => handleDone(r.id)}
+                  />
+                ))}
+                {doneMeds.map((r) => (
+                  <MedicineCard key={r.id} reminder={r} />
+                ))}
+              </>
+            )}
+
+            {/* Health Alert Preview */}
+            <SectionHeader title="Alerts & Updates" actionLabel="View All →" onAction={onOpenAlerts} />
+            <TouchableOpacity
+              onPress={onOpenAlerts}
+              activeOpacity={0.85}
+              style={{
+                backgroundColor: unreadNotifs.length > 0 ? theme.colors.warningBg : theme.colors.card,
+                borderRadius: theme.radii.lg,
+                borderWidth: 1,
+                borderColor: unreadNotifs.length > 0 ? theme.colors.warningBorder : theme.colors.border,
+                padding: 16,
+                marginBottom: 4,
+              }}
+            >
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
+                  {unreadNotifs.length > 0
+                    ? `${unreadNotifs.length} unread update${unreadNotifs.length === 1 ? "" : "s"}`
+                    : "All caught up"}
+                </Text>
+                <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.primary }}>Open →</Text>
+              </View>
+              <Text numberOfLines={2} style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 4 }}>
+                {unreadNotifs[0]?.text || notifs[0]?.text || "No alerts or notifications yet."}
+              </Text>
+            </TouchableOpacity>
+
+            {/* Recent Report */}
+            <SectionHeader title="Recent Report" actionLabel="All Reports →" onAction={onOpenReports} />
+            {!latestCompleted ? (
+              <EmptyState
+                icon="📋"
+                title="No completed reports yet"
+                description="After your nurse completes a visit, your report will appear here."
+              />
+            ) : (
+              <ReportCard visit={latestCompleted} onPress={() => onSelectReport(latestCompleted)} />
+            )}
+          </>
+        )}
+      </ScrollView>
+    </View>
   );
 }

@@ -8,13 +8,19 @@ import {
   removeFamilyMember,
   updateFamilyPermissions,
 } from "../../api";
-import { styles } from "../../styles";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { PatientAppHeader } from "../../components/PatientAppHeader";
+import { SectionHeader } from "../../components/SectionHeader";
+import { EmptyState, ErrorState, LoadingState } from "../../components/States";
+import { theme } from "../../theme";
 
 export default function PatientFamilyScreen({
   token,
+  patientName = "Patient",
   onBack,
 }: {
   token: string;
+  patientName?: string;
   onBack: () => void;
 }) {
   const [patientId, setPatientId] = useState<number | null>(null);
@@ -24,12 +30,15 @@ export default function PatientFamilyScreen({
   const [canViewPlan, setCanViewPlan] = useState(false);
   const [canTickReminders, setCanTickReminders] = useState(false);
   const [tempPasswordMsg, setTempPasswordMsg] = useState("");
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [revokeTarget, setRevokeTarget] = useState<FamilyMemberItem | null>(null);
 
-  const load = useCallback(async () => {
-    setRefreshing(true);
+  const load = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
     setError("");
     try {
       const me = await fetchPatientMe(token);
@@ -38,12 +47,13 @@ export default function PatientFamilyScreen({
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not load family list");
     } finally {
+      setLoading(false);
       setRefreshing(false);
     }
   }, [token]);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
 
   async function handleInvite() {
@@ -65,13 +75,13 @@ export default function PatientFamilyScreen({
         canTickReminders
       );
       setTempPasswordMsg(
-        `Added ${res.full_name} (${res.email}). Temporary password (shown once): ${res.temporary_password}`
+        `Added ${res.full_name} (${res.email}). Temporary password (shown once — save it now): ${res.temporary_password}`
       );
       setFullName("");
       setEmail("");
       setCanViewPlan(false);
       setCanTickReminders(false);
-      await load();
+      await load(true);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not add family member");
     } finally {
@@ -91,7 +101,9 @@ export default function PatientFamilyScreen({
         field === "can_view_plan" ? value : m.can_view_plan,
         field === "can_tick_reminders" ? value : m.can_tick_reminders
       );
-      await load();
+      setMembers((prev) =>
+        prev.map((item) => (item.id === m.id ? { ...item, [field]: value } : item))
+      );
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not update permissions");
     } finally {
@@ -99,13 +111,14 @@ export default function PatientFamilyScreen({
     }
   }
 
-  async function handleRemove(consentId: number) {
-    if (!patientId || busyKey) return;
-    setBusyKey(`rem-${consentId}`);
+  async function confirmRemove() {
+    if (!patientId || !revokeTarget || busyKey) return;
+    setBusyKey("remove");
     setError("");
     try {
-      await removeFamilyMember(token, patientId, consentId);
-      await load();
+      await removeFamilyMember(token, patientId, revokeTarget.id);
+      setRevokeTarget(null);
+      await load(true);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not remove family member");
     } finally {
@@ -114,95 +127,192 @@ export default function PatientFamilyScreen({
   }
 
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.container}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} />}
-    >
-      <TouchableOpacity style={styles.buttonSecondary} onPress={onBack}>
-        <Text style={styles.buttonSecondaryText}>&larr; Back</Text>
-      </TouchableOpacity>
+    <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+      <PatientAppHeader title={`Family (${members.length}/6)`} patientName={patientName} onBack={onBack} />
 
-      <Text style={styles.title}>Family ({members.length}/6)</Text>
+      <ScrollView
+        contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
+      >
+        {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
 
-      {error ? (
-        <View style={styles.errorBox}>
-          <Text style={styles.errorText}>{error}</Text>
-        </View>
-      ) : null}
-
-      {tempPasswordMsg ? (
-        <View style={[styles.card, { backgroundColor: "#ECFDF5", borderColor: "#065F46" }]}>
-          <Text style={{ fontSize: 17, fontWeight: "700", color: "#065F46" }}>{tempPasswordMsg}</Text>
-        </View>
-      ) : null}
-
-      <View style={styles.card}>
-        <Text style={styles.label}>Name</Text>
-        <TextInput style={styles.input} value={fullName} onChangeText={setFullName} placeholder="Family member name" />
-        <Text style={styles.label}>Email</Text>
-        <TextInput
-          style={styles.input}
-          value={email}
-          onChangeText={setEmail}
-          autoCapitalize="none"
-          keyboardType="email-address"
-          placeholder="family@example.com"
-        />
-
-        <View style={[styles.row, { alignItems: "center", justifyContent: "space-between", marginBottom: 10 }]}>
-          <Text style={{ fontSize: 16, color: "#111827", flex: 1 }}>Can see medicines and plan</Text>
-          <Switch value={canViewPlan} onValueChange={setCanViewPlan} />
-        </View>
-        <View style={[styles.row, { alignItems: "center", justifyContent: "space-between", marginBottom: 14 }]}>
-          <Text style={{ fontSize: 16, color: "#111827", flex: 1 }}>Can tick reminders as done</Text>
-          <Switch value={canTickReminders} onValueChange={setCanTickReminders} />
-        </View>
-
-        <TouchableOpacity
-          style={styles.button}
-          disabled={busyKey !== null || members.length >= 6}
-          onPress={handleInvite}
-        >
-          <Text style={styles.buttonText}>
-            {busyKey === "invite" ? "Please wait..." : "Add Family Member"}
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      {members.map((m) => (
-        <View key={m.id} style={styles.card}>
-          <Text style={{ fontSize: 19, fontWeight: "700", color: "#111827" }}>{m.full_name}</Text>
-          <Text style={{ fontSize: 16, color: "#374151", marginTop: 4, marginBottom: 10 }}>{m.email}</Text>
-
-          <View style={[styles.row, { alignItems: "center", justifyContent: "space-between", marginBottom: 8 }]}>
-            <Text style={{ fontSize: 16, color: "#111827", flex: 1 }}>Can see medicines and plan</Text>
-            <Switch
-              value={m.can_view_plan}
-              disabled={busyKey !== null}
-              onValueChange={(val) => handleTogglePerm(m, "can_view_plan", val)}
-            />
+        {tempPasswordMsg ? (
+          <View
+            style={{
+              backgroundColor: theme.colors.successBg,
+              borderColor: theme.colors.successBorder,
+              borderWidth: 1,
+              borderRadius: theme.radii.lg,
+              padding: 14,
+              marginBottom: 14,
+            }}
+          >
+            <Text style={{ fontSize: 14, fontWeight: "700", color: theme.colors.successText, lineHeight: 20 }}>
+              {tempPasswordMsg}
+            </Text>
           </View>
-          <View style={[styles.row, { alignItems: "center", justifyContent: "space-between", marginBottom: 10 }]}>
-            <Text style={{ fontSize: 16, color: "#111827", flex: 1 }}>Can tick reminders as done</Text>
-            <Switch
-              value={m.can_tick_reminders}
-              disabled={busyKey !== null}
-              onValueChange={(val) => handleTogglePerm(m, "can_tick_reminders", val)}
-            />
+        ) : null}
+
+        <SectionHeader title="Invite Family Member" />
+        <View
+          style={{
+            backgroundColor: theme.colors.card,
+            borderRadius: theme.radii.lg,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            padding: 16,
+            ...theme.shadow.card,
+          }}
+        >
+          <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textPrimary, marginBottom: 4 }}>
+            Full Name
+          </Text>
+          <TextInput
+            value={fullName}
+            onChangeText={setFullName}
+            placeholder="Family member name"
+            style={{
+              borderWidth: 1,
+              borderColor: theme.colors.borderStrong,
+              borderRadius: theme.radii.md,
+              padding: 12,
+              fontSize: 15,
+              marginBottom: 12,
+            }}
+          />
+          <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textPrimary, marginBottom: 4 }}>
+            Email
+          </Text>
+          <TextInput
+            value={email}
+            onChangeText={setEmail}
+            autoCapitalize="none"
+            keyboardType="email-address"
+            placeholder="family@example.com"
+            style={{
+              borderWidth: 1,
+              borderColor: theme.colors.borderStrong,
+              borderRadius: theme.radii.md,
+              padding: 12,
+              fontSize: 15,
+              marginBottom: 12,
+            }}
+          />
+
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+            <Text style={{ fontSize: 14, color: theme.colors.textPrimary, flex: 1 }}>
+              Can see medicines and plan
+            </Text>
+            <Switch value={canViewPlan} onValueChange={setCanViewPlan} />
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+            <Text style={{ fontSize: 14, color: theme.colors.textPrimary, flex: 1 }}>
+              Can tick reminders as done
+            </Text>
+            <Switch value={canTickReminders} onValueChange={setCanTickReminders} />
           </View>
 
           <TouchableOpacity
-            style={[styles.buttonSecondary, { marginTop: 6, marginBottom: 0, borderColor: "#B91C1C" }]}
-            disabled={busyKey !== null}
-            onPress={() => handleRemove(m.id)}
+            disabled={busyKey !== null || members.length >= 6}
+            onPress={handleInvite}
+            style={{
+              backgroundColor: theme.colors.primary,
+              borderRadius: theme.radii.md,
+              paddingVertical: 12,
+              alignItems: "center",
+              opacity: busyKey !== null || members.length >= 6 ? 0.6 : 1,
+            }}
           >
-            <Text style={[styles.buttonSecondaryText, { color: "#B91C1C" }]}>
-              {busyKey === `rem-${m.id}` ? "Please wait..." : "Remove Access"}
+            <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "700" }}>
+              {busyKey === "invite"
+                ? "Please wait..."
+                : members.length >= 6
+                  ? "Maximum 6 Members Reached"
+                  : "Add Family Member"}
             </Text>
           </TouchableOpacity>
         </View>
-      ))}
-    </ScrollView>
+
+        <SectionHeader title={`Family Members (${members.length}/6)`} />
+        {loading ? (
+          <LoadingState count={2} />
+        ) : members.length === 0 ? (
+          <EmptyState
+            icon="👥"
+            title="No family members added"
+            description="Invite up to 6 family members with read-only access to your visits and reports."
+          />
+        ) : (
+          members.map((m) => (
+            <View
+              key={m.id}
+              style={{
+                backgroundColor: theme.colors.card,
+                borderRadius: theme.radii.lg,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                padding: 16,
+                marginBottom: 12,
+                ...theme.shadow.card,
+              }}
+            >
+              <Text style={{ fontSize: 17, fontWeight: "700", color: theme.colors.textPrimary }}>{m.full_name}</Text>
+              <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 2, marginBottom: 12 }}>
+                {m.email}
+              </Text>
+
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+                <Text style={{ fontSize: 14, color: theme.colors.textPrimary, flex: 1 }}>
+                  Can see medicines and plan
+                </Text>
+                <Switch
+                  value={m.can_view_plan}
+                  disabled={busyKey !== null}
+                  onValueChange={(val) => handleTogglePerm(m, "can_view_plan", val)}
+                />
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+                <Text style={{ fontSize: 14, color: theme.colors.textPrimary, flex: 1 }}>
+                  Can tick reminders as done
+                </Text>
+                <Switch
+                  value={m.can_tick_reminders}
+                  disabled={busyKey !== null}
+                  onValueChange={(val) => handleTogglePerm(m, "can_tick_reminders", val)}
+                />
+              </View>
+
+              <TouchableOpacity
+                disabled={busyKey !== null}
+                onPress={() => setRevokeTarget(m)}
+                style={{
+                  borderRadius: theme.radii.md,
+                  borderWidth: 1,
+                  borderColor: theme.colors.dangerBorder,
+                  backgroundColor: theme.colors.dangerBg,
+                  paddingVertical: 10,
+                  alignItems: "center",
+                }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: "700", color: theme.colors.dangerText }}>
+                  Remove Access
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ))
+        )}
+      </ScrollView>
+
+      <ConfirmDialog
+        visible={revokeTarget !== null}
+        title="Remove Family Access?"
+        message={`${revokeTarget?.full_name || "This family member"} will immediately lose access to your visits and reports.`}
+        confirmLabel="Remove Access"
+        danger
+        busy={busyKey === "remove"}
+        onConfirm={confirmRemove}
+        onCancel={() => setRevokeTarget(null)}
+      />
+    </View>
   );
 }

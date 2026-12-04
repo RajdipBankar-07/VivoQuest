@@ -327,3 +327,34 @@ export function updateFamilyPermissions(
 export function removeFamilyMember(token: string, patientId: number, consentId: number) {
   return apiFetch(`/patients/${patientId}/family/${consentId}`, token, { method: "DELETE" });
 }
+
+export interface StoreProduct {
+  id: number;
+  name: string;
+  short_description: string;
+  price_inr: number;
+  category: string;
+  image_url: string;
+  buy_link: string;
+  seller_name: string;
+}
+
+export function fetchStoreProducts(token: string, category?: string): Promise<StoreProduct[]> {
+  const qs = category && category !== "All" ? `?category=${encodeURIComponent(category)}` : "";
+  return apiFetch(`/store/products${qs}`, token);
+}
+
+export function trackStoreProductClick(
+  token: string,
+  productId: number
+): Promise<{ ok: boolean; product_id: number; buy_link: string }> {
+  return apiFetch(`/store/products/${productId}/click`, token, { method: "POST" });
+}
+
+/** Local-timezone-safe YYYY-MM-DD (avoids UTC shift for IST and other timezones). */
+export function getLocalIsoDate(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}

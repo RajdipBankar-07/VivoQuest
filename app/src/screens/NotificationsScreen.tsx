@@ -1,30 +1,42 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { fetchNotifications, markNotificationRead, NotificationItem } from "../api";
-import { styles } from "../styles";
+import { PatientAppHeader } from "../components/PatientAppHeader";
+import { EmptyState, ErrorState, LoadingState } from "../components/States";
+import { StatusBadge } from "../components/StatusBadge";
+import { theme } from "../theme";
 
 export default function NotificationsScreen({
   token,
+  patientName = "VivoQuest",
   onBack,
 }: {
   token: string;
+  patientName?: string;
   onBack: () => void;
 }) {
   const [items, setItems] = useState<NotificationItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
-    setRefreshing(true);
+  const load = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setError("");
     try {
       setItems(await fetchNotifications(token));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not load notifications");
     } finally {
+      setLoading(false);
       setRefreshing(false);
     }
   }, [token]);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
 
   async function handleRead(id: number) {
@@ -32,48 +44,85 @@ export default function NotificationsScreen({
     setBusyId(id);
     try {
       await markNotificationRead(token, id);
-      await load();
+      setItems((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not mark notification as read");
     } finally {
       setBusyId(null);
     }
   }
 
-  return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.container}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} />}
-    >
-      <TouchableOpacity style={styles.buttonSecondary} onPress={onBack}>
-        <Text style={styles.buttonSecondaryText}>&larr; Back to Visits</Text>
-      </TouchableOpacity>
+  const unreadCount = items.filter((i) => !i.is_read).length;
 
-      <Text style={styles.title}>Notifications</Text>
-      {items.length === 0 ? (
-        <Text style={styles.subtitle}>No notifications yet.</Text>
-      ) : (
-        items.map((n) => (
-          <View key={n.id} style={styles.card}>
-            <Text style={{ fontSize: 18, fontWeight: n.is_read ? "400" : "700", color: "#111827" }}>
-              {n.text}
-            </Text>
-            <Text style={{ fontSize: 14, color: "#6B7280", marginTop: 6 }}>
-              {new Date(n.created_at).toLocaleString()}
-            </Text>
-            {!n.is_read && (
-              <TouchableOpacity
-                style={[styles.buttonSecondary, { marginTop: 10, marginBottom: 0 }]}
-                onPress={() => handleRead(n.id)}
-                disabled={busyId === n.id}
-              >
-                <Text style={styles.buttonSecondaryText}>
-                  {busyId === n.id ? "Please wait..." : "Mark as Read"}
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+      <PatientAppHeader
+        title={`Notifications (${unreadCount} unread)`}
+        patientName={patientName}
+        onBack={onBack}
+      />
+
+      <ScrollView
+        contentContainerStyle={{ padding: 16, paddingBottom: 28 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
+      >
+        {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
+
+        {loading ? (
+          <LoadingState count={3} />
+        ) : items.length === 0 ? (
+          <EmptyState
+            icon="🔔"
+            title="No notifications yet"
+            description="Visit assignments, confirmations, and reschedule updates will appear here."
+          />
+        ) : (
+          items.map((n) => (
+            <View
+              key={n.id}
+              style={{
+                backgroundColor: theme.colors.card,
+                borderRadius: theme.radii.lg,
+                borderWidth: 1,
+                borderColor: n.is_read ? theme.colors.border : theme.colors.infoBorder,
+                padding: 16,
+                marginBottom: 10,
+                opacity: n.is_read ? 0.8 : 1,
+                ...theme.shadow.card,
+              }}
+            >
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                <StatusBadge status={n.is_read ? "DONE" : "CONFIRMED"} labelOverride={n.is_read ? "Read" : "New"} />
+                <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                  {new Date(n.created_at).toLocaleString()}
                 </Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        ))
-      )}
-    </ScrollView>
+              </View>
+              <Text style={{ fontSize: 15, fontWeight: n.is_read ? "500" : "700", color: theme.colors.textPrimary, lineHeight: 22 }}>
+                {n.text}
+              </Text>
+              {!n.is_read ? (
+                <TouchableOpacity
+                  disabled={busyId === n.id}
+                  onPress={() => handleRead(n.id)}
+                  style={{
+                    marginTop: 10,
+                    alignSelf: "flex-start",
+                    borderRadius: theme.radii.sm,
+                    borderWidth: 1,
+                    borderColor: theme.colors.borderStrong,
+                    paddingHorizontal: 12,
+                    paddingVertical: 7,
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.primary }}>
+                    {busyId === n.id ? "Please wait..." : "Mark as Read"}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ))
+        )}
+      </ScrollView>
+    </View>
   );
 }

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Platform, SafeAreaView, StatusBar as RNStatusBar, Text, TouchableOpacity, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import { AuthUser, clearSession, fetchPatientMe, loadSession, setUnauthorizedHandler, Visit } from "./src/api";
+import { AuthUser, clearSession, fetchNotifications, fetchPatientMe, loadSession, setUnauthorizedHandler, Visit } from "./src/api";
+import { BottomNavigation, PatientTabKey } from "./src/components/BottomNavigation";
 import { API_BASE_URL } from "./src/config";
 import LoginScreen from "./src/screens/LoginScreen";
 import NotificationsScreen from "./src/screens/NotificationsScreen";
@@ -11,8 +12,13 @@ import TodayScreen from "./src/screens/TodayScreen";
 import VisitDetailScreen from "./src/screens/VisitDetailScreen";
 import VisitFormScreen from "./src/screens/VisitFormScreen";
 import FamilyVisitsScreen from "./src/screens/family/FamilyVisitsScreen";
+import PatientAlertsScreen from "./src/screens/patient/PatientAlertsScreen";
 import PatientFamilyScreen from "./src/screens/patient/PatientFamilyScreen";
+import PatientMoreScreen, { MoreDestination } from "./src/screens/patient/PatientMoreScreen";
 import PatientPlanScreen from "./src/screens/patient/PatientPlanScreen";
+import PatientScheduleScreen from "./src/screens/patient/PatientScheduleScreen";
+import PatientSettingsScreen from "./src/screens/patient/PatientSettingsScreen";
+import PatientStoreScreen from "./src/screens/patient/PatientStoreScreen";
 import PatientTodayScreen from "./src/screens/patient/PatientTodayScreen";
 import PatientVisitsScreen from "./src/screens/patient/PatientVisitsScreen";
 import { styles } from "./src/styles";
@@ -28,6 +34,8 @@ type Screen =
   | "reports"
   | "report_detail";
 
+type PatientSubScreen = null | "report_detail" | MoreDestination;
+
 export default function App() {
   const [ready, setReady] = useState(false);
   const [token, setToken] = useState<string | null>(null);
@@ -35,6 +43,20 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>("home");
   const [selectedVisit, setSelectedVisit] = useState<Visit | null>(null);
   const [planPatientId, setPlanPatientId] = useState<number | null>(null);
+  const [patientTab, setPatientTab] = useState<PatientTabKey>("home");
+  const [patientSub, setPatientSub] = useState<PatientSubScreen>(null);
+  const [unreadNotifs, setUnreadNotifs] = useState(0);
+
+  useEffect(() => {
+    if (token && user?.role === "patient") {
+      fetchPatientMe(token)
+        .then((me) => setPlanPatientId(me.id))
+        .catch(() => {});
+      fetchNotifications(token)
+        .then((list) => setUnreadNotifs(list.filter((n) => !n.is_read).length))
+        .catch(() => {});
+    }
+  }, [token, user?.role]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -117,53 +139,117 @@ export default function App() {
   }
 
   if (user.role === "patient") {
+    const selectPatientTab = (tab: PatientTabKey) => {
+      setPatientSub(null);
+      setPatientTab(tab);
+    };
+
+    const openReportFromPatient = (v: Visit) => {
+      setSelectedVisit(v);
+      setPatientSub("report_detail");
+    };
+
     return (
       <SafeAreaView style={[styles.screen, { paddingTop: safeTop }]}>
         <StatusBar style="dark" />
-        {screen === "home" && (
-          <PatientTodayScreen
-            token={token}
-            onOpenVisits={() => setScreen("patient_visits")}
-            onOpenReports={() => setScreen("reports")}
-            onOpenPlan={async () => {
-              const me = await fetchPatientMe(token);
-              setPlanPatientId(me.id);
-              setScreen("plan");
-            }}
-            onOpenFamily={() => setScreen("patient_family")}
-            onOpenNotifications={() => setScreen("notifications")}
-            onLogout={handleLogout}
-          />
-        )}
-        {screen === "plan" && planPatientId && (
-          <PatientPlanScreen token={token} patientId={planPatientId} onBack={() => setScreen("home")} />
-        )}
-        {screen === "patient_visits" && (
-          <PatientVisitsScreen token={token} onBack={() => setScreen("home")} />
-        )}
-        {screen === "patient_family" && (
-          <PatientFamilyScreen token={token} onBack={() => setScreen("home")} />
-        )}
-        {screen === "notifications" && (
-          <NotificationsScreen token={token} onBack={() => setScreen("home")} />
-        )}
-        {screen === "reports" && (
-          <ReportsListScreen
-            token={token}
-            onSelectVisit={(v) => {
-              setSelectedVisit(v);
-              setScreen("report_detail");
-            }}
-            onBack={() => setScreen("home")}
-          />
-        )}
-        {screen === "report_detail" && selectedVisit && (
-          <ReportDetailScreen
-            token={token}
-            visitId={selectedVisit.id}
-            onBack={() => setScreen("reports")}
-          />
-        )}
+        <View style={{ flex: 1 }}>
+          {patientSub === "report_detail" && selectedVisit ? (
+            <ReportDetailScreen
+              token={token}
+              visitId={selectedVisit.id}
+              patientName={user.full_name}
+              onBack={() => setPatientSub(null)}
+            />
+          ) : patientSub === "alerts" ? (
+            <PatientAlertsScreen
+              token={token}
+              patientName={user.full_name}
+              onBack={() => setPatientSub(null)}
+            />
+          ) : patientSub === "notifications" ? (
+            <NotificationsScreen
+              token={token}
+              patientName={user.full_name}
+              onBack={() => setPatientSub(null)}
+            />
+          ) : patientSub === "schedule" ? (
+            <PatientScheduleScreen
+              token={token}
+              patientName={user.full_name}
+              onBack={() => setPatientSub(null)}
+              onSelectReport={openReportFromPatient}
+            />
+          ) : patientSub === "family" ? (
+            <PatientFamilyScreen
+              token={token}
+              patientName={user.full_name}
+              onBack={() => setPatientSub(null)}
+            />
+          ) : patientSub === "store" ? (
+            <PatientStoreScreen
+              token={token}
+              patientName={user.full_name}
+              onBack={() => setPatientSub(null)}
+            />
+          ) : patientSub === "settings" ? (
+            <PatientSettingsScreen
+              user={user}
+              onBack={() => setPatientSub(null)}
+              onLogout={handleLogout}
+            />
+          ) : patientTab === "home" ? (
+            <PatientTodayScreen
+              token={token}
+              patientName={user.full_name}
+              onOpenVisits={() => selectPatientTab("visits")}
+              onOpenReports={() => selectPatientTab("reports")}
+              onSelectReport={openReportFromPatient}
+              onOpenPlan={() => selectPatientTab("plan")}
+              onOpenAlerts={() => setPatientSub("alerts")}
+              onOpenNotifications={() => setPatientSub("notifications")}
+              onOpenSettings={() => setPatientSub("settings")}
+            />
+          ) : patientTab === "visits" ? (
+            <PatientVisitsScreen
+              token={token}
+              patientName={user.full_name}
+              onSelectReport={openReportFromPatient}
+              onOpenNotifications={() => setPatientSub("notifications")}
+              onOpenSettings={() => setPatientSub("settings")}
+            />
+          ) : patientTab === "reports" ? (
+            <ReportsListScreen
+              token={token}
+              patientName={user.full_name}
+              onSelectVisit={openReportFromPatient}
+              onOpenNotifications={() => setPatientSub("notifications")}
+              onOpenSettings={() => setPatientSub("settings")}
+            />
+          ) : patientTab === "plan" ? (
+            planPatientId ? (
+              <PatientPlanScreen
+                token={token}
+                patientId={planPatientId}
+                patientName={user.full_name}
+                onOpenNotifications={() => setPatientSub("notifications")}
+                onOpenSettings={() => setPatientSub("settings")}
+              />
+            ) : (
+              <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+                <Text style={styles.subtitle}>Loading your care plan...</Text>
+              </View>
+            )
+          ) : (
+            <PatientMoreScreen
+              patientName={user.full_name}
+              unreadCount={unreadNotifs}
+              onNavigate={(dest) => setPatientSub(dest)}
+              onOpenNotifications={() => setPatientSub("notifications")}
+              onOpenSettings={() => setPatientSub("settings")}
+            />
+          )}
+        </View>
+        <BottomNavigation activeTab={patientTab} onSelectTab={selectPatientTab} />
       </SafeAreaView>
     );
   }

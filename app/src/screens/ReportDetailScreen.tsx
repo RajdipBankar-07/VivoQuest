@@ -1,132 +1,234 @@
-import React, { useEffect, useState } from "react";
-import { Image, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import React, { useCallback, useEffect, useState } from "react";
+import { Image, Modal, RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { fetchVisitReport, VisitReportData } from "../api";
+import { PatientAppHeader } from "../components/PatientAppHeader";
+import { SectionHeader } from "../components/SectionHeader";
+import { EmptyState, ErrorState, LoadingState } from "../components/States";
+import { StatusBadge } from "../components/StatusBadge";
 import { API_BASE_URL } from "../config";
-import { styles } from "../styles";
+import { theme } from "../theme";
 
 export default function ReportDetailScreen({
   token,
   visitId,
+  patientName = "Patient",
   onBack,
 }: {
   token: string;
   visitId: number;
+  patientName?: string;
   onBack: () => void;
 }) {
   const [report, setReport] = useState<VisitReportData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetchVisitReport(token, visitId)
-      .then(setReport)
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : "Could not load report"));
+  const load = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setError("");
+    try {
+      setReport(await fetchVisitReport(token, visitId));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not load visit report");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, [token, visitId]);
 
+  useEffect(() => {
+    load(false);
+  }, [load]);
+
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
-      <TouchableOpacity style={styles.buttonSecondary} onPress={onBack}>
-        <Text style={styles.buttonSecondaryText}>&larr; Back to Reports</Text>
-      </TouchableOpacity>
+    <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+      <PatientAppHeader title={`Visit #${visitId} Report`} patientName={patientName} onBack={onBack} />
 
-      <Text style={styles.title}>Visit #{visitId} Report</Text>
+      <ScrollView
+        contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
+      >
+        {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
 
-      {error ? (
-        <View style={styles.errorBox}>
-          <Text style={styles.errorText}>{error}</Text>
-        </View>
-      ) : null}
-
-      {!report && !error ? <Text style={styles.subtitle}>Loading report from CARE...</Text> : null}
-
-      {report && (
-        <>
-          <View style={styles.card}>
-            <Text style={{ fontSize: 17, color: "#374151" }}>
-              Date: {report.visit_date} at {report.visit_time}
-            </Text>
-            <Text style={{ fontSize: 17, color: "#374151", marginTop: 4 }}>
-              Nurse: {report.nurse_name || "-"}
-            </Text>
-          </View>
-
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>Vitals</Text>
-            {report.vitals.map((v, idx) => (
-              <View
-                key={idx}
-                style={{
-                  paddingVertical: 8,
-                  borderBottomWidth: idx < report.vitals.length - 1 ? 1 : 0,
-                  borderBottomColor: "#E5E7EB",
-                }}
-              >
-                <Text style={{ fontSize: 16, color: "#374151" }}>{v.name}</Text>
-                <Text
-                  style={{
-                    fontSize: 20,
-                    fontWeight: "700",
-                    color: v.highlight ? "#B91C1C" : "#111827",
-                  }}
-                >
-                  {v.value} {v.unit}
+        {loading ? (
+          <LoadingState count={3} />
+        ) : !report ? (
+          <EmptyState icon="📋" title="Report unavailable" description="Could not find details for this visit." />
+        ) : (
+          <>
+            {/* Visit Metadata Card */}
+            <View
+              style={{
+                backgroundColor: theme.colors.card,
+                borderRadius: theme.radii.lg,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                padding: 16,
+                marginBottom: 8,
+                ...theme.shadow.card,
+              }}
+            >
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={{ fontSize: 17, fontWeight: "700", color: theme.colors.textPrimary }}>
+                  {report.visit_date} • {report.visit_time}
                 </Text>
+                <StatusBadge status="COMPLETED" />
               </View>
-            ))}
-          </View>
+              <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 4 }}>
+                Recorded by {report.nurse_name || "Nurse"}
+              </Text>
+            </View>
 
-          {report.answers && report.answers.length > 0 && (
-            <View style={styles.card}>
-              <Text style={styles.sectionTitle}>Care Checks</Text>
-              {report.answers.map((a, idx) => (
-                <View
-                  key={a.key || idx}
-                  style={{
-                    paddingVertical: 8,
-                    borderBottomWidth: idx < report.answers!.length - 1 ? 1 : 0,
-                    borderBottomColor: "#E5E7EB",
-                  }}
-                >
-                  <Text style={{ fontSize: 16, color: "#374151" }}>{a.label}</Text>
-                  <Text
+            {/* Vitals Grid */}
+            <SectionHeader title="Vital Measurements" />
+            {report.vitals.length === 0 ? (
+              <EmptyState icon="🩺" title="No vitals recorded" description="No vital sign measurements were attached to this report." />
+            ) : (
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                {report.vitals.map((v, idx) => (
+                  <View
+                    key={idx}
                     style={{
-                      fontSize: 20,
-                      fontWeight: "700",
-                      color: a.highlight ? "#B91C1C" : "#111827",
+                      width: "48%",
+                      backgroundColor: theme.colors.card,
+                      borderRadius: theme.radii.md,
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      padding: 14,
+                      ...theme.shadow.card,
                     }}
                   >
-                    {a.value}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          )}
-
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>Nurse Notes</Text>
-            <Text style={{ fontSize: 17, color: "#111827", marginTop: 4 }}>
-              {report.notes || "No notes."}
-            </Text>
-          </View>
-
-          {report.photo_urls.length > 0 && (
-            <View style={styles.card}>
-              <Text style={styles.sectionTitle}>Photos ({report.photo_urls.length})</Text>
-              <View style={{ flexDirection: "row", gap: 10, flexWrap: "wrap", marginTop: 8 }}>
-                {report.photo_urls.map((path) => (
-                  <Image
-                    key={path}
-                    source={{
-                      uri: `${API_BASE_URL}${path}`,
-                      headers: { Authorization: `Bearer ${token}` },
-                    }}
-                    style={{ width: 140, height: 140, borderRadius: 8, backgroundColor: "#E5E7EB" }}
-                  />
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.textSecondary }}>
+                      {v.name}
+                    </Text>
+                    <Text style={{ fontSize: 19, fontWeight: "800", color: theme.colors.textPrimary, marginTop: 4 }}>
+                      {v.value} {v.unit}
+                    </Text>
+                  </View>
                 ))}
               </View>
+            )}
+
+            {/* Condition-Specific Care Checks */}
+            {report.answers && report.answers.length > 0 ? (
+              <>
+                <SectionHeader title="Care Checks" />
+                <View
+                  style={{
+                    backgroundColor: theme.colors.card,
+                    borderRadius: theme.radii.lg,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    padding: 16,
+                    ...theme.shadow.card,
+                  }}
+                >
+                  {report.answers.map((a, idx) => (
+                    <View
+                      key={a.key || idx}
+                      style={{
+                        paddingVertical: 10,
+                        borderBottomWidth: idx < report.answers!.length - 1 ? 1 : 0,
+                        borderBottomColor: theme.colors.border,
+                        flexDirection: "row",
+                        justifyContent: "space-between",
+                        gap: 12,
+                      }}
+                    >
+                      <Text style={{ fontSize: 14, color: theme.colors.textSecondary, flex: 1 }}>{a.label}</Text>
+                      <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
+                        {a.value}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              </>
+            ) : null}
+
+            {/* Nurse Notes */}
+            <SectionHeader title="Nurse Notes" />
+            <View
+              style={{
+                backgroundColor: theme.colors.card,
+                borderRadius: theme.radii.lg,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                padding: 16,
+                ...theme.shadow.card,
+              }}
+            >
+              <Text style={{ fontSize: 15, color: theme.colors.textPrimary, lineHeight: 22 }}>
+                {report.notes ? report.notes : "No additional notes were recorded for this visit."}
+              </Text>
             </View>
-          )}
-        </>
-      )}
-    </ScrollView>
+
+            {/* Photos */}
+            {report.photo_urls.length > 0 ? (
+              <>
+                <SectionHeader title={`Visit Photos (${report.photo_urls.length})`} />
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                  {report.photo_urls.map((p, idx) => {
+                    const fullUrl = `${API_BASE_URL}${p}`;
+                    return (
+                      <TouchableOpacity
+                        key={idx}
+                        onPress={() => setLightboxUrl(fullUrl)}
+                        style={{
+                          borderRadius: theme.radii.md,
+                          overflow: "hidden",
+                          borderWidth: 1,
+                          borderColor: theme.colors.border,
+                        }}
+                      >
+                        <Image
+                          source={{ uri: fullUrl, headers: { Authorization: `Bearer ${token}` } }}
+                          style={{ width: 104, height: 104, backgroundColor: theme.colors.neutralBg }}
+                        />
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
+            ) : null}
+          </>
+        )}
+      </ScrollView>
+
+      {/* Enlarged Photo Modal */}
+      <Modal visible={lightboxUrl !== null} transparent animationType="fade" onRequestClose={() => setLightboxUrl(null)}>
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(15, 23, 42, 0.92)",
+            justifyContent: "center",
+            alignItems: "center",
+            padding: 16,
+          }}
+        >
+          {lightboxUrl ? (
+            <Image
+              source={{ uri: lightboxUrl, headers: { Authorization: `Bearer ${token}` } }}
+              resizeMode="contain"
+              style={{ width: "100%", height: "75%" }}
+            />
+          ) : null}
+          <TouchableOpacity
+            onPress={() => setLightboxUrl(null)}
+            style={{
+              marginTop: 18,
+              backgroundColor: "#FFFFFF",
+              borderRadius: theme.radii.full,
+              paddingHorizontal: 24,
+              paddingVertical: 10,
+            }}
+          >
+            <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>Close</Text>
+          </TouchableOpacity>
+        </View>
+      </Modal>
+    </View>
   );
 }

@@ -3546,3 +3546,108 @@ def get_store_image(filename: str):
         raise HTTPException(status_code=404, detail="Image not found")
     media = "image/png" if filename.lower().endswith(".png") else "image/jpeg"
     return Response(content=path.read_bytes(), media_type=media)
+
+
+# ---------------------------------------------------------------------------
+# Phase 10E: Nurse Web Dashboard Endpoints (nurse-only)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/nurse/visits")
+def nurse_list_visits(
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Nurse-only: list assigned visits enriched with patient age, address, and care template names."""
+    rows = (
+        db.query(Visit)
+        .filter(Visit.nurse_id == user.id)
+        .order_by(Visit.visit_date.asc(), Visit.id.asc())
+        .all()
+    )
+    cur_year = datetime.now(timezone.utc).year
+    patient_cache: dict[int, dict] = {}
+    out = []
+    for v in rows:
+        if v.patient_id not in patient_cache:
+            pat = db.query(Patient).filter(Patient.id == v.patient_id).first()
+            care_data = {}
+            if pat:
+                try:
+                    care_data = care_client.get_patient(pat.care_patient_id)
+                except httpx.HTTPError:
+                    care_data = {}
+            yob = care_data.get("year_of_birth")
+            age = (cur_year - yob) if isinstance(yob, int) else None
+            tpls, _ = get_combined_fields_for_patient(db, pat) if pat else ([], [])
+            patient_cache[v.patient_id] = {
+                "name": care_data.get("name") or f"Patient #{v.patient_id}",
+                "age": age,
+                "address": care_data.get("address", ""),
+                "template_names": [t.name for t in tpls],
+            }
+        pinfo = patient_cache[v.patient_id]
+        base = _serialize_visit(db, v)
+        base["patient_name"] = pinfo["name"]
+        base["patient_age"] = pinfo["age"]
+        base["patient_address"] = pinfo["address"]
+        base["template_names"] = pinfo["template_names"]
+        out.append(base)
+    return out
+
+
+@app.get("/nurse/patients")
+def nurse_list_patients(
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Nurse-only: list patients assigned to this nurse with their latest completed visit report."""
+    assigned_visits = db.query(Visit).filter(Visit.nurse_id == user.id).all()
+    pids = {v.patient_id for v in assigned_visits}
+    direct_patients = db.query(Patient).filter(Patient.assigned_nurse_id == user.id).all()
+    for dp in direct_patients:
+        pids.add(dp.id)
+    if not pids:
+        return []
+
+    patients = db.query(Patient).filter(Patient.id.in_(list(pids))).order_by(Patient.id.desc()).all()
+    cur_year = datetime.now(timezone.utc).year
+    today_s = datetime.now(timezone.utc).date().isoformat()
+    out = []
+    for p in patients:
+        try:
+            care_data = care_client.get_patient(p.care_patient_id)
+        except httpx.HTTPError:
+            care_data = {"name": f"Patient #{p.id}", "gender": "", "phone_number": "", "address": ""}
+        yob = care_data.get("year_of_birth")
+        age = (cur_year - yob) if isinstance(yob, int) else None
+        tpls, _ = get_combined_fields_for_patient(db, p)
+        p_visits = (
+            db.query(Visit)
+            .filter(Visit.patient_id == p.id, Visit.nurse_id == user.id)
+            .order_by(Visit.visit_date.desc(), Visit.id.desc())
+            .all()
+        )
+        next_v = next((v for v in reversed(p_visits) if v.visit_date >= today_s and v.status != "CANCELLED"), None)
+        last_comp = next((v for v in p_visits if v.status == "COMPLETED"), None)
+        latest_report = None
+        if last_comp:
+            rep = db.query(VisitReport).filter(VisitReport.visit_id == last_comp.id).first()
+            if rep:
+                try:
+                    latest_report = _build_report_from_care(db, last_comp, p, rep)
+                except httpx.HTTPError:
+                    latest_report = None
+        out.append({
+            "id": p.id,
+            "name": care_data.get("name") or f"Patient #{p.id}",
+            "age": age,
+            "sex": care_data.get("gender", ""),
+            "phone": care_data.get("phone_number", ""),
+            "address": care_data.get("address", ""),
+            "templates": [{"id": t.id, "name": t.name} for t in tpls],
+            "next_visit_date": next_v.visit_date if next_v else None,
+            "next_visit_status": next_v.status if next_v else None,
+            "latest_report": latest_report,
+        })
+    return out

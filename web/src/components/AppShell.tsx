@@ -86,8 +86,13 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
   ],
   nurse: [
     {
-      group: "Visits",
-      items: [{ label: "My Schedule", href: "/nurse", icon: <ClipboardList className="h-4 w-4" /> }],
+      group: "Daily Care",
+      items: [
+        { label: "Today", href: "/nurse", icon: <Home className="h-4 w-4" /> },
+        { label: "Visits", href: "/nurse/visits", icon: <CalendarCheck className="h-4 w-4" /> },
+        { label: "Patients", href: "/nurse/patients", icon: <Users className="h-4 w-4" /> },
+        { label: "Alerts", href: "/nurse/alerts", icon: <Bell className="h-4 w-4" /> },
+      ],
     },
   ],
   patient: [

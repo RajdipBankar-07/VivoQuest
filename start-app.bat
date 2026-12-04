@@ -7,7 +7,7 @@ echo ==================================================
 echo.
 if not exist "node_modules" (
   echo Installing app packages for the first time...
-  call npm install
+  call npm install --legacy-peer-deps
 )
 echo Make sure your phone and laptop are on the same Wi-Fi.
 echo Backend URL in app\src\config.ts should match your laptop IP.

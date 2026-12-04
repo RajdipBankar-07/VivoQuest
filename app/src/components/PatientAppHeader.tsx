@@ -1,7 +1,8 @@
 import React from "react";
 import { Text, TouchableOpacity, View } from "react-native";
-import { ArrowLeft, Bell, Plus } from "lucide-react-native";
+import { ArrowLeft, Bell } from "lucide-react-native";
 import { theme } from "../theme";
+import { VivoQuestLogo } from "./VivoQuestLogo";
 
 function getGreeting(): string {
   const hr = new Date().getHours();
@@ -53,69 +54,47 @@ export function PatientAppHeader({
         borderBottomWidth: 1,
         borderBottomColor: theme.colors.border,
         paddingHorizontal: 16,
-        paddingVertical: 12,
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "space-between",
+        paddingVertical: 11,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
-        {onBack ? (
-          <TouchableOpacity
-            onPress={onBack}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 10,
-              backgroundColor: theme.colors.neutralBg,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <ArrowLeft size={20} color={theme.colors.textPrimary} strokeWidth={2.2} />
-          </TouchableOpacity>
-        ) : (
-          <View
-            style={{
-              width: 34,
-              height: 34,
-              borderRadius: 9,
-              backgroundColor: theme.colors.primary,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Plus size={20} color="#FFFFFF" strokeWidth={2.8} />
-          </View>
-        )}
-
-        <View style={{ flex: 1 }}>
-          {showGreeting ? (
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1, minWidth: 0 }}>
+          {onBack ? (
             <>
-              <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.primary }}>
-                {dateLabel ? `${dateLabel} • ` : "VivoQuest • "}
-                {greetingText || getGreeting()}
-              </Text>
+              <TouchableOpacity
+                onPress={onBack}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 10,
+                  backgroundColor: theme.colors.neutralBg,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <ArrowLeft size={20} color={theme.colors.textPrimary} strokeWidth={2.2} />
+              </TouchableOpacity>
               <Text
                 numberOfLines={1}
-                style={{ fontSize: 18, fontWeight: "700", color: theme.colors.textPrimary }}
+                style={{ fontSize: 18, fontWeight: "700", color: theme.colors.textPrimary, flex: 1 }}
               >
-                {patientName}
+                {title || "VivoQuest"}
               </Text>
             </>
           ) : (
-            <Text
-              numberOfLines={1}
-              style={{ fontSize: 18, fontWeight: "700", color: theme.colors.textPrimary }}
-            >
-              {title || "VivoQuest"}
-            </Text>
+            <VivoQuestLogo size={34} showWordmark showTagline={showGreeting} />
           )}
         </View>
-      </View>
 
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         {langChip && onToggleLang ? (
           <TouchableOpacity
             onPress={onToggleLang}
@@ -192,7 +171,37 @@ export function PatientAppHeader({
             </Text>
           </TouchableOpacity>
         ) : null}
+        </View>
       </View>
+
+      {!onBack && showGreeting ? (
+        <View
+          style={{
+            marginTop: 8,
+            paddingTop: 8,
+            borderTopWidth: 1,
+            borderTopColor: theme.colors.border,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+          }}
+        >
+          <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.primaryDark }}>
+            {dateLabel ? `${dateLabel} • ` : ""}
+            {greetingText || getGreeting()}
+          </Text>
+          <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: "700", color: theme.colors.textPrimary }}>
+            {patientName}
+          </Text>
+        </View>
+      ) : !onBack && title ? (
+        <Text
+          numberOfLines={1}
+          style={{ fontSize: 14, fontWeight: "600", color: theme.colors.textSecondary, marginTop: 6 }}
+        >
+          {title}
+        </Text>
+      ) : null}
     </View>
   );
 }

@@ -335,12 +335,15 @@ def get_patient_detail(
     except httpx.HTTPError:
         care_data = {"name": "(CARE unavailable)", "gender": "", "phone_number": "", "address": ""}
     visit_count = db.query(Visit).filter(Visit.patient_id == row.id).count()
+    linked_user = db.query(User).filter(User.id == row.patient_user_id).first() if row.patient_user_id else None
     return {
         "id": row.id,
         "care_patient_id": row.care_patient_id,
         "created_by": row.created_by,
         "created_at": row.created_at.isoformat(),
         "patient_user_id": row.patient_user_id,
+        "patient_user_email": linked_user.email if linked_user else None,
+        "patient_user_name": linked_user.full_name if linked_user else None,
         "assigned_nurse_id": row.assigned_nurse_id,
         "price_per_visit": row.price_per_visit,
         "total_price": row.total_price,
@@ -859,6 +862,23 @@ def list_nurses(
         .all()
     )
     return [{"id": n.id, "email": n.email, "full_name": n.full_name} for n in nurses]
+
+
+@app.get("/admin/patient-users")
+def list_patient_users(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: list all active users with the patient role."""
+    patient_role = db.query(Role).filter(Role.name == "patient").first()
+    if not patient_role:
+        return []
+    users = (
+        db.query(User)
+        .filter(User.role_id == patient_role.id, User.is_active.is_(True))
+        .all()
+    )
+    return [{"id": u.id, "email": u.email, "full_name": u.full_name} for u in users]
 
 
 @app.post("/admin/patients/{patient_id}/link-user")

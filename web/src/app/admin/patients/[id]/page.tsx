@@ -10,6 +10,9 @@ const MAX_BYTES = 10 * 1024 * 1024;
 interface PatientDetail {
   id: number;
   care_patient_id: string;
+  patient_user_id: number | null;
+  patient_user_email: string | null;
+  patient_user_name: string | null;
   assigned_nurse_id: number | null;
   price_per_visit: number | null;
   total_price: number | null;
@@ -43,6 +46,12 @@ interface NurseItem {
   full_name: string;
 }
 
+interface PatientUserItem {
+  id: number;
+  email: string;
+  full_name: string;
+}
+
 interface VisitItem {
   id: number;
   visit_date: string;
@@ -61,8 +70,10 @@ export default function PatientDetailPage() {
   const [files, setFiles] = useState<PatientFileItem[]>([]);
   const [plans, setPlans] = useState<CarePlanItem[]>([]);
   const [nurses, setNurses] = useState<NurseItem[]>([]);
+  const [patientUsers, setPatientUsers] = useState<PatientUserItem[]>([]);
   const [visits, setVisits] = useState<VisitItem[]>([]);
   const [selectedNurseId, setSelectedNurseId] = useState<string>("");
+  const [selectedPatientUserId, setSelectedPatientUserId] = useState<string>("");
   const [pricePerVisit, setPricePerVisit] = useState<string>("");
   const [totalPrice, setTotalPrice] = useState<string>("");
 
@@ -75,11 +86,12 @@ export default function PatientDetailPage() {
 
   const loadData = useCallback(async (token: string) => {
     try {
-      const [pRes, fRes, plRes, nRes, vRes] = await Promise.all([
+      const [pRes, fRes, plRes, nRes, puRes, vRes] = await Promise.all([
         fetch(`${API_URL}/admin/patients/${patientId}`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/patients/${patientId}/files`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/patients/${patientId}/plans`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/admin/nurses`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/admin/patient-users`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/visits?patient_id=${patientId}`, { headers: { Authorization: `Bearer ${token}` } }),
       ]);
       if (pRes.status === 401 || pRes.status === 403) {
@@ -94,6 +106,7 @@ export default function PatientDetailPage() {
       const pData: PatientDetail = await pRes.json();
       setPatient(pData);
       if (pData.assigned_nurse_id) setSelectedNurseId(String(pData.assigned_nurse_id));
+      if (pData.patient_user_id) setSelectedPatientUserId(String(pData.patient_user_id));
       if (pData.price_per_visit != null) setPricePerVisit(String(pData.price_per_visit));
       if (pData.total_price != null) setTotalPrice(String(pData.total_price));
       if (fRes.ok) setFiles(await fRes.json());
@@ -102,6 +115,11 @@ export default function PatientDetailPage() {
         const nList: NurseItem[] = await nRes.json();
         setNurses(nList);
         if (!pData.assigned_nurse_id && nList.length > 0) setSelectedNurseId(String(nList[0].id));
+      }
+      if (puRes.ok) {
+        const puList: PatientUserItem[] = await puRes.json();
+        setPatientUsers(puList);
+        if (!pData.patient_user_id && puList.length > 0) setSelectedPatientUserId(String(puList[0].id));
       }
       if (vRes.ok) setVisits(await vRes.json());
     } catch {
@@ -240,7 +258,38 @@ export default function PatientDetailPage() {
         setError(data.detail || "Failed to assign nurse");
         return;
       }
-      setSuccess(`Nurse assigned. ${data.proposed_count} visits moved to PROPOSED.`);
+      if (data.proposed_count === 0) {
+        setSuccess("No visits created yet. Create visits first.");
+      } else {
+        setSuccess(`Nurse assigned. ${data.proposed_count} visits moved to PROPOSED.`);
+      }
+      await loadData(token);
+    } catch {
+      setError("Could not reach backend");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLinkPatientUser(e: FormEvent) {
+    e.preventDefault();
+    const token = localStorage.getItem("vq_token");
+    if (!token || !selectedPatientUserId) return;
+    setError("");
+    setSuccess("");
+    setBusy(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/patients/${patientId}/link-user`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ user_id: Number(selectedPatientUserId) }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Failed to link patient login");
+        return;
+      }
+      setSuccess("Patient login linked.");
       await loadData(token);
     } catch {
       setError("Could not reach backend");
@@ -362,6 +411,11 @@ export default function PatientDetailPage() {
 
       <div className="card">
         <h2>Care Plans ({plans.length})</h2>
+        {!plans.some((pl) => pl.status === "APPROVED") && (
+          <div className="muted" style={{ marginBottom: 10 }}>
+            Create visits needs an approved plan. Waiting for doctor approval.
+          </div>
+        )}
         {plans.length === 0 ? (
           <div className="muted">No plans created yet.</div>
         ) : (
@@ -397,6 +451,34 @@ export default function PatientDetailPage() {
       </div>
 
       <div className="grid">
+        <div className="card">
+          <h2>Link Patient Login</h2>
+          <div className="muted" style={{ marginBottom: 10 }}>
+            Currently linked:{" "}
+            {patient?.patient_user_email
+              ? `${patient.patient_user_name} (${patient.patient_user_email})`
+              : "Not linked yet"}
+          </div>
+          <form onSubmit={handleLinkPatientUser}>
+            <label htmlFor="patientUserSelect">Patient Login</label>
+            <select
+              id="patientUserSelect"
+              value={selectedPatientUserId}
+              onChange={(e) => setSelectedPatientUserId(e.target.value)}
+              required
+            >
+              {patientUsers.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.full_name} ({u.email})
+                </option>
+              ))}
+            </select>
+            <button type="submit" disabled={busy || patientUsers.length === 0}>
+              Save Patient Login
+            </button>
+          </form>
+        </div>
+
         <div className="card">
           <h2>Assign Nurse</h2>
           <form onSubmit={handleAssignNurse}>

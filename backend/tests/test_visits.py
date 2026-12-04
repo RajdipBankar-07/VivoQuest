@@ -71,6 +71,24 @@ def test_visit_handshake_pricing_notifications_and_isolation():
         )
         assert link_res.status_code == 200
 
+        # Verify patient-users & nurses lists and patient detail linked info
+        pu_list = client.get("/admin/patient-users", headers=admin_h).json()
+        assert any(u["id"] == pat1_uid for u in pu_list)
+        n_list = client.get("/admin/nurses", headers=admin_h).json()
+        assert any(u["id"] == nurse1_id for u in n_list)
+        with patch("app.main.care_client.get_patient", return_value=fake_care_patient):
+            detail = client.get(f"/admin/patients/{patient_id}", headers=admin_h).json()
+            assert detail["patient_user_email"] == "pat1_v@vivoquest.com"
+
+        # Assigning nurse before creating visits returns proposed_count == 0
+        early_assign = client.post(
+            f"/admin/patients/{patient_id}/assign-nurse",
+            headers=admin_h,
+            json={"nurse_id": nurse1_id},
+        )
+        assert early_assign.status_code == 200
+        assert early_assign.json()["proposed_count"] == 0
+
         with patch("app.main.care_client.upload_discharge_summary", return_value=fake_care_file):
             f_res = client.post(
                 f"/patients/{patient_id}/files",

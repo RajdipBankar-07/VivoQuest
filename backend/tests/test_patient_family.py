@@ -65,7 +65,7 @@ def test_patient_family_consent_reminders_and_reports():
             assert client.post(f"/doctor/plans/{plan_id}/approve", headers=doctor_h).status_code == 200
 
         rems = client.get("/reminders", headers=pat1_h).json()
-        assert len(rems) == 6
+        assert len(rems) == 8
         assert client.post(f"/reminders/{rems[0]['id']}/done", headers=pat1_h).json()["done_today"] is True
 
         # Create visit, assign nurse, both accept, nurse submits report

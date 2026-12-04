@@ -1,3 +1,4 @@
+import base64
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
@@ -36,11 +37,12 @@ from app.models import (
     Visit,
     VisitReport,
 )
+from app.reminders_util import backfill_approved_plan_reminders, create_reminders_for_plan
 from app.seed import seed_roles_and_admin
 
 
 def _ensure_patient_columns() -> None:
-    """Add Phase 6/7 columns to existing tables if missing."""
+    """Add Phase 6/7/8C columns to existing tables if missing."""
     stmts = [
         "ALTER TABLE patients ADD COLUMN IF NOT EXISTS patient_user_id INTEGER REFERENCES users(id)",
         "ALTER TABLE patients ADD COLUMN IF NOT EXISTS assigned_nurse_id INTEGER REFERENCES users(id)",
@@ -48,6 +50,10 @@ def _ensure_patient_columns() -> None:
         "ALTER TABLE patients ADD COLUMN IF NOT EXISTS total_price INTEGER",
         "ALTER TABLE visits ADD COLUMN IF NOT EXISTS care_encounter_id VARCHAR(64)",
         "ALTER TABLE visits ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ",
+        "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_plan BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_tick_reminders BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS time_of_day VARCHAR(64) NOT NULL DEFAULT ''",
+        "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS end_date VARCHAR(16)",
     ]
     with engine.begin() as conn:
         for stmt in stmts:
@@ -74,6 +80,7 @@ async def lifespan(_app: FastAPI):
     db = SessionLocal()
     try:
         seed_roles_and_admin(db, hash_password)
+        backfill_approved_plan_reminders(db)
     finally:
         db.close()
     yield
@@ -559,7 +566,12 @@ def download_patient_file(
     )
 
 
-def _serialize_plan(plan: CarePlan) -> dict:
+def _serialize_plan(plan: CarePlan, db: Session | None = None) -> dict:
+    reviewer_name = ""
+    if db is not None and plan.reviewed_by:
+        reviewer = db.query(User).filter(User.id == plan.reviewed_by).first()
+        if reviewer:
+            reviewer_name = reviewer.full_name
     return {
         "id": plan.id,
         "patient_id": plan.patient_id,
@@ -570,6 +582,7 @@ def _serialize_plan(plan: CarePlan) -> dict:
         "care_document_id": plan.care_document_id,
         "created_by": plan.created_by,
         "reviewed_by": plan.reviewed_by,
+        "approved_by_name": reviewer_name,
         "reviewed_at": plan.reviewed_at.isoformat() if plan.reviewed_at else None,
         "created_at": plan.created_at.isoformat(),
         "updated_at": plan.updated_at.isoformat(),
@@ -651,21 +664,33 @@ def create_draft_plan(
 @app.get("/patients/{patient_id}/plans")
 def list_patient_plans(
     patient_id: int,
-    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient")),
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """List plans for a patient. Nurse and patient ONLY see APPROVED plans; family excluded."""
+    """List plans for a patient. Nurse/patient/family see ONLY APPROVED; family needs can_view_plan."""
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    if user.role.name == "family":
+        consent = (
+            db.query(FamilyConsent)
+            .filter(
+                FamilyConsent.patient_id == patient_id,
+                FamilyConsent.family_user_id == user.id,
+                FamilyConsent.is_active.is_(True),
+            )
+            .first()
+        )
+        if not consent or not consent.can_view_plan:
+            raise HTTPException(status_code=403, detail="Family member does not have permission to view plan")
 
     query = db.query(CarePlan).filter(CarePlan.patient_id == patient_id)
-    if user.role.name in ("nurse", "patient"):
+    if user.role.name in ("nurse", "patient", "family"):
         query = query.filter(CarePlan.status == "APPROVED")
     rows = query.order_by(CarePlan.id.desc()).all()
-    return [_serialize_plan(r) for r in rows]
+    return [_serialize_plan(r, db) for r in rows]
 
 
 @app.get("/doctor/plans")
@@ -791,36 +816,7 @@ def doctor_approve_plan(
     row.reviewed_at = now
     row.updated_at = now
 
-    # Deactivate old reminders for this patient and build new ones strictly from APPROVED plan
-    db.query(Reminder).filter(
-        Reminder.patient_id == row.patient_id, Reminder.is_active.is_(True)
-    ).update({"is_active": False})
-
-    for med in plan_data.get("medicines", []):
-        db.add(
-            Reminder(
-                patient_id=row.patient_id,
-                plan_id=row.id,
-                reminder_type="medicine",
-                title=str(med.get("name", "")).strip(),
-                dose=str(med.get("dose", "")).strip(),
-                timing=str(med.get("timing", "")).strip(),
-                duration=str(med.get("duration", "")).strip(),
-                is_active=True,
-            )
-        )
-    for advice in plan_data.get("nutrition_advice", []):
-        if str(advice).strip():
-            db.add(
-                Reminder(
-                    patient_id=row.patient_id,
-                    plan_id=row.id,
-                    reminder_type="nutrition",
-                    title="Nutrition Advice",
-                    advice_text=str(advice).strip(),
-                    is_active=True,
-                )
-            )
+    create_reminders_for_plan(db, row)
 
     db.commit()
     db.refresh(row)
@@ -1372,7 +1368,8 @@ def _validate_vitals(
     blood_sugar: float,
     spo2: int,
     temperature: float,
-) -> None:
+    temperature_unit: str = "F",
+) -> str:
     if not (30 <= bp_systolic <= 300):
         raise HTTPException(status_code=400, detail="BP systolic must be between 30 and 300 mmHg")
     if not (20 <= bp_diastolic <= 200) or bp_diastolic >= bp_systolic:
@@ -1388,27 +1385,32 @@ def _validate_vitals(
         raise HTTPException(status_code=400, detail="Blood sugar must be between 10 and 1000 mg/dL")
     if not (40 <= spo2 <= 100):
         raise HTTPException(status_code=400, detail="SpO2 must be between 40 and 100%")
-    if not (30 <= temperature <= 112):
-        raise HTTPException(status_code=400, detail="Temperature must be between 30 and 112")
+    unit = (temperature_unit or "F").strip().upper().lstrip("°")
+    if unit not in ("F", "C"):
+        raise HTTPException(status_code=400, detail="Temperature unit must be F or C")
+    if unit == "F" and not (85 <= temperature <= 112):
+        raise HTTPException(status_code=400, detail="Temperature must be between 85 and 112 °F")
+    if unit == "C" and not (30 <= temperature <= 45):
+        raise HTTPException(status_code=400, detail="Temperature must be between 30 and 45 °C")
+    return unit
 
 
-@app.post("/visits/{visit_id}/report", status_code=status.HTTP_201_CREATED)
-async def submit_visit_report(
+def _save_visit_report(
+    db: Session,
     visit_id: int,
+    user: User,
     request: Request,
-    bp_systolic: int = Form(...),
-    bp_diastolic: int = Form(...),
-    pulse: int = Form(...),
-    weight: float = Form(...),
-    blood_sugar: float = Form(...),
-    spo2: int = Form(...),
-    temperature: float = Form(...),
-    notes: str = Form(""),
-    photos: list[UploadFile] = File(default=[]),
-    user: User = Depends(require_roles("nurse")),
-    db: Session = Depends(get_db),
-):
-    """Nurse-only: submit vitals, notes, and up to 3 photos for a CONFIRMED visit to CARE."""
+    bp_systolic: int,
+    bp_diastolic: int,
+    pulse: int,
+    weight: float,
+    blood_sugar: float,
+    spo2: int,
+    temperature: float,
+    temperature_unit: str,
+    notes: str,
+    photo_payloads: list[tuple[str, bytes]],
+) -> dict:
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
@@ -1417,25 +1419,14 @@ async def submit_visit_report(
     if visit.status != "CONFIRMED":
         raise HTTPException(status_code=400, detail="Visit must be CONFIRMED before submitting a report")
 
-    _validate_vitals(bp_systolic, bp_diastolic, pulse, weight, blood_sugar, spo2, temperature)
-
-    if len(photos) > 3:
-        raise HTTPException(status_code=400, detail="Maximum 3 photos allowed per visit")
-
-    photo_payloads: list[tuple[str, bytes]] = []
-    for p in photos:
-        mime = (p.content_type or "").lower()
-        if mime not in ALLOWED_PHOTO_MIME:
-            raise HTTPException(status_code=400, detail="Photos must be JPG, PNG, or WEBP")
-        raw = await p.read()
-        if len(raw) > MAX_PHOTO_BYTES:
-            raise HTTPException(status_code=413, detail="Each photo must be 5 MB or less")
-        if raw:
-            photo_payloads.append((Path(p.filename or "photo.jpg").name, raw))
-
+    temp_unit = _validate_vitals(
+        bp_systolic, bp_diastolic, pulse, weight, blood_sugar, spo2, temperature, temperature_unit
+    )
     patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
+
+    ucum_temp = {"code": "[degF]", "display": "°F"} if temp_unit == "F" else {"code": "Cel", "display": "°C"}
 
     try:
         if not visit.care_encounter_id:
@@ -1512,7 +1503,7 @@ async def submit_visit_report(
                 "main_code": {"system": "http://loinc.org", "code": "8310-5", "display": "Body temperature"},
                 "effective_datetime": now_iso,
                 "value_type": "quantity",
-                "value": {"value": str(temperature), "unit": {"system": "http://unitsofmeasure.org", "code": "[degF]", "display": "deg"}},
+                "value": {"value": str(temperature), "unit": {"system": "http://unitsofmeasure.org", **ucum_temp}},
             },
         ]
 
@@ -1564,6 +1555,119 @@ async def submit_visit_report(
         "care_photo_ids": photo_ids,
         "care_note_id": note_id,
     }
+
+
+class PhotoBase64Item(BaseModel):
+    file_name: str
+    content_type: str
+    data_base64: str
+
+
+class SubmitReportJsonRequest(BaseModel):
+    bp_systolic: int
+    bp_diastolic: int
+    pulse: int
+    weight: float
+    blood_sugar: float
+    spo2: int
+    temperature: float
+    temperature_unit: str = "F"
+    notes: str = ""
+    photos: list[PhotoBase64Item] = []
+
+
+@app.post("/visits/{visit_id}/report-json", status_code=status.HTTP_201_CREATED)
+def submit_visit_report_json(
+    visit_id: int,
+    body: SubmitReportJsonRequest,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Nurse-only JSON report submission (supports base64 photos for Expo/RN)."""
+    if len(body.photos) > 3:
+        raise HTTPException(status_code=400, detail="Maximum 3 photos allowed per visit")
+
+    photo_payloads: list[tuple[str, bytes]] = []
+    for p in body.photos:
+        mime = (p.content_type or "").lower()
+        if mime not in ALLOWED_PHOTO_MIME:
+            raise HTTPException(status_code=400, detail="Photos must be JPG, PNG, or WEBP")
+        try:
+            raw = base64.b64decode(p.data_base64)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid base64 photo data")
+        if len(raw) > MAX_PHOTO_BYTES:
+            raise HTTPException(status_code=413, detail="Each photo must be 5 MB or less")
+        if raw:
+            photo_payloads.append((Path(p.file_name or "photo.jpg").name, raw))
+
+    return _save_visit_report(
+        db=db,
+        visit_id=visit_id,
+        user=user,
+        request=request,
+        bp_systolic=body.bp_systolic,
+        bp_diastolic=body.bp_diastolic,
+        pulse=body.pulse,
+        weight=body.weight,
+        blood_sugar=body.blood_sugar,
+        spo2=body.spo2,
+        temperature=body.temperature,
+        temperature_unit=body.temperature_unit,
+        notes=body.notes,
+        photo_payloads=photo_payloads,
+    )
+
+
+@app.post("/visits/{visit_id}/report", status_code=status.HTTP_201_CREATED)
+async def submit_visit_report(
+    visit_id: int,
+    request: Request,
+    bp_systolic: int = Form(...),
+    bp_diastolic: int = Form(...),
+    pulse: int = Form(...),
+    weight: float = Form(...),
+    blood_sugar: float = Form(...),
+    spo2: int = Form(...),
+    temperature: float = Form(...),
+    temperature_unit: str = Form("F"),
+    notes: str = Form(""),
+    photos: list[UploadFile] = File(default=[]),
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Nurse-only multipart form report submission."""
+    if len(photos) > 3:
+        raise HTTPException(status_code=400, detail="Maximum 3 photos allowed per visit")
+
+    photo_payloads: list[tuple[str, bytes]] = []
+    for p in photos:
+        mime = (p.content_type or "").lower()
+        if mime not in ALLOWED_PHOTO_MIME:
+            raise HTTPException(status_code=400, detail="Photos must be JPG, PNG, or WEBP")
+        raw = await p.read()
+        if len(raw) > MAX_PHOTO_BYTES:
+            raise HTTPException(status_code=413, detail="Each photo must be 5 MB or less")
+        if raw:
+            photo_payloads.append((Path(p.filename or "photo.jpg").name, raw))
+
+    return _save_visit_report(
+        db=db,
+        visit_id=visit_id,
+        user=user,
+        request=request,
+        bp_systolic=bp_systolic,
+        bp_diastolic=bp_diastolic,
+        pulse=pulse,
+        weight=weight,
+        blood_sugar=blood_sugar,
+        spo2=spo2,
+        temperature=temperature,
+        temperature_unit=temperature_unit,
+        notes=notes,
+        photo_payloads=photo_payloads,
+    )
 
 
 def _check_report_access(db: Session, visit: Visit, user: User) -> Patient:
@@ -1622,13 +1726,28 @@ def get_visit_report(
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Could not read report from CARE: {exc}")
 
+    FRIENDLY_VITAL_LABELS = {
+        "Blood pressure panel": "Blood pressure",
+        "Heart rate": "Pulse",
+        "Oxygen saturation in Arterial blood by Pulse oximetry": "Oxygen level (SpO2)",
+        "Glucose [Mass/volume] in Blood": "Blood sugar",
+        "Body Weight": "Weight",
+        "Body temperature": "Body temperature",
+    }
     vitals = []
     for ob in raw_obs:
-        code_display = (ob.get("main_code") or {}).get("display", "Observation")
+        raw_display = (ob.get("main_code") or {}).get("display", "Observation")
+        friendly_name = FRIENDLY_VITAL_LABELS.get(raw_display, raw_display)
         val_obj = ob.get("value") or {}
         val_str = val_obj.get("value", "")
-        unit_str = (val_obj.get("unit") or {}).get("display", "")
-        vitals.append({"name": code_display, "value": val_str, "unit": unit_str})
+        unit_obj = val_obj.get("unit") or {}
+        unit_str = unit_obj.get("display", "")
+        unit_code = unit_obj.get("code", "")
+        if unit_code == "[degF]" or unit_str == "deg":
+            unit_str = "°F"
+        elif unit_code == "Cel":
+            unit_str = "°C"
+        vitals.append({"name": friendly_name, "value": val_str, "unit": unit_str})
 
     photo_ids = json.loads(report.care_photo_ids or "[]")
     nurse = db.query(User).filter(User.id == visit.nurse_id).first() if visit.nurse_id else None
@@ -1681,6 +1800,13 @@ def get_visit_report_photo(
 class InviteFamilyRequest(BaseModel):
     full_name: str
     email: EmailStr
+    can_view_plan: bool = False
+    can_tick_reminders: bool = False
+
+
+class UpdateFamilyPermissionsRequest(BaseModel):
+    can_view_plan: bool
+    can_tick_reminders: bool
 
 
 def _require_patient_or_admin(db: Session, patient_id: int, user: User) -> Patient:
@@ -1724,7 +1850,13 @@ def get_my_family_access(
             patient_name = care_client.get_patient(patient.care_patient_id).get("name", patient_name)
         except httpx.HTTPError:
             pass
-    return {"patient_id": consent.patient_id, "patient_name": patient_name, "granted_at": consent.created_at.isoformat()}
+    return {
+        "patient_id": consent.patient_id,
+        "patient_name": patient_name,
+        "granted_at": consent.created_at.isoformat(),
+        "can_view_plan": consent.can_view_plan,
+        "can_tick_reminders": consent.can_tick_reminders,
+    }
 
 
 @app.get("/patients/{patient_id}/family")
@@ -1753,6 +1885,8 @@ def list_family_members(
             "family_user_id": fam_user.id,
             "full_name": fam_user.full_name,
             "email": fam_user.email,
+            "can_view_plan": consent.can_view_plan,
+            "can_tick_reminders": consent.can_tick_reminders,
             "created_at": consent.created_at.isoformat(),
         }
         for consent, fam_user in rows
@@ -1818,6 +1952,8 @@ def invite_family_member(
         patient_id=patient.id,
         family_user_id=fam_user.id,
         granted_by_user_id=user.id,
+        can_view_plan=body.can_view_plan,
+        can_tick_reminders=body.can_tick_reminders,
         is_active=True,
     )
     db.add(consent)
@@ -1829,7 +1965,7 @@ def invite_family_member(
         action="family_invited",
         user_id=user.id,
         resource=f"patient:{patient.id}:consent:{consent.id}",
-        details=f"family_email={fam_user.email}",
+        details=f"family_email={fam_user.email}, can_view_plan={consent.can_view_plan}, can_tick_reminders={consent.can_tick_reminders}",
         ip_address=request.client.host if request.client else "",
     )
     return {
@@ -1837,8 +1973,52 @@ def invite_family_member(
         "family_user_id": fam_user.id,
         "full_name": fam_user.full_name,
         "email": fam_user.email,
+        "can_view_plan": consent.can_view_plan,
+        "can_tick_reminders": consent.can_tick_reminders,
         "temporary_password": temp_password,
         "created_at": consent.created_at.isoformat(),
+    }
+
+
+@app.patch("/patients/{patient_id}/family/{consent_id}")
+def update_family_permissions(
+    patient_id: int,
+    consent_id: int,
+    body: UpdateFamilyPermissionsRequest,
+    request: Request,
+    user: User = Depends(require_roles("admin", "patient")),
+    db: Session = Depends(get_db),
+):
+    """Update a family member's optional plan/reminder permissions."""
+    patient = _require_patient_or_admin(db, patient_id, user)
+    consent = (
+        db.query(FamilyConsent)
+        .filter(
+            FamilyConsent.id == consent_id,
+            FamilyConsent.patient_id == patient.id,
+            FamilyConsent.is_active.is_(True),
+        )
+        .first()
+    )
+    if not consent:
+        raise HTTPException(status_code=404, detail="Active family consent not found")
+
+    consent.can_view_plan = body.can_view_plan
+    consent.can_tick_reminders = body.can_tick_reminders
+    db.commit()
+
+    log_audit(
+        db,
+        action="family_permissions_updated",
+        user_id=user.id,
+        resource=f"patient:{patient.id}:consent:{consent.id}",
+        details=f"can_view_plan={consent.can_view_plan}, can_tick_reminders={consent.can_tick_reminders}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": consent.id,
+        "can_view_plan": consent.can_view_plan,
+        "can_tick_reminders": consent.can_tick_reminders,
     }
 
 
@@ -1879,19 +2059,35 @@ def revoke_family_member(
     return {"id": consent.id, "is_active": False}
 
 
+def _get_reminder_patient_id(db: Session, user: User) -> int | None:
+    if user.role.name == "patient":
+        patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+        return patient.id if patient else None
+    if user.role.name == "family":
+        consent = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .first()
+        )
+        if not consent or not consent.can_tick_reminders:
+            raise HTTPException(status_code=403, detail="Family member does not have permission for reminders")
+        return consent.patient_id
+    return None
+
+
 @app.get("/reminders")
 def list_today_reminders(
-    user: User = Depends(require_roles("patient")),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Patient-only: list active reminders generated from the APPROVED plan."""
-    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
-    if not patient:
+    """List today's active reminders from the APPROVED plan (patient or permitted family)."""
+    patient_id = _get_reminder_patient_id(db, user)
+    if not patient_id:
         return []
     today_str = datetime.now(timezone.utc).date().isoformat()
     rows = (
         db.query(Reminder)
-        .filter(Reminder.patient_id == patient.id, Reminder.is_active.is_(True))
+        .filter(Reminder.patient_id == patient_id, Reminder.is_active.is_(True))
         .order_by(Reminder.id.asc())
         .all()
     )
@@ -1902,11 +2098,14 @@ def list_today_reminders(
             "title": r.title,
             "dose": r.dose,
             "timing": r.timing,
+            "time_of_day": r.time_of_day,
             "duration": r.duration,
+            "end_date": r.end_date,
             "advice_text": r.advice_text,
             "done_today": r.last_done_date == today_str,
         }
         for r in rows
+        if r.end_date is None or r.end_date >= today_str
     ]
 
 
@@ -1914,17 +2113,17 @@ def list_today_reminders(
 def mark_reminder_done(
     reminder_id: int,
     request: Request,
-    user: User = Depends(require_roles("patient")),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Patient-only: mark a reminder as done for today."""
-    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
-    if not patient:
+    """Mark a reminder as done for today (patient or permitted family)."""
+    patient_id = _get_reminder_patient_id(db, user)
+    if not patient_id:
         raise HTTPException(status_code=403, detail="No linked patient")
     reminder = db.query(Reminder).filter(Reminder.id == reminder_id, Reminder.is_active.is_(True)).first()
     if not reminder:
         raise HTTPException(status_code=404, detail="Reminder not found")
-    if reminder.patient_id != patient.id:
+    if reminder.patient_id != patient_id:
         raise HTTPException(status_code=403, detail="Access denied")
 
     today_str = datetime.now(timezone.utc).date().isoformat()

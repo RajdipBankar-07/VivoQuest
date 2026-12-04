@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Platform, SafeAreaView, StatusBar as RNStatusBar, Text, TouchableOpacity, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import { AuthUser, clearSession, loadSession, Visit } from "./src/api";
+import { AuthUser, clearSession, fetchPatientMe, loadSession, Visit } from "./src/api";
 import LoginScreen from "./src/screens/LoginScreen";
 import NotificationsScreen from "./src/screens/NotificationsScreen";
 import ReportDetailScreen from "./src/screens/ReportDetailScreen";
@@ -11,6 +11,7 @@ import VisitDetailScreen from "./src/screens/VisitDetailScreen";
 import VisitFormScreen from "./src/screens/VisitFormScreen";
 import FamilyVisitsScreen from "./src/screens/family/FamilyVisitsScreen";
 import PatientFamilyScreen from "./src/screens/patient/PatientFamilyScreen";
+import PatientPlanScreen from "./src/screens/patient/PatientPlanScreen";
 import PatientTodayScreen from "./src/screens/patient/PatientTodayScreen";
 import PatientVisitsScreen from "./src/screens/patient/PatientVisitsScreen";
 import { styles } from "./src/styles";
@@ -22,6 +23,7 @@ type Screen =
   | "notifications"
   | "patient_visits"
   | "patient_family"
+  | "plan"
   | "reports"
   | "report_detail";
 
@@ -31,6 +33,7 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [screen, setScreen] = useState<Screen>("home");
   const [selectedVisit, setSelectedVisit] = useState<Visit | null>(null);
+  const [planPatientId, setPlanPatientId] = useState<number | null>(null);
 
   useEffect(() => {
     loadSession().then((sess) => {
@@ -101,10 +104,18 @@ export default function App() {
             token={token}
             onOpenVisits={() => setScreen("patient_visits")}
             onOpenReports={() => setScreen("reports")}
+            onOpenPlan={async () => {
+              const me = await fetchPatientMe(token);
+              setPlanPatientId(me.id);
+              setScreen("plan");
+            }}
             onOpenFamily={() => setScreen("patient_family")}
             onOpenNotifications={() => setScreen("notifications")}
             onLogout={handleLogout}
           />
+        )}
+        {screen === "plan" && planPatientId && (
+          <PatientPlanScreen token={token} patientId={planPatientId} onBack={() => setScreen("home")} />
         )}
         {screen === "patient_visits" && (
           <PatientVisitsScreen token={token} onBack={() => setScreen("home")} />
@@ -144,8 +155,15 @@ export default function App() {
           <FamilyVisitsScreen
             token={token}
             onOpenReports={() => setScreen("reports")}
+            onOpenPlan={(pid) => {
+              setPlanPatientId(pid);
+              setScreen("plan");
+            }}
             onLogout={handleLogout}
           />
+        )}
+        {screen === "plan" && planPatientId && (
+          <PatientPlanScreen token={token} patientId={planPatientId} onBack={() => setScreen("home")} />
         )}
         {screen === "reports" && (
           <ReportsListScreen

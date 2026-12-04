@@ -142,7 +142,7 @@ class VisitReport(Base):
 
 
 class FamilyConsent(Base):
-    """Patient consent granting a family user read-only access."""
+    """Patient consent granting a family user read-only (and optional plan/reminder) access."""
 
     __tablename__ = "family_consents"
 
@@ -150,6 +150,8 @@ class FamilyConsent(Base):
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
     family_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     granted_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    can_view_plan: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    can_tick_reminders: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -167,7 +169,9 @@ class Reminder(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     dose: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     timing: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    time_of_day: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     duration: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    end_date: Mapped[str | None] = mapped_column(String(16), nullable=True)
     advice_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_done_date: Mapped[str | None] = mapped_column(String(16), nullable=True)

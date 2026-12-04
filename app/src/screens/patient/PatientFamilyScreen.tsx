@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { RefreshControl, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from "react-native";
 import {
   FamilyMemberItem,
   fetchFamilyMembers,
   fetchPatientMe,
   inviteFamilyMember,
   removeFamilyMember,
+  updateFamilyPermissions,
 } from "../../api";
 import { styles } from "../../styles";
 
@@ -20,6 +21,8 @@ export default function PatientFamilyScreen({
   const [members, setMembers] = useState<FamilyMemberItem[]>([]);
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
+  const [canViewPlan, setCanViewPlan] = useState(false);
+  const [canTickReminders, setCanTickReminders] = useState(false);
   const [tempPasswordMsg, setTempPasswordMsg] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -53,15 +56,44 @@ export default function PatientFamilyScreen({
     setError("");
     setTempPasswordMsg("");
     try {
-      const res = await inviteFamilyMember(token, patientId, fullName.trim(), email.trim());
+      const res = await inviteFamilyMember(
+        token,
+        patientId,
+        fullName.trim(),
+        email.trim(),
+        canViewPlan,
+        canTickReminders
+      );
       setTempPasswordMsg(
         `Added ${res.full_name} (${res.email}). Temporary password (shown once): ${res.temporary_password}`
       );
       setFullName("");
       setEmail("");
+      setCanViewPlan(false);
+      setCanTickReminders(false);
       await load();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not add family member");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleTogglePerm(m: FamilyMemberItem, field: "can_view_plan" | "can_tick_reminders", value: boolean) {
+    if (!patientId || busyKey) return;
+    setBusyKey(`perm-${m.id}`);
+    setError("");
+    try {
+      await updateFamilyPermissions(
+        token,
+        patientId,
+        m.id,
+        field === "can_view_plan" ? value : m.can_view_plan,
+        field === "can_tick_reminders" ? value : m.can_tick_reminders
+      );
+      await load();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not update permissions");
     } finally {
       setBusyKey(null);
     }
@@ -117,6 +149,16 @@ export default function PatientFamilyScreen({
           keyboardType="email-address"
           placeholder="family@example.com"
         />
+
+        <View style={[styles.row, { alignItems: "center", justifyContent: "space-between", marginBottom: 10 }]}>
+          <Text style={{ fontSize: 16, color: "#111827", flex: 1 }}>Can see medicines and plan</Text>
+          <Switch value={canViewPlan} onValueChange={setCanViewPlan} />
+        </View>
+        <View style={[styles.row, { alignItems: "center", justifyContent: "space-between", marginBottom: 14 }]}>
+          <Text style={{ fontSize: 16, color: "#111827", flex: 1 }}>Can tick reminders as done</Text>
+          <Switch value={canTickReminders} onValueChange={setCanTickReminders} />
+        </View>
+
         <TouchableOpacity
           style={styles.button}
           disabled={busyKey !== null || members.length >= 6}
@@ -131,9 +173,27 @@ export default function PatientFamilyScreen({
       {members.map((m) => (
         <View key={m.id} style={styles.card}>
           <Text style={{ fontSize: 19, fontWeight: "700", color: "#111827" }}>{m.full_name}</Text>
-          <Text style={{ fontSize: 16, color: "#374151", marginTop: 4 }}>{m.email}</Text>
+          <Text style={{ fontSize: 16, color: "#374151", marginTop: 4, marginBottom: 10 }}>{m.email}</Text>
+
+          <View style={[styles.row, { alignItems: "center", justifyContent: "space-between", marginBottom: 8 }]}>
+            <Text style={{ fontSize: 16, color: "#111827", flex: 1 }}>Can see medicines and plan</Text>
+            <Switch
+              value={m.can_view_plan}
+              disabled={busyKey !== null}
+              onValueChange={(val) => handleTogglePerm(m, "can_view_plan", val)}
+            />
+          </View>
+          <View style={[styles.row, { alignItems: "center", justifyContent: "space-between", marginBottom: 10 }]}>
+            <Text style={{ fontSize: 16, color: "#111827", flex: 1 }}>Can tick reminders as done</Text>
+            <Switch
+              value={m.can_tick_reminders}
+              disabled={busyKey !== null}
+              onValueChange={(val) => handleTogglePerm(m, "can_tick_reminders", val)}
+            />
+          </View>
+
           <TouchableOpacity
-            style={[styles.buttonSecondary, { marginTop: 12, marginBottom: 0, borderColor: "#B91C1C" }]}
+            style={[styles.buttonSecondary, { marginTop: 6, marginBottom: 0, borderColor: "#B91C1C" }]}
             disabled={busyKey !== null}
             onPress={() => handleRemove(m.id)}
           >

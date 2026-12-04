@@ -7,6 +7,7 @@ export default function PatientTodayScreen({
   token,
   onOpenVisits,
   onOpenReports,
+  onOpenPlan,
   onOpenFamily,
   onOpenNotifications,
   onLogout,
@@ -14,6 +15,7 @@ export default function PatientTodayScreen({
   token: string;
   onOpenVisits: () => void;
   onOpenReports: () => void;
+  onOpenPlan: () => void;
   onOpenFamily: () => void;
   onOpenNotifications: () => void;
   onLogout: () => void;
@@ -74,6 +76,9 @@ export default function PatientTodayScreen({
         <TouchableOpacity style={[styles.button, { flex: 1 }]} onPress={onOpenReports}>
           <Text style={styles.buttonText}>Reports</Text>
         </TouchableOpacity>
+        <TouchableOpacity style={[styles.button, { flex: 1 }]} onPress={onOpenPlan}>
+          <Text style={styles.buttonText}>My Plan</Text>
+        </TouchableOpacity>
       </View>
 
       <View style={styles.row}>
@@ -120,11 +125,13 @@ export default function PatientTodayScreen({
         reminders.map((r) => (
           <View key={r.id} style={styles.card}>
             <Text style={{ fontSize: 19, fontWeight: "700", color: "#111827" }}>
-              {r.reminder_type === "medicine" ? r.title : "Nutrition Advice"}
+              {r.reminder_type === "medicine"
+                ? `${r.title}${r.time_of_day ? ` (${r.time_of_day})` : ""}`
+                : "Nutrition Advice"}
             </Text>
             <Text style={{ fontSize: 17, color: "#374151", marginTop: 4 }}>
               {r.reminder_type === "medicine"
-                ? `${r.dose} • ${r.timing} (${r.duration})`
+                ? `${r.dose} • ${r.timing}${r.duration ? ` (${r.duration})` : ""}`
                 : r.advice_text}
             </Text>
             {r.done_today ? (

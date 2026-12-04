@@ -37,7 +37,9 @@ export interface ReminderItem {
   title: string;
   dose: string;
   timing: string;
+  time_of_day: string;
   duration: string;
+  end_date: string | null;
   advice_text: string;
   done_today: boolean;
 }
@@ -47,7 +49,22 @@ export interface FamilyMemberItem {
   family_user_id: number;
   full_name: string;
   email: string;
+  can_view_plan: boolean;
+  can_tick_reminders: boolean;
   created_at: string;
+}
+
+export interface ApprovedPlanItem {
+  id: number;
+  status: string;
+  approved_by_name: string;
+  reviewed_at: string | null;
+  plan: {
+    visits: { pattern: string; dates: string[] };
+    medicines: { name: string; dose: string; timing: string; duration: string }[];
+    nutrition_advice: string[];
+    follow_up: { date: string; doctor: string; notes?: string };
+  };
 }
 
 export interface VisitReportData {
@@ -152,23 +169,31 @@ export async function submitVisitReport(
     blood_sugar: string;
     spo2: string;
     temperature: string;
+    temperature_unit: "F" | "C";
     notes: string;
-    photos: { uri: string; name: string; type: string }[];
+    photos: { file_name: string; content_type: string; data_base64: string }[];
   }
 ) {
-  const body = new FormData();
-  body.append("bp_systolic", form.bp_systolic);
-  body.append("bp_diastolic", form.bp_diastolic);
-  body.append("pulse", form.pulse);
-  body.append("weight", form.weight);
-  body.append("blood_sugar", form.blood_sugar);
-  body.append("spo2", form.spo2);
-  body.append("temperature", form.temperature);
-  body.append("notes", form.notes);
-  for (const p of form.photos) {
-    body.append("photos", p as unknown as Blob);
-  }
-  return apiFetch(`/visits/${visitId}/report`, token, { method: "POST", body });
+  return apiFetch(`/visits/${visitId}/report-json`, token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      bp_systolic: Number(form.bp_systolic),
+      bp_diastolic: Number(form.bp_diastolic),
+      pulse: Number(form.pulse),
+      weight: Number(form.weight),
+      blood_sugar: Number(form.blood_sugar),
+      spo2: Number(form.spo2),
+      temperature: Number(form.temperature),
+      temperature_unit: form.temperature_unit,
+      notes: form.notes,
+      photos: form.photos,
+    }),
+  });
+}
+
+export function fetchApprovedPlans(token: string, patientId: number): Promise<ApprovedPlanItem[]> {
+  return apiFetch(`/patients/${patientId}/plans`, token);
 }
 
 export function fetchPatientMe(token: string): Promise<{ id: number; care_patient_id: string }> {
@@ -189,7 +214,13 @@ export function fetchVisitReport(token: string, visitId: number): Promise<VisitR
 
 export function fetchFamilyMe(
   token: string
-): Promise<{ patient_id: number; patient_name: string; granted_at: string }> {
+): Promise<{
+  patient_id: number;
+  patient_name: string;
+  granted_at: string;
+  can_view_plan: boolean;
+  can_tick_reminders: boolean;
+}> {
   return apiFetch("/family/me", token);
 }
 
@@ -201,12 +232,36 @@ export function inviteFamilyMember(
   token: string,
   patientId: number,
   fullName: string,
-  email: string
+  email: string,
+  canViewPlan: boolean,
+  canTickReminders: boolean
 ): Promise<FamilyMemberItem & { temporary_password: string }> {
   return apiFetch(`/patients/${patientId}/family`, token, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ full_name: fullName, email }),
+    body: JSON.stringify({
+      full_name: fullName,
+      email,
+      can_view_plan: canViewPlan,
+      can_tick_reminders: canTickReminders,
+    }),
+  });
+}
+
+export function updateFamilyPermissions(
+  token: string,
+  patientId: number,
+  consentId: number,
+  canViewPlan: boolean,
+  canTickReminders: boolean
+) {
+  return apiFetch(`/patients/${patientId}/family/${consentId}`, token, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      can_view_plan: canViewPlan,
+      can_tick_reminders: canTickReminders,
+    }),
   });
 }
 

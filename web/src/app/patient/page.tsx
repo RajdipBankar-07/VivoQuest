@@ -23,6 +23,7 @@ interface ReminderItem {
   title: string;
   dose: string;
   timing: string;
+  time_of_day: string;
   duration: string;
   advice_text: string;
   done_today: boolean;
@@ -32,6 +33,8 @@ interface FamilyItem {
   id: number;
   full_name: string;
   email: string;
+  can_view_plan: boolean;
+  can_tick_reminders: boolean;
   created_at: string;
 }
 
@@ -70,6 +73,8 @@ export default function PatientPage() {
 
   const [famName, setFamName] = useState("");
   const [famEmail, setFamEmail] = useState("");
+  const [canViewPlan, setCanViewPlan] = useState(false);
+  const [canTickReminders, setCanTickReminders] = useState(false);
   const [tempPasswordMsg, setTempPasswordMsg] = useState("");
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -196,7 +201,12 @@ export default function PatientPage() {
       const res = await fetch(`${API_URL}/patients/${patientId}/family`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ full_name: famName, email: famEmail }),
+        body: JSON.stringify({
+          full_name: famName,
+          email: famEmail,
+          can_view_plan: canViewPlan,
+          can_tick_reminders: canTickReminders,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -208,6 +218,27 @@ export default function PatientPage() {
       );
       setFamName("");
       setFamEmail("");
+      setCanViewPlan(false);
+      setCanTickReminders(false);
+      await loadAll(token);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleToggleFamilyPerm(f: FamilyItem, field: "can_view_plan" | "can_tick_reminders", value: boolean) {
+    const token = localStorage.getItem("vq_token");
+    if (!token || !patientId || busyKey) return;
+    setBusyKey(`perm-${f.id}`);
+    try {
+      await fetch(`${API_URL}/patients/${patientId}/family/${f.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          can_view_plan: field === "can_view_plan" ? value : f.can_view_plan,
+          can_tick_reminders: field === "can_tick_reminders" ? value : f.can_tick_reminders,
+        }),
+      });
       await loadAll(token);
     } finally {
       setBusyKey(null);
@@ -296,7 +327,8 @@ export default function PatientPage() {
                   <td>
                     {r.reminder_type === "medicine" ? (
                       <>
-                        <strong>{r.title}</strong> — {r.dose}, {r.timing} ({r.duration})
+                        <strong>{r.title}</strong>
+                        {r.time_of_day ? ` (${r.time_of_day})` : ""} — {r.dose}, {r.timing} ({r.duration})
                       </>
                     ) : (
                       r.advice_text
@@ -414,20 +446,42 @@ export default function PatientPage() {
 
       <div className="card">
         <h2>Family Members ({family.length}/6)</h2>
-        <form onSubmit={handleInviteFamily} className="grid" style={{ marginBottom: 16 }}>
-          <input
-            placeholder="Family member name"
-            value={famName}
-            onChange={(e) => setFamName(e.target.value)}
-            required
-          />
-          <input
-            type="email"
-            placeholder="Family member email"
-            value={famEmail}
-            onChange={(e) => setFamEmail(e.target.value)}
-            required
-          />
+        <form onSubmit={handleInviteFamily} style={{ marginBottom: 16 }}>
+          <div className="grid">
+            <input
+              placeholder="Family member name"
+              value={famName}
+              onChange={(e) => setFamName(e.target.value)}
+              required
+            />
+            <input
+              type="email"
+              placeholder="Family member email"
+              value={famEmail}
+              onChange={(e) => setFamEmail(e.target.value)}
+              required
+            />
+          </div>
+          <div style={{ display: "flex", gap: 20, marginBottom: 12, flexWrap: "wrap" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
+              <input
+                type="checkbox"
+                checked={canViewPlan}
+                onChange={(e) => setCanViewPlan(e.target.checked)}
+                style={{ width: "auto", marginBottom: 0 }}
+              />
+              Can see medicines and plan
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
+              <input
+                type="checkbox"
+                checked={canTickReminders}
+                onChange={(e) => setCanTickReminders(e.target.checked)}
+                style={{ width: "auto", marginBottom: 0 }}
+              />
+              Can tick reminders as done
+            </label>
+          </div>
           <button type="submit" disabled={busyKey === "invite-fam" || family.length >= 6}>
             {busyKey === "invite-fam" ? "Please wait..." : "Add Family Member"}
           </button>
@@ -440,6 +494,7 @@ export default function PatientPage() {
               <tr>
                 <th>Name</th>
                 <th>Email</th>
+                <th>Permissions</th>
                 <th>Action</th>
               </tr>
             </thead>
@@ -448,6 +503,28 @@ export default function PatientPage() {
                 <tr key={f.id}>
                   <td>{f.full_name}</td>
                   <td>{f.email}</td>
+                  <td>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
+                      <input
+                        type="checkbox"
+                        checked={f.can_view_plan}
+                        disabled={busyKey === `perm-${f.id}`}
+                        onChange={(e) => handleToggleFamilyPerm(f, "can_view_plan", e.target.checked)}
+                        style={{ width: "auto", marginBottom: 0 }}
+                      />
+                      Plan
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 400 }}>
+                      <input
+                        type="checkbox"
+                        checked={f.can_tick_reminders}
+                        disabled={busyKey === `perm-${f.id}`}
+                        onChange={(e) => handleToggleFamilyPerm(f, "can_tick_reminders", e.target.checked)}
+                        style={{ width: "auto", marginBottom: 0 }}
+                      />
+                      Reminders
+                    </label>
+                  </td>
                   <td>
                     <button
                       type="button"

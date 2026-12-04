@@ -7,8 +7,9 @@ import { styles } from "../styles";
 
 interface PhotoItem {
   uri: string;
-  name: string;
-  type: string;
+  file_name: string;
+  content_type: string;
+  data_base64: string;
 }
 
 export default function VisitFormScreen({
@@ -29,6 +30,7 @@ export default function VisitFormScreen({
   const [sugar, setSugar] = useState("");
   const [spo2, setSpo2] = useState("");
   const [temp, setTemp] = useState("");
+  const [tempUnit, setTempUnit] = useState<"F" | "C">("F");
   const [notes, setNotes] = useState("");
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [busy, setBusy] = useState(false);
@@ -42,11 +44,25 @@ export default function VisitFormScreen({
     const result = await ImageManipulator.manipulateAsync(
       assetUri,
       [{ resize: { width: 1600 } }],
-      { compress: 0.75, format: ImageManipulator.SaveFormat.JPEG }
+      { compress: 0.75, format: ImageManipulator.SaveFormat.JPEG, base64: true }
     );
+    if (!result.base64) {
+      setError("Could not read photo data. Please try another photo.");
+      return;
+    }
+    // Base64 is ~4/3 of raw bytes; 5 MB raw ≈ 6.8 MB base64
+    if (result.base64.length > 7_000_000) {
+      setError("Photo exceeds 5 MB limit even after compression.");
+      return;
+    }
     setPhotos((prev) => [
       ...prev,
-      { uri: result.uri, name: `visit_${visit.id}_${prev.length + 1}.jpg`, type: "image/jpeg" },
+      {
+        uri: result.uri,
+        file_name: `visit_${visit.id}_${prev.length + 1}.jpg`,
+        content_type: "image/jpeg",
+        data_base64: result.base64!,
+      },
     ]);
   }
 
@@ -77,6 +93,7 @@ export default function VisitFormScreen({
   }
 
   function confirmSubmit() {
+    if (busy) return;
     if (!bpSys || !bpDia || !pulse || !weight || !sugar || !spo2 || !temp) {
       setError("Please fill in all vital signs.");
       return;
@@ -99,14 +116,22 @@ export default function VisitFormScreen({
         blood_sugar: sugar.trim(),
         spo2: spo2.trim(),
         temperature: temp.trim(),
+        temperature_unit: tempUnit,
         notes: notes.trim(),
-        photos,
+        photos: photos.map(({ file_name, content_type, data_base64 }) => ({
+          file_name,
+          content_type,
+          data_base64,
+        })),
       });
       Alert.alert("Saved", "Visit report saved to CARE EMR and marked COMPLETED.", [
         { text: "OK", onPress: onSubmitted },
       ]);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not submit report");
+      setError(
+        (e instanceof Error ? e.message : "Could not submit report") +
+          " — your vitals are still here so you can retry."
+      );
     } finally {
       setBusy(false);
     }
@@ -114,7 +139,7 @@ export default function VisitFormScreen({
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
-      <TouchableOpacity style={styles.buttonSecondary} onPress={onBack}>
+      <TouchableOpacity style={styles.buttonSecondary} onPress={onBack} disabled={busy}>
         <Text style={styles.buttonSecondaryText}>&larr; Back</Text>
       </TouchableOpacity>
 
@@ -152,7 +177,7 @@ export default function VisitFormScreen({
 
         <View style={styles.row}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.label}>Blood Sugar</Text>
+            <Text style={styles.label}>Blood Sugar (mg/dL)</Text>
             <TextInput style={styles.input} keyboardType="decimal-pad" value={sugar} onChangeText={setSugar} placeholder="112" />
           </View>
           <View style={{ flex: 1 }}>
@@ -161,8 +186,28 @@ export default function VisitFormScreen({
           </View>
         </View>
 
-        <Text style={styles.label}>Temperature (F or C)</Text>
-        <TextInput style={styles.input} keyboardType="decimal-pad" value={temp} onChangeText={setTemp} placeholder="98.6" />
+        <Text style={styles.label}>Body Temperature (°{tempUnit})</Text>
+        <View style={styles.row}>
+          <TextInput
+            style={[styles.input, { flex: 1 }]}
+            keyboardType="decimal-pad"
+            value={temp}
+            onChangeText={setTemp}
+            placeholder={tempUnit === "F" ? "98.5" : "37.0"}
+          />
+          <TouchableOpacity
+            style={[tempUnit === "F" ? styles.button : styles.buttonSecondary, { paddingHorizontal: 16 }]}
+            onPress={() => setTempUnit("F")}
+          >
+            <Text style={tempUnit === "F" ? styles.buttonText : styles.buttonSecondaryText}>°F</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[tempUnit === "C" ? styles.button : styles.buttonSecondary, { paddingHorizontal: 16 }]}
+            onPress={() => setTempUnit("C")}
+          >
+            <Text style={tempUnit === "C" ? styles.buttonText : styles.buttonSecondaryText}>°C</Text>
+          </TouchableOpacity>
+        </View>
 
         <Text style={styles.label}>Notes</Text>
         <TextInput
@@ -175,10 +220,10 @@ export default function VisitFormScreen({
 
         <Text style={styles.label}>Photos ({photos.length}/3)</Text>
         <View style={styles.row}>
-          <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={handleTakePhoto} disabled={photos.length >= 3}>
+          <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={handleTakePhoto} disabled={busy || photos.length >= 3}>
             <Text style={styles.buttonSecondaryText}>Take Photo</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={handlePickPhoto} disabled={photos.length >= 3}>
+          <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={handlePickPhoto} disabled={busy || photos.length >= 3}>
             <Text style={styles.buttonSecondaryText}>Gallery</Text>
           </TouchableOpacity>
         </View>
@@ -186,8 +231,9 @@ export default function VisitFormScreen({
         <View style={{ flexDirection: "row", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
           {photos.map((p, idx) => (
             <TouchableOpacity
-              key={p.uri}
+              key={`${p.file_name}-${idx}`}
               onPress={() => setPhotos((prev) => prev.filter((_, i) => i !== idx))}
+              disabled={busy}
             >
               <Image source={{ uri: p.uri }} style={{ width: 84, height: 84, borderRadius: 8 }} />
               <Text style={{ fontSize: 12, color: "#B91C1C", textAlign: "center" }}>Remove</Text>
@@ -196,7 +242,7 @@ export default function VisitFormScreen({
         </View>
 
         <TouchableOpacity style={styles.button} onPress={confirmSubmit} disabled={busy}>
-          <Text style={styles.buttonText}>{busy ? "Submitting..." : "Submit Visit Report"}</Text>
+          <Text style={styles.buttonText}>{busy ? "Please wait..." : "Submit Visit Report"}</Text>
         </TouchableOpacity>
       </View>
     </ScrollView>

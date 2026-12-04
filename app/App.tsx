@@ -52,11 +52,16 @@ export default function App() {
       fetchPatientMe(token)
         .then((me) => setPlanPatientId(me.id))
         .catch(() => {});
+    }
+  }, [token, user?.role]);
+
+  useEffect(() => {
+    if (token && user?.role === "patient" && patientSub === null) {
       fetchNotifications(token)
         .then((list) => setUnreadNotifs(list.filter((n) => !n.is_read).length))
         .catch(() => {});
     }
-  }, [token, user?.role]);
+  }, [token, user?.role, patientSub, patientTab]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {

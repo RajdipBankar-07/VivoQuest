@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   RefreshControl,
   ScrollView,
   Text,
@@ -301,15 +303,23 @@ export default function PatientVisitsScreen({
 
       {/* Propose New Time Modal */}
       <Modal visible={reschedVisit !== null} transparent animationType="slide" onRequestClose={() => setReschedVisit(null)}>
-        <View style={{ flex: 1, backgroundColor: "rgba(15, 23, 42, 0.55)", justifyContent: "flex-end" }}>
-          <View
-            style={{
-              backgroundColor: theme.colors.card,
-              borderTopLeftRadius: 20,
-              borderTopRightRadius: 20,
-              padding: 20,
-            }}
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={{ flex: 1, backgroundColor: "rgba(15, 23, 42, 0.55)", justifyContent: "flex-end" }}
+        >
+          <ScrollView
+            bounces={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ flexGrow: 1, justifyContent: "flex-end" }}
           >
+            <View
+              style={{
+                backgroundColor: theme.colors.card,
+                borderTopLeftRadius: 20,
+                borderTopRightRadius: 20,
+                padding: 20,
+              }}
+            >
             <Text style={{ fontSize: 18, fontWeight: "700", color: theme.colors.textPrimary, marginBottom: 14 }}>
               Propose New Visit Time
             </Text>
@@ -391,8 +401,9 @@ export default function PatientVisitsScreen({
                 </Text>
               </TouchableOpacity>
             </View>
-          </View>
-        </View>
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

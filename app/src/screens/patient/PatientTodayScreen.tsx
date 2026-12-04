@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import {
+  acceptVisit,
   ApprovedPlanItem,
   fetchApprovedPlans,
   fetchNotifications,
@@ -47,6 +48,7 @@ export default function PatientTodayScreen({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [busyVisitId, setBusyVisitId] = useState<number | null>(null);
   const [error, setError] = useState("");
 
   const load = useCallback(async (isRefresh = false) => {
@@ -90,6 +92,20 @@ export default function PatientTodayScreen({
       setError(e instanceof Error ? e.message : "Could not mark dose done");
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleAcceptVisit(visitId: number) {
+    if (busyVisitId !== null) return;
+    setBusyVisitId(visitId);
+    setError("");
+    try {
+      const updated = await acceptVisit(token, visitId);
+      setVisits((prev) => prev.map((v) => (v.id === visitId ? updated : v)));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not accept visit");
+    } finally {
+      setBusyVisitId(null);
     }
   }
 
@@ -168,7 +184,8 @@ export default function PatientTodayScreen({
                 <VisitCard
                   key={v.id}
                   visit={v}
-                  onAccept={onOpenVisits}
+                  busy={busyVisitId === v.id}
+                  onAccept={() => handleAcceptVisit(v.id)}
                   onPropose={onOpenVisits}
                   onViewReport={() => onSelectReport(v)}
                 />

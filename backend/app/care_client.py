@@ -200,5 +200,69 @@ class CareClient:
             file_res.raise_for_status()
             return file_res.content, meta.get("mime_type") or "application/octet-stream"
 
+    def create_encounter(self, care_patient_id: str) -> dict:
+        """Create a Home Health (hh) encounter in CARE for a patient."""
+        with httpx.Client(timeout=20.0) as client:
+            geo_org_id = self._ensure_geo_org(client)
+            facility_id = self._ensure_facility(client, geo_org_id)
+            res = self._request(
+                client,
+                "POST",
+                "/api/v1/encounter/",
+                json={
+                    "patient": care_patient_id,
+                    "facility": facility_id,
+                    "status": "in_progress",
+                    "encounter_class": "hh",
+                    "priority": "routine",
+                },
+            )
+            return res.json()
+
+    def create_observation(self, care_patient_id: str, payload: dict) -> dict:
+        """Save a single vitals observation in CARE."""
+        with httpx.Client(timeout=20.0) as client:
+            res = self._request(
+                client,
+                "POST",
+                f"/api/v1/patient/{care_patient_id}/observation/",
+                json=payload,
+            )
+            return res.json()
+
+    def upload_visit_photo(
+        self, care_patient_id: str, file_name: str, file_bytes: bytes
+    ) -> dict:
+        """Upload a nurse visit photo to CARE linked to the patient."""
+        payload = {
+            "name": file_name,
+            "original_name": file_name,
+            "file_type": "patient",
+            "file_category": "unspecified",
+            "associating_id": care_patient_id,
+            "file_data": base64.b64encode(file_bytes).decode("ascii"),
+        }
+        with httpx.Client(timeout=30.0) as client:
+            res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
+            return res.json()
+
+    def upload_visit_note(
+        self, care_patient_id: str, visit_id: int, notes: str
+    ) -> dict:
+        """Save nurse visit notes as a PDF document linked to the patient in CARE."""
+        lines = [f"VivoQuest Nurse Visit #{visit_id} Notes", ""] + notes.splitlines()
+        pdf_bytes = _build_simple_pdf(lines)
+        payload = {
+            "name": f"Visit #{visit_id} Notes",
+            "original_name": f"visit_{visit_id}_notes.pdf",
+            "file_type": "patient",
+            "file_category": "unspecified",
+            "associating_id": care_patient_id,
+            "file_data": base64.b64encode(pdf_bytes).decode("ascii"),
+        }
+        with httpx.Client(timeout=30.0) as client:
+            res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
+            return res.json()
+
 
 care_client = CareClient()

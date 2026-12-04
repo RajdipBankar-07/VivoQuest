@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import httpx
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import text
@@ -21,17 +21,19 @@ from app.auth import (
 from app.care_client import care_client
 from app.database import Base, SessionLocal, engine, get_db
 from app.extractor import extract_plan
-from app.models import AuditLog, CarePlan, Notification, Patient, PatientFile, Role, User, Visit
+from app.models import AuditLog, CarePlan, Notification, Patient, PatientFile, Role, User, Visit, VisitReport
 from app.seed import seed_roles_and_admin
 
 
 def _ensure_patient_columns() -> None:
-    """Add Phase 6 columns to existing patients table if missing."""
+    """Add Phase 6/7 columns to existing tables if missing."""
     stmts = [
         "ALTER TABLE patients ADD COLUMN IF NOT EXISTS patient_user_id INTEGER REFERENCES users(id)",
         "ALTER TABLE patients ADD COLUMN IF NOT EXISTS assigned_nurse_id INTEGER REFERENCES users(id)",
         "ALTER TABLE patients ADD COLUMN IF NOT EXISTS price_per_visit INTEGER",
         "ALTER TABLE patients ADD COLUMN IF NOT EXISTS total_price INTEGER",
+        "ALTER TABLE visits ADD COLUMN IF NOT EXISTS care_encounter_id VARCHAR(64)",
+        "ALTER TABLE visits ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ",
     ]
     with engine.begin() as conn:
         for stmt in stmts:
@@ -54,8 +56,8 @@ app = FastAPI(title="VivoQuest Backend", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
-    allow_credentials=True,
+    allow_origins=["*"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -796,9 +798,16 @@ def _notify(db: Session, user_id: int | None, text_msg: str) -> None:
 def _serialize_visit(db: Session, v: Visit) -> dict:
     patient = db.query(Patient).filter(Patient.id == v.patient_id).first()
     nurse = db.query(User).filter(User.id == v.nurse_id).first() if v.nurse_id else None
+    patient_name = f"Patient #{v.patient_id}"
+    if patient:
+        try:
+            patient_name = care_client.get_patient(patient.care_patient_id).get("name", patient_name)
+        except httpx.HTTPError:
+            pass
     return {
         "id": v.id,
         "patient_id": v.patient_id,
+        "patient_name": patient_name,
         "plan_id": v.plan_id,
         "nurse_id": v.nurse_id,
         "nurse_name": nurse.full_name if nurse else "",
@@ -810,6 +819,7 @@ def _serialize_visit(db: Session, v: Visit) -> dict:
         "patient_accepted": v.patient_accepted,
         "change_reason": v.change_reason,
         "price": v.price,
+        "care_encounter_id": v.care_encounter_id,
         "created_at": v.created_at.isoformat(),
         "updated_at": v.updated_at.isoformat(),
     }
@@ -1184,3 +1194,209 @@ def mark_notification_read(
     n.is_read = True
     db.commit()
     return {"id": n.id, "is_read": n.is_read}
+
+
+ALLOWED_PHOTO_MIME = {"image/jpeg", "image/png", "image/webp"}
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
+
+
+def _validate_vitals(
+    bp_systolic: int,
+    bp_diastolic: int,
+    pulse: int,
+    weight: float,
+    blood_sugar: float,
+    spo2: int,
+    temperature: float,
+) -> None:
+    if not (30 <= bp_systolic <= 300):
+        raise HTTPException(status_code=400, detail="BP systolic must be between 30 and 300 mmHg")
+    if not (20 <= bp_diastolic <= 200) or bp_diastolic >= bp_systolic:
+        raise HTTPException(
+            status_code=400,
+            detail="BP diastolic must be between 20 and 200 mmHg and lower than systolic",
+        )
+    if not (20 <= pulse <= 250):
+        raise HTTPException(status_code=400, detail="Pulse must be between 20 and 250 bpm")
+    if not (1 <= weight <= 350):
+        raise HTTPException(status_code=400, detail="Weight must be between 1 and 350 kg")
+    if not (10 <= blood_sugar <= 1000):
+        raise HTTPException(status_code=400, detail="Blood sugar must be between 10 and 1000 mg/dL")
+    if not (40 <= spo2 <= 100):
+        raise HTTPException(status_code=400, detail="SpO2 must be between 40 and 100%")
+    if not (30 <= temperature <= 112):
+        raise HTTPException(status_code=400, detail="Temperature must be between 30 and 112")
+
+
+@app.post("/visits/{visit_id}/report", status_code=status.HTTP_201_CREATED)
+async def submit_visit_report(
+    visit_id: int,
+    request: Request,
+    bp_systolic: int = Form(...),
+    bp_diastolic: int = Form(...),
+    pulse: int = Form(...),
+    weight: float = Form(...),
+    blood_sugar: float = Form(...),
+    spo2: int = Form(...),
+    temperature: float = Form(...),
+    notes: str = Form(""),
+    photos: list[UploadFile] = File(default=[]),
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Nurse-only: submit vitals, notes, and up to 3 photos for a CONFIRMED visit to CARE."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the assigned nurse can submit this visit report")
+    if visit.status != "CONFIRMED":
+        raise HTTPException(status_code=400, detail="Visit must be CONFIRMED before submitting a report")
+
+    _validate_vitals(bp_systolic, bp_diastolic, pulse, weight, blood_sugar, spo2, temperature)
+
+    if len(photos) > 3:
+        raise HTTPException(status_code=400, detail="Maximum 3 photos allowed per visit")
+
+    photo_payloads: list[tuple[str, bytes]] = []
+    for p in photos:
+        mime = (p.content_type or "").lower()
+        if mime not in ALLOWED_PHOTO_MIME:
+            raise HTTPException(status_code=400, detail="Photos must be JPG, PNG, or WEBP")
+        raw = await p.read()
+        if len(raw) > MAX_PHOTO_BYTES:
+            raise HTTPException(status_code=413, detail="Each photo must be 5 MB or less")
+        if raw:
+            photo_payloads.append((Path(p.filename or "photo.jpg").name, raw))
+
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    try:
+        if not visit.care_encounter_id:
+            enc = care_client.create_encounter(patient.care_patient_id)
+            visit.care_encounter_id = str(enc["id"])
+            db.commit()
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        vital_cat = {
+            "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+            "code": "vital-signs",
+            "display": "Vital Signs",
+        }
+        obs_specs = [
+            {
+                "encounter": visit.care_encounter_id,
+                "status": "final",
+                "category": vital_cat,
+                "main_code": {"system": "http://loinc.org", "code": "85354-9", "display": "Blood pressure panel"},
+                "effective_datetime": now_iso,
+                "value_type": "string",
+                "value": {"value": f"{bp_systolic}/{bp_diastolic} mmHg"},
+                "component": [
+                    {
+                        "code": {"system": "http://loinc.org", "code": "8480-6", "display": "Systolic blood pressure"},
+                        "value": {"value": str(bp_systolic), "unit": {"system": "http://unitsofmeasure.org", "code": "mm[Hg]", "display": "mmHg"}},
+                    },
+                    {
+                        "code": {"system": "http://loinc.org", "code": "8462-4", "display": "Diastolic blood pressure"},
+                        "value": {"value": str(bp_diastolic), "unit": {"system": "http://unitsofmeasure.org", "code": "mm[Hg]", "display": "mmHg"}},
+                    },
+                ],
+            },
+            {
+                "encounter": visit.care_encounter_id,
+                "status": "final",
+                "category": vital_cat,
+                "main_code": {"system": "http://loinc.org", "code": "8867-4", "display": "Heart rate"},
+                "effective_datetime": now_iso,
+                "value_type": "quantity",
+                "value": {"value": str(pulse), "unit": {"system": "http://unitsofmeasure.org", "code": "/min", "display": "bpm"}},
+            },
+            {
+                "encounter": visit.care_encounter_id,
+                "status": "final",
+                "category": vital_cat,
+                "main_code": {"system": "http://loinc.org", "code": "29463-7", "display": "Body Weight"},
+                "effective_datetime": now_iso,
+                "value_type": "quantity",
+                "value": {"value": str(weight), "unit": {"system": "http://unitsofmeasure.org", "code": "kg", "display": "kg"}},
+            },
+            {
+                "encounter": visit.care_encounter_id,
+                "status": "final",
+                "category": vital_cat,
+                "main_code": {"system": "http://loinc.org", "code": "2339-0", "display": "Glucose [Mass/volume] in Blood"},
+                "effective_datetime": now_iso,
+                "value_type": "quantity",
+                "value": {"value": str(blood_sugar), "unit": {"system": "http://unitsofmeasure.org", "code": "mg/dL", "display": "mg/dL"}},
+            },
+            {
+                "encounter": visit.care_encounter_id,
+                "status": "final",
+                "category": vital_cat,
+                "main_code": {"system": "http://loinc.org", "code": "59408-5", "display": "Oxygen saturation in Arterial blood by Pulse oximetry"},
+                "effective_datetime": now_iso,
+                "value_type": "quantity",
+                "value": {"value": str(spo2), "unit": {"system": "http://unitsofmeasure.org", "code": "%", "display": "%"}},
+            },
+            {
+                "encounter": visit.care_encounter_id,
+                "status": "final",
+                "category": vital_cat,
+                "main_code": {"system": "http://loinc.org", "code": "8310-5", "display": "Body temperature"},
+                "effective_datetime": now_iso,
+                "value_type": "quantity",
+                "value": {"value": str(temperature), "unit": {"system": "http://unitsofmeasure.org", "code": "[degF]", "display": "deg"}},
+            },
+        ]
+
+        obs_ids = [str(care_client.create_observation(patient.care_patient_id, spec)["id"]) for spec in obs_specs]
+        photo_ids = [
+            str(care_client.upload_visit_photo(patient.care_patient_id, fname, raw)["id"])
+            for fname, raw in photo_payloads
+        ]
+        note_id = None
+        if notes.strip():
+            note_id = str(care_client.upload_visit_note(patient.care_patient_id, visit.id, notes.strip())["id"])
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed saving visit report to CARE: {exc}",
+        )
+
+    now = datetime.now(timezone.utc)
+    report = VisitReport(
+        visit_id=visit.id,
+        care_encounter_id=visit.care_encounter_id,
+        care_observation_ids=json.dumps(obs_ids),
+        care_photo_ids=json.dumps(photo_ids),
+        care_note_id=note_id,
+        submitted_by=user.id,
+    )
+    db.add(report)
+    visit.status = "COMPLETED"
+    visit.completed_at = now
+    visit.updated_at = now
+    _notify(db, patient.patient_user_id, f"Visit on {visit.visit_date} is COMPLETED. Report is available.")
+    db.commit()
+    db.refresh(report)
+
+    log_audit(
+        db,
+        action="visit_report_submitted",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"care_encounter_id={visit.care_encounter_id}, obs={len(obs_ids)}, photos={len(photo_ids)}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": report.id,
+        "visit_id": visit.id,
+        "status": visit.status,
+        "care_encounter_id": report.care_encounter_id,
+        "care_observation_ids": obs_ids,
+        "care_photo_ids": photo_ids,
+        "care_note_id": note_id,
+    }

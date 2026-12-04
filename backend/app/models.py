@@ -117,8 +117,25 @@ class Visit(Base):
     patient_accepted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     change_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
     price: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    care_encounter_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class VisitReport(Base):
+    """Stores only CARE references for a submitted nurse visit report."""
+
+    __tablename__ = "visit_reports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id"), unique=True, nullable=False, index=True)
+    care_encounter_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    care_observation_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    care_photo_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    care_note_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    submitted_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class Notification(Base):

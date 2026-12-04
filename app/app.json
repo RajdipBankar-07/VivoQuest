@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "VivoQuest",
+    "slug": "vivoquest",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "VivoQuest needs camera access to attach visit photos.",
+          "photosPermission": "VivoQuest needs photo library access to attach visit photos."
+        }
+      ]
+    ]
+  }
+}

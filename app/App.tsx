@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Platform, SafeAreaView, StatusBar as RNStatusBar, Text, TouchableOpacity, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import { AuthUser, clearSession, fetchPatientMe, loadSession, Visit } from "./src/api";
+import { AuthUser, clearSession, fetchPatientMe, loadSession, setUnauthorizedHandler, Visit } from "./src/api";
+import { API_BASE_URL } from "./src/config";
 import LoginScreen from "./src/screens/LoginScreen";
 import NotificationsScreen from "./src/screens/NotificationsScreen";
 import ReportDetailScreen from "./src/screens/ReportDetailScreen";
@@ -36,13 +37,33 @@ export default function App() {
   const [planPatientId, setPlanPatientId] = useState<number | null>(null);
 
   useEffect(() => {
-    loadSession().then((sess) => {
-      if (sess) {
-        setToken(sess.token);
-        setUser(sess.user);
-      }
-      setReady(true);
+    setUnauthorizedHandler(() => {
+      setToken(null);
+      setUser(null);
+      setSelectedVisit(null);
+      setScreen("home");
     });
+
+    (async () => {
+      try {
+        const sess = await loadSession();
+        if (sess) {
+          const res = await fetch(`${API_BASE_URL}/auth/me`, {
+            headers: { Authorization: `Bearer ${sess.token}` },
+          });
+          if (res.ok) {
+            setToken(sess.token);
+            setUser(sess.user);
+          } else {
+            await clearSession();
+          }
+        }
+      } catch {
+        // Network error or invalid token: fall back to login
+      } finally {
+        setReady(true);
+      }
+    })();
   }, []);
 
   async function handleLogout() {

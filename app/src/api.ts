@@ -129,6 +129,12 @@ export async function clearSession() {
   await SecureStore.deleteItemAsync(USER_KEY);
 }
 
+let onUnauthorized: (() => void) | null = null;
+
+export function setUnauthorizedHandler(cb: () => void) {
+  onUnauthorized = cb;
+}
+
 async function apiFetch(path: string, token: string, init: RequestInit = {}) {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
@@ -138,6 +144,10 @@ async function apiFetch(path: string, token: string, init: RequestInit = {}) {
     },
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    await clearSession();
+    onUnauthorized?.();
+  }
   if (!res.ok) {
     throw new Error(data.detail || `Request failed (${res.status})`);
   }

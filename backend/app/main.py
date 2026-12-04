@@ -2709,16 +2709,30 @@ def _build_report_from_care(db: Session, visit: Visit, patient: Patient, report:
     }
 
 
+def _to_float_or_none(val: str) -> float | None:
+    try:
+        return float(val.split()[0])
+    except (ValueError, IndexError):
+        return None
+
+
 def _extract_trend_point(report_payload: dict) -> dict:
     point: dict = {
         "visit_id": report_payload["visit_id"],
         "visit_date": report_payload["visit_date"],
         "bp": None,
+        "bp_systolic": None,
+        "bp_diastolic": None,
         "pulse": None,
+        "pulse_num": None,
         "weight": None,
+        "weight_num": None,
         "blood_sugar": None,
+        "sugar_num": None,
         "spo2": None,
+        "spo2_num": None,
         "temperature": None,
+        "temp_num": None,
         "alerts": [],
     }
     for v in report_payload.get("vitals", []):
@@ -2726,20 +2740,121 @@ def _extract_trend_point(report_payload: dict) -> dict:
         val = str(v["value"]).strip()
         unit = str(v.get("unit") or "").strip()
         if name == "Blood pressure":
-            point["bp"] = val.split()[0]
+            bp_str = val.split()[0]
+            point["bp"] = bp_str
+            if "/" in bp_str:
+                parts = bp_str.split("/", 1)
+                point["bp_systolic"] = _to_float_or_none(parts[0])
+                point["bp_diastolic"] = _to_float_or_none(parts[1])
         elif name == "Pulse":
             point["pulse"] = f"{val} {unit}".strip()
+            point["pulse_num"] = _to_float_or_none(val)
         elif name == "Weight":
             point["weight"] = f"{val} {unit}".strip()
+            point["weight_num"] = _to_float_or_none(val)
         elif name == "Blood sugar":
             point["blood_sugar"] = f"{val} {unit}".strip()
+            point["sugar_num"] = _to_float_or_none(val)
         elif name == "Oxygen level (SpO2)":
             point["spo2"] = f"{val} {unit}".strip()
+            point["spo2_num"] = _to_float_or_none(val)
         elif name == "Body temperature":
             point["temperature"] = f"{val} {unit}".strip()
+            point["temp_num"] = _to_float_or_none(val)
         if v.get("highlight"):
             point["alerts"].append(name)
     return point
+
+
+@app.get("/doctor/overview")
+def doctor_overview(
+    _doctor: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Doctor-only overview: stats, plans waiting, recent completed reports, abnormal-vital patients."""
+    today_s = datetime.now(timezone.utc).date().isoformat()
+    draft_plans = db.query(CarePlan).filter(CarePlan.status == "DRAFT").order_by(CarePlan.id.desc()).all()
+
+    completed_visits = (
+        db.query(Visit)
+        .filter(Visit.status == "COMPLETED")
+        .order_by(Visit.completed_at.desc(), Visit.id.desc())
+        .limit(20)
+        .all()
+    )
+    reports_today = sum(
+        1 for v in completed_visits
+        if (v.completed_at and v.completed_at.date().isoformat() == today_s) or v.visit_date == today_s
+    )
+
+    active_reminders = db.query(Reminder).filter(Reminder.is_active.is_(True)).all()
+    missed_today = sum(
+        1 for r in active_reminders
+        if (not r.end_date or r.end_date >= today_s)
+        and r.last_done_date != today_s
+    )
+
+    pids = {p.patient_id for p in draft_plans} | {v.patient_id for v in completed_visits}
+    pnames = _patient_name_map(db, pids)
+    patients_by_id = {p.id: p for p in db.query(Patient).filter(Patient.id.in_(list(pids))).all()} if pids else {}
+    files_by_id = {
+        f.id: f.file_name
+        for f in db.query(PatientFile).filter(PatientFile.id.in_([p.file_id for p in draft_plans])).all()
+    } if draft_plans else {}
+
+    recent_reports = []
+    attention_by_patient: dict[int, dict] = {}
+    for v in completed_visits:
+        pat = patients_by_id.get(v.patient_id)
+        rep = db.query(VisitReport).filter(VisitReport.visit_id == v.id).first()
+        if not pat or not rep:
+            continue
+        try:
+            payload = _build_report_from_care(db, v, pat, rep)
+        except httpx.HTTPError:
+            continue
+        abnormals = [vt["name"] for vt in payload.get("vitals", []) if vt.get("highlight")]
+        has_abn = len(abnormals) > 0
+        recent_reports.append({
+            "visit_id": v.id,
+            "patient_id": v.patient_id,
+            "patient_name": pnames.get(v.patient_id, f"Patient #{v.patient_id}"),
+            "nurse_name": payload.get("nurse_name", ""),
+            "visit_date": v.visit_date,
+            "visit_time": v.visit_time,
+            "completed_at": v.completed_at.isoformat() if v.completed_at else None,
+            "has_abnormal_vital": has_abn,
+            "abnormal_vitals": abnormals,
+        })
+        if has_abn and v.patient_id not in attention_by_patient:
+            attention_by_patient[v.patient_id] = {
+                "patient_id": v.patient_id,
+                "patient_name": pnames.get(v.patient_id, f"Patient #{v.patient_id}"),
+                "visit_id": v.id,
+                "visit_date": v.visit_date,
+                "abnormal_vitals": abnormals,
+            }
+
+    return {
+        "stats": {
+            "plans_waiting_approval": len(draft_plans),
+            "patients_with_abnormal_vitals": len(attention_by_patient),
+            "reports_received_today": reports_today,
+            "medicine_doses_missed_today": missed_today,
+        },
+        "plans_waiting": [
+            {
+                "plan_id": p.id,
+                "patient_id": p.patient_id,
+                "patient_name": pnames.get(p.patient_id, f"Patient #{p.patient_id}"),
+                "file_name": files_by_id.get(p.file_id, ""),
+                "created_at": p.created_at.isoformat(),
+            }
+            for p in draft_plans[:10]
+        ],
+        "recent_reports": recent_reports[:10],
+        "patients_needing_attention": list(attention_by_patient.values()),
+    }
 
 
 @app.get("/doctor/patients")
@@ -2747,7 +2862,7 @@ def doctor_list_patients(
     _doctor: User = Depends(require_roles("doctor")),
     db: Session = Depends(get_db),
 ):
-    """Doctor-only patient list."""
+    """Doctor-only patient list with latest plan status and last vitals summary."""
     patients = db.query(Patient).order_by(Patient.id.desc()).all()
     cur_year = datetime.now(timezone.utc).year
     out = []
@@ -2759,7 +2874,29 @@ def doctor_list_patients(
         yob = care_data.get("year_of_birth")
         age = (cur_year - yob) if isinstance(yob, int) else None
         latest_plan = db.query(CarePlan).filter(CarePlan.patient_id == p.id).order_by(CarePlan.id.desc()).first()
-        visits = db.query(Visit).filter(Visit.patient_id == p.id).all()
+        visits = db.query(Visit).filter(Visit.patient_id == p.id).order_by(Visit.visit_date.desc(), Visit.id.desc()).all()
+        nurse_user = db.query(User).filter(User.id == p.assigned_nurse_id).first() if p.assigned_nurse_id else None
+
+        last_bp = None
+        last_sugar = None
+        last_spo2 = None
+        last_visit_date = None
+        has_abn = False
+        last_completed = next((v for v in visits if v.status == "COMPLETED"), None)
+        if last_completed:
+            last_visit_date = last_completed.visit_date
+            rep = db.query(VisitReport).filter(VisitReport.visit_id == last_completed.id).first()
+            if rep:
+                try:
+                    rp = _build_report_from_care(db, last_completed, p, rep)
+                    tp = _extract_trend_point(rp)
+                    last_bp = tp["bp"]
+                    last_sugar = tp["blood_sugar"]
+                    last_spo2 = tp["spo2"]
+                    has_abn = len(tp["alerts"]) > 0
+                except httpx.HTTPError:
+                    pass
+
         out.append({
             "id": p.id,
             "name": care_data.get("name", ""),
@@ -2767,9 +2904,15 @@ def doctor_list_patients(
             "sex": care_data.get("gender", ""),
             "phone": care_data.get("phone_number", ""),
             "address": care_data.get("address", ""),
+            "assigned_nurse_name": nurse_user.full_name if nurse_user else None,
             "latest_plan_status": latest_plan.status if latest_plan else None,
             "visit_count": len(visits),
             "completed_visit_count": sum(1 for v in visits if v.status == "COMPLETED"),
+            "last_visit_date": last_visit_date,
+            "last_bp": last_bp,
+            "last_sugar": last_sugar,
+            "last_spo2": last_spo2,
+            "has_abnormal_vital": has_abn,
         })
     return out
 
@@ -2855,6 +2998,7 @@ def doctor_get_patient_detail(
         care_data = {"name": f"Patient #{patient.id}", "gender": "", "phone_number": "", "address": ""}
     yob = care_data.get("year_of_birth")
     age = (datetime.now(timezone.utc).year - yob) if isinstance(yob, int) else None
+    assigned_nurse = db.query(User).filter(User.id == patient.assigned_nurse_id).first() if patient.assigned_nurse_id else None
 
     return {
         "patient": {
@@ -2864,6 +3008,7 @@ def doctor_get_patient_detail(
             "sex": care_data.get("gender", ""),
             "phone": care_data.get("phone_number", ""),
             "address": care_data.get("address", ""),
+            "assigned_nurse_name": assigned_nurse.full_name if assigned_nurse else None,
             "template_ids": json.loads(patient.template_ids_json or "[]"),
             "templates": [{"id": t.id, "slug": t.slug, "name": t.name} for t in templates],
         },

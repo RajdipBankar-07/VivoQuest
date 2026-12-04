@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { SafeAreaView, Text, TouchableOpacity, View } from "react-native";
+import { Platform, SafeAreaView, StatusBar as RNStatusBar, Text, TouchableOpacity, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { AuthUser, clearSession, loadSession, Visit } from "./src/api";
 import LoginScreen from "./src/screens/LoginScreen";
@@ -75,8 +75,10 @@ export default function App() {
     );
   }
 
+  const safeTop = Platform.OS === "android" ? (RNStatusBar.currentHeight || 24) : 0;
+
   return (
-    <SafeAreaView style={styles.screen}>
+    <SafeAreaView style={[styles.screen, { paddingTop: safeTop }]}>
       <StatusBar style="dark" />
       {screen === "today" && (
         <TodayScreen

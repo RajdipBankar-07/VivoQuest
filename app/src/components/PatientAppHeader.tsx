@@ -131,7 +131,7 @@ export function PatientAppHeader({
               justifyContent: "center",
             }}
           >
-            <Text style={{ fontSize: 12, fontWeight: "800", color: theme.colors.primaryDark }}>
+            <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.primaryDark }}>
               {langChip}
             </Text>
           </TouchableOpacity>
@@ -155,18 +155,18 @@ export function PatientAppHeader({
               <View
                 style={{
                   position: "absolute",
-                  top: 3,
-                  right: 3,
-                  minWidth: 16,
-                  height: 16,
-                  borderRadius: 8,
-                  backgroundColor: "#DC2626",
+                  top: 2,
+                  right: 2,
+                  minWidth: 18,
+                  height: 18,
+                  borderRadius: 9,
+                  backgroundColor: theme.colors.dangerText,
                   alignItems: "center",
                   justifyContent: "center",
                   paddingHorizontal: 4,
                 }}
               >
-                <Text style={{ color: "#FFFFFF", fontSize: 10, fontWeight: "800" }}>
+                <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700", lineHeight: 14 }}>
                   {unreadCount > 9 ? "9+" : unreadCount}
                 </Text>
               </View>

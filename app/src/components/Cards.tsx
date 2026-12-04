@@ -58,7 +58,7 @@ export function HealthSummaryCard({
           </View>
         ) : null}
       </View>
-      <Text style={{ fontSize: 21, fontWeight: "800", color: palette.text, marginTop: 6 }}>
+      <Text style={{ fontSize: 21, fontWeight: "700", color: palette.text, marginTop: 6 }}>
         {value}
       </Text>
       {subtext ? (
@@ -201,7 +201,7 @@ export function MedicineCard({
   return (
     <View
       style={{
-        backgroundColor: isDone ? "#F0FDF4" : isMissed ? "#FEF2F2" : theme.colors.card,
+        backgroundColor: isDone ? theme.colors.successBg : isMissed ? theme.colors.dangerBg : theme.colors.card,
         borderRadius: theme.radii.lg,
         borderWidth: 1,
         borderColor: isDone ? theme.colors.successBorder : isMissed ? theme.colors.dangerBorder : theme.colors.border,
@@ -230,8 +230,8 @@ export function MedicineCard({
               paddingVertical: 2,
             }}
           >
-            <Clock size={11} color={theme.colors.infoText} strokeWidth={2.2} />
-            <Text style={{ fontSize: 11, fontWeight: "700", color: theme.colors.infoText }}>
+            <Clock size={12} color={theme.colors.infoText} strokeWidth={2.2} />
+            <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.infoText }}>
               {sched.slotLabel} • {sched.timeText}
             </Text>
           </View>

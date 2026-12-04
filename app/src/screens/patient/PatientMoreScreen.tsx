@@ -126,13 +126,13 @@ export default function PatientMoreScreen({
                     minWidth: 22,
                     height: 22,
                     borderRadius: 11,
-                    backgroundColor: "#DC2626",
+                    backgroundColor: theme.colors.dangerText,
                     alignItems: "center",
                     justifyContent: "center",
                     paddingHorizontal: 6,
                   }}
                 >
-                  <Text style={{ color: "#FFFFFF", fontSize: 11, fontWeight: "800" }}>
+                  <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}>
                     {unreadCount > 99 ? "99+" : unreadCount}
                   </Text>
                 </View>

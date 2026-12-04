@@ -200,7 +200,7 @@ export default function NotificationsScreen({
                       <StatusBadge status={n.is_read ? "DONE" : "CONFIRMED"} labelOverride={n.is_read ? "Read" : "New"} />
                     </View>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                      <Text style={{ fontSize: 11, color: theme.colors.textSecondary }}>
+                      <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
                         {new Date(n.created_at).toLocaleDateString()}
                       </Text>
                       {nav && onNavigateTab ? <ChevronRight size={15} color={theme.colors.textSecondary} /> : null}

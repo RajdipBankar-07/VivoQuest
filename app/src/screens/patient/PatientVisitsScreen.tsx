@@ -25,9 +25,9 @@ const MONTHS = [
 ];
 
 function markerColorForStatus(status: string): string {
-  if (status === "CONFIRMED" || status === "COMPLETED") return "#16A34A";
-  if (status === "CANCELLED") return "#DC2626";
-  return "#D97706";
+  if (status === "CONFIRMED" || status === "COMPLETED") return theme.colors.successText;
+  if (status === "CANCELLED") return theme.colors.dangerText;
+  return theme.colors.warningText;
 }
 
 export default function PatientVisitsScreen({
@@ -244,7 +244,7 @@ export default function PatientVisitsScreen({
                     dayList.length > 0
                       ? markerColorForStatus(dayList[0].status)
                       : wasRescheduledFrom
-                        ? "#DC2626"
+                        ? theme.colors.dangerText
                         : "transparent";
                   return (
                     <TouchableOpacity
@@ -300,7 +300,7 @@ export default function PatientVisitsScreen({
                             />
                           ))}
                           {wasRescheduledFrom ? (
-                            <View style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: "#DC2626" }} />
+                            <View style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: theme.colors.dangerText }} />
                           ) : null}
                         </View>
                       ) : (
@@ -324,13 +324,13 @@ export default function PatientVisitsScreen({
                 }}
               >
                 {[
-                  { label: "Confirmed / Done", color: "#16A34A" },
-                  { label: "Pending", color: "#D97706" },
-                  { label: "Cancelled / Old Date", color: "#DC2626" },
+                  { label: "Confirmed / Done", color: theme.colors.successText },
+                  { label: "Pending", color: theme.colors.warningText },
+                  { label: "Cancelled / Old Date", color: theme.colors.dangerText },
                 ].map((leg) => (
                   <View key={leg.label} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                     <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: leg.color }} />
-                    <Text style={{ fontSize: 11, fontWeight: "600", color: theme.colors.textSecondary }}>
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.textSecondary }}>
                       {leg.label}
                     </Text>
                   </View>

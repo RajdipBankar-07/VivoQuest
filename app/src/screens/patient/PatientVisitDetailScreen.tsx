@@ -83,14 +83,14 @@ export default function PatientVisitDetailScreen({
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Calendar size={15} color={theme.colors.primary} />
-              <Text style={{ fontSize: 12, fontWeight: "800", color: theme.colors.primary, textTransform: "uppercase" }}>
+              <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.primary, textTransform: "uppercase" }}>
                 Home Care Visit
               </Text>
             </View>
             <StatusBadge status={visit.status} />
           </View>
 
-          <Text style={{ fontSize: 22, fontWeight: "800", color: theme.colors.textPrimary, marginTop: 10 }}>
+          <Text style={{ fontSize: 22, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 10 }}>
             {visit.visit_date} • {visit.visit_time}
           </Text>
 
@@ -169,7 +169,7 @@ export default function PatientVisitDetailScreen({
             ...theme.shadow.card,
           }}
         >
-          <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary, marginBottom: 10 }}>
+          <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, marginBottom: 10 }}>
             How to Prepare
           </Text>
           {PREP_ITEMS.map((item, idx) => (

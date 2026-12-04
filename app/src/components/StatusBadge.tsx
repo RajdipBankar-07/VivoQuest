@@ -7,7 +7,7 @@ const STATUS_CFG: Record<string, { label: string; bg: string; text: string; bord
   APPROVED: { label: "Approved", bg: theme.colors.successBg, text: theme.colors.successText, border: theme.colors.successBorder },
   DONE: { label: "Done", bg: theme.colors.successBg, text: theme.colors.successText, border: theme.colors.successBorder },
   MISSED: { label: "Missed", bg: theme.colors.dangerBg, text: theme.colors.dangerText, border: theme.colors.dangerBorder },
-  CONFIRMED: { label: "Confirmed", bg: theme.colors.infoBg, text: theme.colors.infoText, border: theme.colors.infoBorder },
+  CONFIRMED: { label: "Confirmed", bg: theme.colors.successBg, text: theme.colors.successText, border: theme.colors.successBorder },
   NURSE_ACCEPTED: { label: "Nurse Accepted", bg: theme.colors.infoBg, text: theme.colors.infoText, border: theme.colors.infoBorder },
   PATIENT_ACCEPTED: { label: "You Accepted", bg: theme.colors.infoBg, text: theme.colors.infoText, border: theme.colors.infoBorder },
   PROPOSED: { label: "Proposed", bg: theme.colors.warningBg, text: theme.colors.warningText, border: theme.colors.warningBorder },

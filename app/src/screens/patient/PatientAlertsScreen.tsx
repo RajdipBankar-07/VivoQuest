@@ -261,7 +261,7 @@ export default function PatientAlertsScreen({
                       {!a.is_read ? <StatusBadge status="CONFIRMED" labelOverride="New" /> : null}
                     </View>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                      <Text style={{ fontSize: 11, color: theme.colors.textSecondary }}>
+                      <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
                         {new Date(a.created_at).toLocaleDateString()}
                       </Text>
                       {hasDestination ? <ChevronRight size={15} color={theme.colors.textSecondary} /> : null}

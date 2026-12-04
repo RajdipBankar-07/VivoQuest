@@ -51,9 +51,9 @@ export function CircularProgressRing({
         />
       </Svg>
       <View style={{ position: "absolute", alignItems: "center", justifyContent: "center" }}>
-        <Text style={{ fontSize: size >= 72 ? 16 : 13, fontWeight: "800", color: textColor }}>{label}</Text>
+        <Text style={{ fontSize: size >= 72 ? 16 : 13, fontWeight: "700", color: textColor }}>{label}</Text>
         {sublabel ? (
-          <Text style={{ fontSize: 10, fontWeight: "600", color: theme.colors.textSecondary }}>{sublabel}</Text>
+          <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.textSecondary }}>{sublabel}</Text>
         ) : null}
       </View>
     </View>

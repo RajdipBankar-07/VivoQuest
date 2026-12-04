@@ -193,7 +193,7 @@ export default function PatientStoreScreen({
 
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 12 }}>
                   <View>
-                    <Text style={{ fontSize: 20, fontWeight: "800", color: theme.colors.textPrimary }}>
+                    <Text style={{ fontSize: 20, fontWeight: "700", color: theme.colors.textPrimary }}>
                       ₹{p.price_inr.toLocaleString("en-IN")}
                     </Text>
                     {p.seller_name ? (

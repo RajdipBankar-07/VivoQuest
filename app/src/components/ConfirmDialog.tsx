@@ -71,7 +71,7 @@ export function ConfirmDialog({
                 paddingHorizontal: 16,
                 paddingVertical: 10,
                 borderRadius: theme.radii.md,
-                backgroundColor: danger ? "#B91C1C" : theme.colors.primary,
+                backgroundColor: danger ? theme.colors.dangerText : theme.colors.primary,
                 opacity: busy ? 0.6 : 1,
               }}
             >

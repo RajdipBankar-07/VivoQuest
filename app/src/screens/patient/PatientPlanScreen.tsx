@@ -81,7 +81,7 @@ function MiniTrendChart({
       }}
     >
       <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.textSecondary }}>{title}</Text>
-      <Text style={{ fontSize: 18, fontWeight: "800", color: theme.colors.textPrimary, marginTop: 2 }}>
+      <Text style={{ fontSize: 18, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 2 }}>
         {latest.val} <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.textSecondary }}>{unit}</Text>
       </Text>
       {values.length >= 2 ? (
@@ -93,7 +93,7 @@ function MiniTrendChart({
           })}
         </Svg>
       ) : null}
-      <Text style={{ fontSize: 11, color: theme.colors.textSecondary, marginTop: 2 }}>
+      <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 2 }}>
         {delta === null
           ? `Recorded ${latest.date.slice(5)}`
           : delta === 0
@@ -324,7 +324,7 @@ export default function PatientPlanScreen({
                   color={doneCount === reminders.length ? theme.colors.successText : theme.colors.primary}
                 />
                 <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 15, fontWeight: "800", color: theme.colors.textPrimary }}>
+                  <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
                     {doneCount === reminders.length ? "100% Completed Today" : "Today's Care Progress"}
                   </Text>
                   <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 3 }}>
@@ -571,7 +571,7 @@ export default function PatientPlanScreen({
                               {c.label}
                             </Text>
                           </View>
-                          <Text style={{ fontSize: 13, fontWeight: "800", color: theme.colors.textPrimary }}>
+                          <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.textPrimary }}>
                             {c.current_value} {c.unit}
                           </Text>
                         </View>
@@ -610,7 +610,7 @@ export default function PatientPlanScreen({
                 <Text style={{ fontSize: 14, fontWeight: "700", color: summaryStyle.text, lineHeight: 20 }}>
                   {trends?.summary_text || "Health summary will appear after your visit reports are recorded."}
                 </Text>
-                <Text style={{ fontSize: 11, color: theme.colors.textSecondary, marginTop: 4 }}>
+                <Text style={{ fontSize: 12, color: theme.colors.textSecondary, marginTop: 4 }}>
                   Based on recorded visit measurements and doctor-configured thresholds. VivoQuest does not diagnose conditions.
                 </Text>
               </View>

@@ -266,7 +266,7 @@ export default function PatientTodayScreen({
                   <AlertTriangle size={19} color={alertTone.text} strokeWidth={2.3} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 13, fontWeight: "800", color: alertTone.text }}>
+                  <Text style={{ fontSize: 13, fontWeight: "700", color: alertTone.text }}>
                     {healthAlerts.length} {t.healthAlerts}
                   </Text>
                   <Text numberOfLines={2} style={{ fontSize: 13, color: theme.colors.textPrimary, marginTop: 2 }}>
@@ -292,17 +292,17 @@ export default function PatientTodayScreen({
               }}
             >
               <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                <Text style={{ fontSize: 11, fontWeight: "800", color: theme.colors.primarySoft, letterSpacing: 1, textTransform: "uppercase" }}>
+                <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.primarySoft, letterSpacing: 1.4, textTransform: "uppercase" }}>
                   {t.nextVisit}
                 </Text>
                 {nextVisit ? (
                   <View style={{ backgroundColor: "rgba(255,255,255,0.2)", borderRadius: theme.radii.full, paddingHorizontal: 10, paddingVertical: 4 }}>
-                    <Text style={{ fontSize: 11, fontWeight: "700", color: "#FFFFFF" }}>{nextVisit.status}</Text>
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: "#FFFFFF" }}>{nextVisit.status}</Text>
                   </View>
                 ) : null}
               </View>
 
-              <Text style={{ fontSize: 24, fontWeight: "800", color: "#FFFFFF", marginTop: 8 }}>
+              <Text style={{ fontSize: 24, fontWeight: "700", color: "#FFFFFF", marginTop: 8 }}>
                 {nextVisit ? `${nextVisit.visit_date} • ${nextVisit.visit_time}` : "No upcoming visit"}
               </Text>
 
@@ -318,7 +318,7 @@ export default function PatientTodayScreen({
                       justifyContent: "center",
                     }}
                   >
-                    <Text style={{ fontSize: 13, fontWeight: "800", color: theme.colors.primary }}>
+                    <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.primary }}>
                       {getInitials(nextVisit.nurse_name || "RN")}
                     </Text>
                   </View>
@@ -345,7 +345,7 @@ export default function PatientTodayScreen({
                     alignItems: "center",
                   }}
                 >
-                  <Text style={{ color: theme.colors.primary, fontSize: 13, fontWeight: "800" }}>
+                  <Text style={{ color: theme.colors.primary, fontSize: 13, fontWeight: "700" }}>
                     {nextVisit ? "View Details" : "Open Calendar"}
                   </Text>
                 </TouchableOpacity>
@@ -396,7 +396,7 @@ export default function PatientTodayScreen({
                 />
                 <View style={{ flex: 1 }}>
                   <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                    <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary }}>
+                    <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
                       {t.todaysCare}
                     </Text>
                     <ChevronRight size={17} color={theme.colors.primary} />
@@ -489,7 +489,7 @@ export default function PatientTodayScreen({
 
             {/* 4. Quick Actions Strip */}
             <View>
-              <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary, marginBottom: 10 }}>
+              <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, marginBottom: 10 }}>
                 {t.quickActions}
               </Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
@@ -541,7 +541,7 @@ export default function PatientTodayScreen({
                   ...theme.shadow.card,
                 }}
               >
-                <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary, marginBottom: 10 }}>
+                <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, marginBottom: 10 }}>
                   {t.careTeam}
                 </Text>
                 {assignedNurseName ? (
@@ -652,7 +652,7 @@ export default function PatientTodayScreen({
                   <ClipboardList size={19} color={theme.colors.primary} strokeWidth={2.2} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 11, fontWeight: "700", color: theme.colors.textSecondary, textTransform: "uppercase" }}>
+                  <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.textSecondary, textTransform: "uppercase" }}>
                     {t.latestReport}
                   </Text>
                   <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 2 }}>

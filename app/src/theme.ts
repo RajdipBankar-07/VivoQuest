@@ -1,38 +1,67 @@
+import { Platform } from "react-native";
+
 export const theme = {
   colors: {
-    primary: "#0F766E",
-    primaryDark: "#115E59",
-    primaryLight: "#14B8A6",
-    primarySoft: "#CCFBF1",
-    primaryTint: "#F0FDFA",
-    background: "#F4F7FA",
+    // Official Brand Colours (VivoQuest Colour & Typography PDF)
+    primary: "#6D42E8", // Purple: logo, primary buttons, links, focus rings, active tabs
+    primaryDark: "#4520B8", // Deep purple: pressed states, eyebrow labels, purple text on tints
+    primaryLight: "#6D42E8",
+    primarySoft: "#EAE4FF", // Lavender tint: selected rows, chips, icon backgrounds, callouts
+    primaryTint: "#F3F0FF", // Soft tint: section bands and subtle backgrounds
+    background: "#F7F5FF", // Page ground
+
+    // Text & Neutrals
     card: "#FFFFFF",
-    surfaceTint: "#F8FAFC",
-    border: "#E2E8F0",
-    borderStrong: "#CBD5E1",
-    textPrimary: "#0F172A",
-    textSecondary: "#64748B",
-    textMuted: "#94A3B8",
+    surfaceTint: "#F3F0FF",
+    border: "#D8D2EC",
+    borderStrong: "#D8D2EC",
+    textPrimary: "#1E1636", // Ink
+    textSecondary: "#4B5565", // Slate text
+    textMuted: "#4B5565",
 
-    successBg: "#DCFCE7",
-    successText: "#166534",
-    successBorder: "#BBF7D0",
+    // Semantic Status Colours (PDF source of truth)
+    successBg: "#E6F4EC",
+    successText: "#1B6E3C",
+    successBorder: "#B7E1C7",
 
-    warningBg: "#FEF3C7",
-    warningText: "#92400E",
-    warningBorder: "#FDE68A",
+    warningBg: "#FFE7A8",
+    warningText: "#8A5A00",
+    warningBorder: "#F5D076",
 
-    dangerBg: "#FEE2E2",
-    dangerText: "#991B1B",
-    dangerBorder: "#FECACA",
+    dangerBg: "#FBE9EA",
+    dangerText: "#B42332",
+    dangerBorder: "#F5C2C7",
 
-    infoBg: "#DBEAFE",
-    infoText: "#1E40AF",
-    infoBorder: "#BFDBFE",
+    infoBg: "#EAE4FF",
+    infoText: "#4520B8",
+    infoBorder: "#D8D2EC",
 
-    neutralBg: "#F1F5F9",
-    neutralText: "#334155",
-    neutralBorder: "#E2E8F0",
+    neutralBg: "#F3F0FF",
+    neutralText: "#1E1636",
+    neutralBorder: "#D8D2EC",
+  },
+  typography: {
+    fontFamily: Platform.select({
+      web: "'Google Sans Flex', 'Google Sans', 'Roboto Flex', 'Segoe UI', Arial, sans-serif",
+      android: "sans-serif",
+      ios: "System",
+      default: "sans-serif",
+    }),
+    weights: {
+      regular: "400" as const,
+      medium: "500" as const,
+      semibold: "600" as const,
+      bold: "700" as const,
+    },
+    scale: {
+      display: { fontSize: 56, lineHeight: 59, fontWeight: "700" as const },
+      h1: { fontSize: 32, lineHeight: 36, fontWeight: "700" as const },
+      h2: { fontSize: 24, lineHeight: 28, fontWeight: "700" as const },
+      h3: { fontSize: 20, lineHeight: 24, fontWeight: "600" as const },
+      body: { fontSize: 16, lineHeight: 24, fontWeight: "400" as const },
+      small: { fontSize: 14, lineHeight: 20, fontWeight: "400" as const },
+      eyebrow: { fontSize: 12, lineHeight: 16, fontWeight: "600" as const, letterSpacing: 1.6 },
+    },
   },
   radii: {
     sm: 10,
@@ -43,16 +72,16 @@ export const theme = {
   },
   shadow: {
     card: {
-      shadowColor: "#0F172A",
+      shadowColor: "#1E1636",
       shadowOffset: { width: 0, height: 2 },
-      shadowOpacity: 0.06,
+      shadowOpacity: 0.05,
       shadowRadius: 8,
       elevation: 2,
     },
     elevated: {
-      shadowColor: "#0F766E",
+      shadowColor: "#4520B8",
       shadowOffset: { width: 0, height: 4 },
-      shadowOpacity: 0.12,
+      shadowOpacity: 0.14,
       shadowRadius: 12,
       elevation: 4,
     },

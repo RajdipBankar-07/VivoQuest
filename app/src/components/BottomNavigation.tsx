@@ -38,7 +38,7 @@ export function BottomNavigation({
     >
       {TABS.map(({ key, label, Icon }) => {
         const active = activeTab === key;
-        const color = active ? theme.colors.primaryDark : theme.colors.textSecondary;
+        const color = active ? theme.colors.primary : theme.colors.textSecondary;
         return (
           <TouchableOpacity
             key={key}
@@ -50,7 +50,7 @@ export function BottomNavigation({
               alignItems: "center",
               justifyContent: "center",
               paddingVertical: 4,
-              minHeight: 48,
+              minHeight: 50,
             }}
           >
             <View
@@ -62,12 +62,12 @@ export function BottomNavigation({
                 marginBottom: 2,
               }}
             >
-              <Icon size={20} color={color} strokeWidth={active ? 2.4 : 2} />
+              <Icon size={20} color={color} strokeWidth={active ? 2.3 : 1.9} />
             </View>
             <Text
               style={{
-                fontSize: 11,
-                fontWeight: active ? "700" : "600",
+                fontSize: 12,
+                fontWeight: active ? "600" : "500",
                 color: active ? theme.colors.primary : theme.colors.textSecondary,
               }}
             >

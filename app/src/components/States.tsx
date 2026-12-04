@@ -81,9 +81,9 @@ export function LoadingState({ count = 3 }: { count?: number }) {
             gap: 10,
           }}
         >
-          <View style={{ height: 16, width: "55%", borderRadius: 6, backgroundColor: "#E2E8F0" }} />
-          <View style={{ height: 12, width: "85%", borderRadius: 6, backgroundColor: "#F1F5F9" }} />
-          <View style={{ height: 12, width: "40%", borderRadius: 6, backgroundColor: "#F1F5F9" }} />
+          <View style={{ height: 16, width: "55%", borderRadius: 6, backgroundColor: theme.colors.border }} />
+          <View style={{ height: 12, width: "85%", borderRadius: 6, backgroundColor: theme.colors.primaryTint }} />
+          <View style={{ height: 12, width: "40%", borderRadius: 6, backgroundColor: theme.colors.primaryTint }} />
         </View>
       ))}
     </View>

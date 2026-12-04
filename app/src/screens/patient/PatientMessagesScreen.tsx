@@ -145,7 +145,7 @@ export default function PatientMessagesScreen({
               </View>
               <Text
                 style={{
-                  fontSize: 10,
+                  fontSize: 12,
                   color: theme.colors.textSecondary,
                   marginTop: 3,
                   textAlign: m.is_mine ? "right" : "left",

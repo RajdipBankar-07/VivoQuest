@@ -264,10 +264,10 @@ export default function ReportDetailScreen({
                         {v.name}
                       </Text>
                       {v.highlight ? (
-                        <Text style={{ fontSize: 10, fontWeight: "800", color: theme.colors.dangerText }}>REVIEW</Text>
+                        <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.dangerText }}>REVIEW</Text>
                       ) : null}
                     </View>
-                    <Text style={{ fontSize: 19, fontWeight: "800", color: v.highlight ? theme.colors.dangerText : theme.colors.textPrimary, marginTop: 4 }}>
+                    <Text style={{ fontSize: 19, fontWeight: "700", color: v.highlight ? theme.colors.dangerText : theme.colors.textPrimary, marginTop: 4 }}>
                       {v.value} {v.unit}
                     </Text>
                   </View>

@@ -33,7 +33,7 @@ export function getSlotScheduleInfo(
     const now = new Date();
     const currentMinutes = now.getHours() * 60 + now.getMinutes();
     const slotMinutes = cfg.hour * 60 + cfg.minute;
-    if (currentMinutes > slotMinutes + 90) {
+    if (currentMinutes > slotMinutes) {
       return { slotKey: key, slotLabel, timeText, doseState: "MISSED", sortHour: cfg.hour };
     }
     return { slotKey: key, slotLabel, timeText, doseState: "PENDING", sortHour: cfg.hour };

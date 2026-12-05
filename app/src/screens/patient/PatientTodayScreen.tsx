@@ -34,9 +34,11 @@ import { CircularProgressRing } from "../../components/CircularProgressRing";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { ErrorState, LoadingState } from "../../components/States";
 import { StatusBadge } from "../../components/StatusBadge";
+import { CareChecklistItem, useTodaysCare } from "../../hooks/useTodaysCare";
 import { AppLang, STRINGS } from "../../i18n";
 import { getSlotScheduleInfo, syncMedicineNotifications } from "../../notifications";
 import { theme } from "../../theme";
+import { formatFriendlyDate } from "../../utils/dateFormat";
 
 const PRIORITY_RANK: Record<string, number> = {
   urgent: 4,
@@ -135,13 +137,14 @@ export default function PatientTodayScreen({
     load(false);
   }, [load]);
 
-  async function handleMarkDone(id: number) {
+  async function handleMarkDone(item: CareChecklistItem) {
     if (busyDoseId !== null) return;
-    setBusyDoseId(id);
+    setBusyDoseId(item.id);
     setError("");
     try {
-      await markReminderDone(token, id);
-      setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, done_today: true } : r)));
+      await Promise.all(item.duplicateIds.map((rid) => markReminderDone(token, rid)));
+      const idSet = new Set(item.duplicateIds);
+      setReminders((prev) => prev.map((r) => (idSet.has(r.id) ? { ...r, done_today: true } : r)));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not mark item done");
     } finally {
@@ -165,22 +168,9 @@ export default function PatientTodayScreen({
 
   const hr = new Date().getHours();
   const greetingText = hr < 12 ? t.goodMorning : hr < 17 ? t.goodAfternoon : t.goodEvening;
-  const dateLabel = new Date().toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  const dateLabel = formatFriendlyDate(new Date(), lang);
 
-  const doneAll = reminders.filter((r) => r.done_today);
-  const pendingAll = reminders.filter((r) => !r.done_today);
-  const totalPct = reminders.length > 0 ? Math.round((doneAll.length / reminders.length) * 100) : 0;
-  const allCompleted = reminders.length > 0 && pendingAll.length === 0;
-
-  const sortedChecklist = [...reminders]
-    .sort((a, b) => {
-      if (a.done_today !== b.done_today) return a.done_today ? 1 : -1;
-      return (
-        getSlotScheduleInfo(a.time_of_day, a.timing, a.done_today).sortHour -
-        getSlotScheduleInfo(b.time_of_day, b.timing, b.done_today).sortHour
-      );
-    })
-    .slice(0, 5);
+  const care = useTodaysCare(reminders);
 
   const topAlert = [...healthAlerts].sort((a, b) => {
     const rA = (a.is_critical ? 10 : 0) + (PRIORITY_RANK[a.priority] || 0);
@@ -189,11 +179,12 @@ export default function PatientTodayScreen({
   })[0] || null;
 
   const todayStr = getLocalIsoDate();
-  const nextVisit =
-    visits.find((v) => v.visit_date === todayStr && v.status !== "CANCELLED") ||
-    visits.find((v) => v.visit_date > todayStr && v.status !== "COMPLETED" && v.status !== "CANCELLED") ||
+  const upcomingVisit =
+    visits.find((v) => v.visit_date >= todayStr && v.status !== "COMPLETED" && v.status !== "CANCELLED") ||
     null;
   const latestCompleted = visits.find((v) => v.status === "COMPLETED") || null;
+  const heroVisit = upcomingVisit || latestCompleted;
+  const heroLabel = upcomingVisit ? t.nextVisit : t.lastVisit;
   const unreadNotifCount = notifs.filter((n) => !n.is_read).length;
 
   const alertTone = topAlert?.is_critical || topAlert?.priority === "urgent"
@@ -202,7 +193,7 @@ export default function PatientTodayScreen({
       ? { bg: theme.colors.warningBg, border: theme.colors.warningBorder, text: theme.colors.warningText }
       : { bg: theme.colors.successBg, border: theme.colors.successBorder, text: theme.colors.successText };
 
-  const assignedNurseName = patientMe?.assigned_nurse_name || nextVisit?.nurse_name || "";
+  const assignedNurseName = patientMe?.assigned_nurse_name || heroVisit?.nurse_name || "";
   const doctorName = patientMe?.treating_doctor_name || latestPlan?.approved_by_name || "";
 
   const quickActions = [
@@ -277,11 +268,12 @@ export default function PatientTodayScreen({
               </TouchableOpacity>
             ) : null}
 
-            {/* 2. Hero Next Visit Card (Prototype-inspired Deep Teal focal card) */}
+            {/* 2. Hero Visit Card (Next Upcoming Visit, or Last Visit if none upcoming) */}
             <TouchableOpacity
               activeOpacity={0.9}
               onPress={() => {
-                if (nextVisit && onSelectVisit) onSelectVisit(nextVisit);
+                if (heroVisit?.status === "COMPLETED") onSelectReport(heroVisit);
+                else if (heroVisit && onSelectVisit) onSelectVisit(heroVisit);
                 else onOpenVisits();
               }}
               style={{
@@ -293,20 +285,20 @@ export default function PatientTodayScreen({
             >
               <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
                 <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.primarySoft, letterSpacing: 1.4, textTransform: "uppercase" }}>
-                  {t.nextVisit}
+                  {heroLabel}
                 </Text>
-                {nextVisit ? (
+                {heroVisit ? (
                   <View style={{ backgroundColor: "rgba(255,255,255,0.2)", borderRadius: theme.radii.full, paddingHorizontal: 10, paddingVertical: 4 }}>
-                    <Text style={{ fontSize: 12, fontWeight: "600", color: "#FFFFFF" }}>{nextVisit.status}</Text>
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: "#FFFFFF" }}>{heroVisit.status}</Text>
                   </View>
                 ) : null}
               </View>
 
-              <Text style={{ fontSize: 24, fontWeight: "700", color: "#FFFFFF", marginTop: 8 }}>
-                {nextVisit ? `${nextVisit.visit_date} • ${nextVisit.visit_time}` : "No upcoming visit"}
+              <Text style={{ fontSize: 22, fontWeight: "700", color: "#FFFFFF", marginTop: 8 }}>
+                {heroVisit ? `${formatFriendlyDate(heroVisit.visit_date, lang)} • ${heroVisit.visit_time}` : "No upcoming visit"}
               </Text>
 
-              {nextVisit ? (
+              {heroVisit ? (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 12 }}>
                   <View
                     style={{
@@ -319,12 +311,12 @@ export default function PatientTodayScreen({
                     }}
                   >
                     <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.primary }}>
-                      {getInitials(nextVisit.nurse_name || "RN")}
+                      {getInitials(heroVisit.nurse_name || "RN")}
                     </Text>
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontSize: 15, fontWeight: "700", color: "#FFFFFF" }}>
-                      {nextVisit.nurse_name || "Assigned soon"}
+                      {heroVisit.nurse_name || "Assigned soon"}
                     </Text>
                     <Text style={{ fontSize: 12, color: theme.colors.primarySoft }}>Home Care Visit</Text>
                   </View>
@@ -334,7 +326,8 @@ export default function PatientTodayScreen({
               <View style={{ flexDirection: "row", gap: 10, marginTop: 14 }}>
                 <TouchableOpacity
                   onPress={() => {
-                    if (nextVisit && onSelectVisit) onSelectVisit(nextVisit);
+                    if (heroVisit?.status === "COMPLETED") onSelectReport(heroVisit);
+                    else if (heroVisit && onSelectVisit) onSelectVisit(heroVisit);
                     else onOpenVisits();
                   }}
                   style={{
@@ -346,13 +339,13 @@ export default function PatientTodayScreen({
                   }}
                 >
                   <Text style={{ color: theme.colors.primary, fontSize: 13, fontWeight: "700" }}>
-                    {nextVisit ? "View Details" : "Open Calendar"}
+                    {heroVisit?.status === "COMPLETED" ? "View Report" : heroVisit ? "View Details" : "Open Calendar"}
                   </Text>
                 </TouchableOpacity>
-                {nextVisit && nextVisit.status !== "COMPLETED" && nextVisit.status !== "CANCELLED" && nextVisit.status !== "UNASSIGNED" && !nextVisit.patient_accepted ? (
+                {upcomingVisit && upcomingVisit.status !== "UNASSIGNED" && !upcomingVisit.patient_accepted ? (
                   <TouchableOpacity
-                    disabled={busyVisitId === nextVisit.id}
-                    onPress={() => handleAcceptVisit(nextVisit.id)}
+                    disabled={busyVisitId === upcomingVisit.id}
+                    onPress={() => handleAcceptVisit(upcomingVisit.id)}
                     style={{
                       flex: 1,
                       backgroundColor: "rgba(255,255,255,0.2)",
@@ -361,18 +354,18 @@ export default function PatientTodayScreen({
                       borderColor: "rgba(255,255,255,0.45)",
                       paddingVertical: 10,
                       alignItems: "center",
-                      opacity: busyVisitId === nextVisit.id ? 0.6 : 1,
+                      opacity: busyVisitId === upcomingVisit.id ? 0.6 : 1,
                     }}
                   >
                     <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>
-                      {busyVisitId === nextVisit.id ? "Please wait..." : "Accept Visit"}
+                      {busyVisitId === upcomingVisit.id ? "Please wait..." : "Accept Visit"}
                     </Text>
                   </TouchableOpacity>
                 ) : null}
               </View>
             </TouchableOpacity>
 
-            {/* 3. Today's Care & Interactive Routine Checklist */}
+            {/* 3. Today's Care & Interactive Routine Checklist (shared useTodaysCare selector) */}
             <View
               style={{
                 backgroundColor: theme.colors.card,
@@ -388,11 +381,11 @@ export default function PatientTodayScreen({
                 style={{ flexDirection: "row", alignItems: "center", gap: 14 }}
               >
                 <CircularProgressRing
-                  progress={reminders.length > 0 ? doneAll.length / reminders.length : 0}
+                  progress={care.totalCount > 0 ? care.doneCount / care.totalCount : 0}
                   size={68}
                   strokeWidth={7}
-                  label={reminders.length > 0 ? `${totalPct}%` : "0%"}
-                  color={allCompleted ? theme.colors.successText : theme.colors.primary}
+                  label={care.totalCount > 0 ? `${care.pct}%` : "0%"}
+                  color={care.allCompleted ? theme.colors.successText : theme.colors.primary}
                 />
                 <View style={{ flex: 1 }}>
                   <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
@@ -402,16 +395,16 @@ export default function PatientTodayScreen({
                     <ChevronRight size={17} color={theme.colors.primary} />
                   </View>
                   <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2 }}>
-                    {reminders.length === 0
+                    {care.totalCount === 0
                       ? "Daily activities appear once your plan is approved."
-                      : allCompleted
+                      : care.allCompleted
                         ? t.allDoneToday
-                        : `${doneAll.length} of ${reminders.length} completed today`}
+                        : `${care.doneCount} of ${care.totalCount} completed today`}
                   </Text>
                 </View>
               </TouchableOpacity>
 
-              {allCompleted ? (
+              {care.allCompleted ? (
                 <View
                   style={{
                     marginTop: 12,
@@ -430,15 +423,15 @@ export default function PatientTodayScreen({
                 </View>
               ) : null}
 
-              {sortedChecklist.length > 0 ? (
+              {care.items.length > 0 ? (
                 <View style={{ marginTop: 10, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
-                  {sortedChecklist.map((r) => {
+                  {care.items.map((r) => {
                     const info = getSlotScheduleInfo(r.time_of_day, r.timing, r.done_today);
                     return (
                       <TouchableOpacity
                         key={r.id}
                         disabled={r.done_today || busyDoseId === r.id}
-                        onPress={() => handleMarkDone(r.id)}
+                        onPress={() => handleMarkDone(r)}
                         style={{
                           flexDirection: "row",
                           alignItems: "center",
@@ -656,7 +649,7 @@ export default function PatientTodayScreen({
                     {t.latestReport}
                   </Text>
                   <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 2 }}>
-                    Visit #{latestCompleted.id} • {latestCompleted.visit_date}
+                    Visit #{latestCompleted.id} • {formatFriendlyDate(latestCompleted.visit_date, lang)}
                   </Text>
                 </View>
                 <ChevronRight size={18} color={theme.colors.primary} strokeWidth={2.3} />

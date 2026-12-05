@@ -36,9 +36,11 @@ import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { SectionHeader } from "../../components/SectionHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { StatusBadge } from "../../components/StatusBadge";
+import { CareChecklistItem, useTodaysCare } from "../../hooks/useTodaysCare";
 import { getSlotScheduleInfo, syncMedicineNotifications } from "../../notifications";
 import { downloadAndShareVisitReportPdf } from "../../pdfReport";
 import { theme } from "../../theme";
+import { formatFriendlyDate } from "../../utils/dateFormat";
 
 const TIME_SLOTS = ["morning", "afternoon", "evening", "night", "when needed", "daily"];
 
@@ -170,13 +172,14 @@ export default function PatientPlanScreen({
     load(false);
   }, [load]);
 
-  async function handleDone(id: number) {
+  async function handleDone(item: CareChecklistItem) {
     if (busyId !== null || readOnlyChecklist) return;
-    setBusyId(id);
+    setBusyId(item.id);
     setError("");
     try {
-      await markReminderDone(token, id);
-      setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, done_today: true } : r)));
+      await Promise.all(item.duplicateIds.map((rid) => markReminderDone(token, rid)));
+      const idSet = new Set(item.duplicateIds);
+      setReminders((prev) => prev.map((r) => (idSet.has(r.id) ? { ...r, done_today: true } : r)));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not mark item done");
     } finally {
@@ -197,19 +200,11 @@ export default function PatientPlanScreen({
     }
   }
 
-  const doneCount = reminders.filter((r) => r.done_today).length;
-  const pct = reminders.length > 0 ? Math.round((doneCount / reminders.length) * 100) : 0;
-
-  const groupedReminders: Record<string, ReminderItem[]> = {};
-  for (const r of reminders) {
-    const slot = (r.time_of_day || "daily").toLowerCase().trim();
-    if (!groupedReminders[slot]) groupedReminders[slot] = [];
-    groupedReminders[slot].push(r);
-  }
-  const orderedSlots = [
-    ...TIME_SLOTS.filter((s) => groupedReminders[s]?.length),
-    ...Object.keys(groupedReminders).filter((s) => !TIME_SLOTS.includes(s)),
-  ];
+  const care = useTodaysCare(reminders);
+  const doneCount = care.doneCount;
+  const pct = care.pct;
+  const groupedReminders = care.grouped;
+  const orderedSlots = care.orderedSlots;
 
   const extractSeries = (getter: (p: TrendPoint) => number | null) =>
     (trends?.points || [])
@@ -301,7 +296,7 @@ export default function PatientPlanScreen({
               </View>
             ) : null}
 
-            {reminders.length > 0 ? (
+            {care.totalCount > 0 ? (
               <View
                 style={{
                   backgroundColor: theme.colors.card,
@@ -317,18 +312,18 @@ export default function PatientPlanScreen({
                 }}
               >
                 <CircularProgressRing
-                  progress={reminders.length > 0 ? doneCount / reminders.length : 0}
+                  progress={care.totalCount > 0 ? doneCount / care.totalCount : 0}
                   size={68}
                   strokeWidth={7}
                   label={`${pct}%`}
-                  color={doneCount === reminders.length ? theme.colors.successText : theme.colors.primary}
+                  color={care.allCompleted ? theme.colors.successText : theme.colors.primary}
                 />
                 <View style={{ flex: 1 }}>
                   <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
-                    {doneCount === reminders.length ? "100% Completed Today" : "Today's Care Progress"}
+                    {care.allCompleted ? "100% Completed Today" : "Today's Care Progress"}
                   </Text>
                   <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 3 }}>
-                    {doneCount} of {reminders.length} daily item{reminders.length === 1 ? "" : "s"} completed
+                    {doneCount} of {care.totalCount} daily item{care.totalCount === 1 ? "" : "s"} completed
                   </Text>
                 </View>
               </View>
@@ -361,7 +356,7 @@ export default function PatientPlanScreen({
                         key={r.id}
                         reminder={r}
                         busy={busyId === r.id}
-                        onMarkDone={readOnlyChecklist ? undefined : () => handleDone(r.id)}
+                        onMarkDone={readOnlyChecklist ? undefined : () => handleDone(r)}
                       />
                     ))}
                   </View>
@@ -494,7 +489,7 @@ export default function PatientPlanScreen({
                   <FileText size={20} color={theme.colors.primary} />
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
-                      Visit #{v.id} • {v.visit_date}
+                      Visit #{v.id} • {formatFriendlyDate(v.visit_date)}
                     </Text>
                     <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
                       {v.nurse_name || "Nurse"} • Completed

@@ -9,6 +9,7 @@ export const STRINGS: Record<
     goodEvening: string;
     todaysCare: string;
     nextVisit: string;
+    lastVisit: string;
     quickActions: string;
     careTeam: string;
     healthAlerts: string;
@@ -30,6 +31,7 @@ export const STRINGS: Record<
     goodEvening: "Good evening",
     todaysCare: "Today's Care",
     nextVisit: "Next Nurse Visit",
+    lastVisit: "Last Visit",
     quickActions: "Quick Actions",
     careTeam: "Care Team",
     healthAlerts: "Health Alerts",
@@ -50,6 +52,7 @@ export const STRINGS: Record<
     goodEvening: "शुभ संध्याकाळ",
     todaysCare: "आजची काळजी",
     nextVisit: "पुढील नर्स भेट",
+    lastVisit: "मागील भेट",
     quickActions: "त्वरित सेवा",
     careTeam: "काळजी पथक",
     healthAlerts: "आरोग्य सूचना",

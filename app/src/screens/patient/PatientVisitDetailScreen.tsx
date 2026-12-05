@@ -1,10 +1,11 @@
 import React, { useState } from "react";
 import { ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { Calendar, CheckCircle2, Clock, FileText, MessageCircle, UserCheck } from "lucide-react-native";
+import { Calendar, CheckCircle2, FileText, MessageCircle, UserCheck } from "lucide-react-native";
 import { acceptVisit, Visit } from "../../api";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { StatusBadge } from "../../components/StatusBadge";
 import { theme } from "../../theme";
+import { formatFriendlyDate } from "../../utils/dateFormat";
 
 const PREP_ITEMS = [
   "Keep your recent medicine strips and prescriptions nearby.",
@@ -91,7 +92,7 @@ export default function PatientVisitDetailScreen({
           </View>
 
           <Text style={{ fontSize: 22, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 10 }}>
-            {visit.visit_date} • {visit.visit_time}
+            {formatFriendlyDate(visit.visit_date)} • {visit.visit_time}
           </Text>
 
           <View
@@ -138,25 +139,6 @@ export default function PatientVisitDetailScreen({
               </TouchableOpacity>
             ) : null}
           </View>
-
-          {visit.change_reason ? (
-            <View
-              style={{
-                marginTop: 12,
-                backgroundColor: theme.colors.warningBg,
-                borderRadius: theme.radii.md,
-                padding: 10,
-                flexDirection: "row",
-                alignItems: "flex-start",
-                gap: 8,
-              }}
-            >
-              <Clock size={16} color={theme.colors.warningText} style={{ marginTop: 2 }} />
-              <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.warningText, flex: 1 }}>
-                Reschedule Note: {visit.change_reason}
-              </Text>
-            </View>
-          ) : null}
         </View>
 
         <View

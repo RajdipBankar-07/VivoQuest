@@ -2,8 +2,10 @@ import React from "react";
 import { Text, TouchableOpacity, View } from "react-native";
 import { Check, ChevronRight, Clock, Download, FileText, Share2 } from "lucide-react-native";
 import { ReminderItem, Visit } from "../api";
+import { AppLang } from "../i18n";
 import { getSlotScheduleInfo } from "../notifications";
 import { theme } from "../theme";
+import { formatFriendlyDate } from "../utils/dateFormat";
 import { StatusBadge } from "./StatusBadge";
 
 export function HealthSummaryCard({
@@ -72,12 +74,14 @@ export function HealthSummaryCard({
 
 export function VisitCard({
   visit,
+  lang = "en",
   busy = false,
   onAccept,
   onPropose,
   onViewReport,
 }: {
   visit: Visit;
+  lang?: AppLang;
   busy?: boolean;
   onAccept?: () => void;
   onPropose?: () => void;
@@ -101,19 +105,14 @@ export function VisitCard({
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
         <View style={{ flex: 1 }}>
           <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
-            {visit.visit_date} • {visit.visit_time}
+            {formatFriendlyDate(visit.visit_date, lang)} • {visit.visit_time}
           </Text>
           <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 3 }}>
             Nurse: {visit.nurse_name || "Assigned soon"}
           </Text>
           {isDone && visit.completed_at ? (
             <Text style={{ fontSize: 13, color: theme.colors.successText, marginTop: 3, fontWeight: "600" }}>
-              Completed on {new Date(visit.completed_at).toLocaleDateString()}
-            </Text>
-          ) : null}
-          {visit.change_reason ? (
-            <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 4 }}>
-              Note: {visit.change_reason}
+              Completed on {formatFriendlyDate(visit.completed_at, lang)}
             </Text>
           ) : null}
         </View>
@@ -330,7 +329,7 @@ export function ReportCard({
             <ChevronRight size={17} color={theme.colors.primary} strokeWidth={2.3} />
           </View>
           <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 3 }}>
-            {visit.visit_date} • {visit.visit_time} • {visit.nurse_name || "Assigned Nurse"}
+            {formatFriendlyDate(visit.visit_date)} • {visit.visit_time} • {visit.nurse_name || "Assigned Nurse"}
           </Text>
         </View>
       </View>

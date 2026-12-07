@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, FileText, Pill } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { Badge, Button, Card, EmptyState, Skeleton, StatCard, StatusChip } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, Input, Modal, Skeleton, StatCard, StatusChip } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
 
 interface DoctorOverviewData {
@@ -46,6 +46,12 @@ export default function DoctorOverviewPage() {
   const router = useRouter();
   const [userName, setUserName] = useState("Doctor");
   const [data, setData] = useState<DoctorOverviewData | null>(null);
+  const [pendingOrders, setPendingOrders] = useState<
+    { id: number; patient_id: number; test_name: string; result_value: number | null; unit: string; result_text: string; advised_by_name: string; flag: string; created_at: string }[]
+  >([]);
+  const [disputeTarget, setDisputeTarget] = useState<number | null>(null);
+  const [disputeNote, setDisputeNote] = useState("");
+  const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -53,9 +59,10 @@ export default function DoctorOverviewPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch(`${API_URL}/doctor/overview`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const [res, ordRes] = await Promise.all([
+        fetch(`${API_URL}/doctor/overview`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/doctor/extra-tests?confirmation=pending`, { headers: { Authorization: `Bearer ${token}` } }),
+      ]);
       if (res.status === 401 || res.status === 403) {
         clearSessionAndRedirect(router);
         return;
@@ -65,6 +72,7 @@ export default function DoctorOverviewPage() {
         return;
       }
       setData(await res.json());
+      if (ordRes.ok) setPendingOrders(await ordRes.json());
     } catch {
       setError("Could not reach backend.");
     } finally {
@@ -198,6 +206,64 @@ export default function DoctorOverviewPage() {
               </Card>
             </div>
 
+            <Card title="Verbal orders to confirm" subtitle="Extra tests recorded by nurses on your phone advice">
+              {pendingOrders.length === 0 ? (
+                <p className="text-sm text-slate-500">No pending verbal orders to confirm.</p>
+              ) : (
+                <div className="space-y-2">
+                  {pendingOrders.map((o) => (
+                    <div key={o.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-900">{o.test_name}</span>
+                          {o.flag === "NEEDS_REVIEW" ? <Badge tone="danger">Needs review</Badge> : null}
+                        </div>
+                        <div className="text-xs text-slate-600">
+                          Patient #{o.patient_id} · Result:{" "}
+                          {o.result_value !== null ? `${o.result_value} ${o.unit}` : o.result_text || "Awaiting result"}
+                          {o.advised_by_name ? ` · Advised by ${o.advised_by_name}` : ""}
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busyOrderId !== null}
+                          onClick={() => {
+                            setDisputeTarget(o.id);
+                            setDisputeNote("");
+                          }}
+                        >
+                          Dispute
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={busyOrderId !== null}
+                          onClick={async () => {
+                            const sess = getAdminSession();
+                            if (!sess || busyOrderId !== null) return;
+                            setBusyOrderId(o.id);
+                            try {
+                              const r = await fetch(`${API_URL}/doctor/extra-tests/${o.id}`, {
+                                method: "PATCH",
+                                headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
+                                body: JSON.stringify({ doctor_confirmation: "CONFIRMED" }),
+                              });
+                              if (r.ok) await loadOverview(sess.token);
+                            } finally {
+                              setBusyOrderId(null);
+                            }
+                          }}
+                        >
+                          {busyOrderId === o.id ? "Saving..." : "Confirm"}
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+
             <Card
               title="Recent Completed Visit Reports"
               subtitle="Latest nurse reports submitted from home visits"
@@ -240,6 +306,46 @@ export default function DoctorOverviewPage() {
           </>
         )}
       </div>
+
+      <Modal open={disputeTarget !== null} onClose={() => !busyOrderId && setDisputeTarget(null)} title="Dispute Verbal Order">
+        <div className="space-y-3">
+          <Input
+            label="Reason / Note"
+            value={disputeNote}
+            onChange={(e) => setDisputeNote(e.target.value)}
+            placeholder="Explain why this verbal order is disputed"
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" disabled={busyOrderId !== null} onClick={() => setDisputeTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={busyOrderId !== null}
+              onClick={async () => {
+                if (disputeTarget === null || busyOrderId !== null) return;
+                const sess = getAdminSession();
+                if (!sess) return;
+                setBusyOrderId(disputeTarget);
+                try {
+                  const r = await fetch(`${API_URL}/doctor/extra-tests/${disputeTarget}`, {
+                    method: "PATCH",
+                    headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
+                    body: JSON.stringify({ doctor_confirmation: "DISPUTED", doctor_note: disputeNote.trim() }),
+                  });
+                  if (r.ok) {
+                    setDisputeTarget(null);
+                    await loadOverview(sess.token);
+                  }
+                } finally {
+                  setBusyOrderId(null);
+                }
+              }}
+            >
+              {busyOrderId !== null ? "Saving..." : "Submit Dispute"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </AppShell>
   );
 }

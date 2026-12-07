@@ -162,8 +162,8 @@ def test_patient_nurse_messaging_rbac_and_trends():
 
     with TestClient(app) as client:
         admin_h = {"Authorization": f"Bearer {client.post('/auth/login', json={'email': 'admin@vivoquest.com', 'password': 'Admin123!'}).json()['access_token']}"}
-        n1_res = client.post("/admin/users", headers=admin_h, json={"email": "nurse_msg1@vivoquest.com", "full_name": "Nurse Msg 1", "password": "User123!", "role": "nurse"})
-        n2_res = client.post("/admin/users", headers=admin_h, json={"email": "nurse_msg2@vivoquest.com", "full_name": "Nurse Msg 2", "password": "User123!", "role": "nurse"})
+        n1_res = client.post("/admin/users", headers=admin_h, json={"email": "nurse_msg1@vivoquest.com", "full_name": "Nurse Msg 1", "password": "User123!", "role": "nurse", "work_phone": "+919800000001"})
+        n2_res = client.post("/admin/users", headers=admin_h, json={"email": "nurse_msg2@vivoquest.com", "full_name": "Nurse Msg 2", "password": "User123!", "role": "nurse", "work_phone": "+919800000001"})
         p_res = client.post("/admin/users", headers=admin_h, json={"email": "pat_msg1@vivoquest.com", "full_name": "Patient Msg 1", "password": "User123!", "role": "patient"})
 
         n1_tok = client.post("/auth/login", json={"email": "nurse_msg1@vivoquest.com", "password": "User123!"}).json()["access_token"]

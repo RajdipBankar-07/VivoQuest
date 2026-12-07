@@ -62,6 +62,9 @@ export default function AdminOverviewPage() {
   const router = useRouter();
   const [userName, setUserName] = useState("VivoQuest Admin");
   const [data, setData] = useState<OverviewData | null>(null);
+  const [openSupportCount, setOpenSupportCount] = useState(0);
+  const [needsNurseCount, setNeedsNurseCount] = useState(0);
+  const [pendingChargesCount, setPendingChargesCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -81,6 +84,23 @@ export default function AdminOverviewPage() {
         return;
       }
       setData(await res.json());
+      const [srRes, repRes, eiRes] = await Promise.all([
+        fetch(`${API_URL}/admin/support-requests`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+        fetch(`${API_URL}/admin/replacements`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+        fetch(`${API_URL}/admin/extra-items?status=pending`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+      ]);
+      if (srRes && srRes.ok) {
+        const srList = await srRes.json();
+        setOpenSupportCount(Array.isArray(srList) ? srList.filter((s: { status: string }) => s.status !== "RESOLVED").length : 0);
+      }
+      if (repRes && repRes.ok) {
+        const repData = await repRes.json();
+        setNeedsNurseCount(Array.isArray(repData?.needs_nurse) ? repData.needs_nurse.length : 0);
+      }
+      if (eiRes && eiRes.ok) {
+        const eiList = await eiRes.json();
+        setPendingChargesCount(Array.isArray(eiList) ? eiList.length : 0);
+      }
     } catch {
       setError("Could not connect to backend.");
     } finally {
@@ -96,6 +116,8 @@ export default function AdminOverviewPage() {
     }
     setUserName(sess.name);
     loadOverview(sess.token);
+    const id = setInterval(() => loadOverview(sess.token), 60000);
+    return () => clearInterval(id);
   }, [loadOverview, router]);
 
   const stats = data?.stats;
@@ -103,7 +125,8 @@ export default function AdminOverviewPage() {
   const totalAttention =
     (attention?.unassigned_visits?.length || 0) +
     (attention?.plans_waiting?.length || 0) +
-    (attention?.stale_proposed_visits?.length || 0);
+    (attention?.stale_proposed_visits?.length || 0) +
+    pendingChargesCount;
 
   return (
     <AppShell
@@ -188,6 +211,42 @@ export default function AdminOverviewPage() {
                 />
               ) : (
                 <div className="space-y-4">
+                  {pendingChargesCount > 0 && (
+                    <Link
+                      href="/admin/extra-charges"
+                      className="block rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm transition hover:bg-amber-100/70"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2 font-bold text-amber-900">
+                          <ClipboardList className="h-4 w-4 text-amber-600" />
+                          Charges to confirm
+                        </div>
+                        <Badge tone="warning">{pendingChargesCount}</Badge>
+                      </div>
+                      <p className="mt-1 text-xs text-amber-800">
+                        Review nurse-entered extra charges waiting for confirmation.
+                      </p>
+                    </Link>
+                  )}
+
+                  {(openSupportCount > 0 || needsNurseCount > 0) && (
+                    <Link
+                      href="/admin/support-requests"
+                      className="block rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm transition hover:bg-red-100/70"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2 font-bold text-red-900">
+                          <AlertTriangle className="h-4 w-4 text-red-600" />
+                          Visits needing a nurse
+                        </div>
+                        <Badge tone="danger">{Math.max(openSupportCount, needsNurseCount)}</Badge>
+                      </div>
+                      <p className="mt-1 text-xs text-red-700">
+                        Open Support Queue to assign a cover nurse, reschedule, or mark critical.
+                      </p>
+                    </Link>
+                  )}
+
                   {(attention?.unassigned_visits || []).length > 0 && (
                     <div>
                       <div className="mb-2 flex items-center justify-between">

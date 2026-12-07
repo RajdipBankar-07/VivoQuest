@@ -12,6 +12,7 @@ import { SectionHeader } from "../../components/SectionHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { StatusBadge } from "../../components/StatusBadge";
 import { SwipeableRow } from "../../components/SwipeableRow";
+import { acknowledgeAlertId, getAcknowledgedAlertIds } from "../../storage/localState";
 import { theme } from "../../theme";
 
 type AlertFilter = "all" | "unread" | "health" | "medication";
@@ -74,6 +75,7 @@ export default function PatientAlertsScreen({
   onOpenReport?: (visitId: number) => void;
 }) {
   const [alerts, setAlerts] = useState<HealthAlertItem[]>([]);
+  const [ackIds, setAckIds] = useState<Set<number>>(new Set());
   const [filter, setFilter] = useState<AlertFilter>("all");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -86,7 +88,12 @@ export default function PatientAlertsScreen({
     else setLoading(true);
     setError("");
     try {
-      setAlerts(await fetchHealthAlerts(token, f));
+      const [list, ack] = await Promise.all([
+        fetchHealthAlerts(token, f),
+        getAcknowledgedAlertIds(),
+      ]);
+      setAlerts(list);
+      setAckIds(ack);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not load health alerts");
     } finally {
@@ -105,6 +112,8 @@ export default function PatientAlertsScreen({
     setError("");
     setInfoMsg("");
     try {
+      const updatedAck = await acknowledgeAlertId(id);
+      setAckIds(updatedAck);
       await markHealthAlertRead(token, id);
       setAlerts((prev) =>
         filter === "unread"
@@ -216,6 +225,7 @@ export default function PatientAlertsScreen({
                 <TouchableOpacity
                   activeOpacity={hasDestination ? 0.82 : 1}
                   onPress={() => {
+                    acknowledgeAlertId(a.id).then(setAckIds).catch(() => {});
                     if (!a.is_read) {
                       markHealthAlertRead(token, a.id).catch(() => {});
                       setAlerts((prev) =>
@@ -258,7 +268,7 @@ export default function PatientAlertsScreen({
                         )}
                       </View>
                       <StatusBadge status={pStyle.badgeStatus} labelOverride={pStyle.label} />
-                      {!a.is_read ? <StatusBadge status="CONFIRMED" labelOverride="New" /> : null}
+                      {!a.is_read && !ackIds.has(a.id) ? <StatusBadge status="CONFIRMED" labelOverride="New" /> : null}
                     </View>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                       <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>

@@ -16,7 +16,7 @@ import {
   YAxis,
 } from "recharts";
 import AppShell from "@/components/AppShell";
-import { Card, EmptyState, Skeleton } from "@/components/ui";
+import { Badge, Card, EmptyState, Input, Select, Skeleton } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
 
 interface ReportsData {
@@ -36,6 +36,11 @@ export default function AdminReportsPage() {
   const router = useRouter();
   const [userName, setUserName] = useState("VivoQuest Admin");
   const [data, setData] = useState<ReportsData | null>(null);
+  const [completedVisits, setCompletedVisits] = useState<{ id: number; patient_name: string; nurse_name: string; visit_date: string; visit_time: string; visit_total?: number }[]>([]);
+  const [extraTests, setExtraTests] = useState<{ visit_id: number | null }[]>([]);
+  const [extraItems, setExtraItems] = useState<{ visit_id: number; status: string }[]>([]);
+  const [searchPatient, setSearchPatient] = useState("");
+  const [nurseFilter, setNurseFilter] = useState("ALL");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -43,9 +48,12 @@ export default function AdminReportsPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch(`${API_URL}/admin/reports`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const [res, vRes, etRes, eiRes] = await Promise.all([
+        fetch(`${API_URL}/admin/reports`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/admin/visits`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/doctor/extra-tests`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/admin/extra-items`, { headers: { Authorization: `Bearer ${token}` } }),
+      ]);
       if (res.status === 401 || res.status === 403) {
         clearSessionAndRedirect(router);
         return;
@@ -55,6 +63,12 @@ export default function AdminReportsPage() {
         return;
       }
       setData(await res.json());
+      if (vRes.ok) {
+        const allV = await vRes.json();
+        setCompletedVisits(allV.filter((v: { status: string }) => v.status === "COMPLETED"));
+      }
+      if (etRes.ok) setExtraTests(await etRes.json());
+      if (eiRes.ok) setExtraItems(await eiRes.json());
     } catch {
       setError("Could not connect to backend.");
     } finally {
@@ -152,6 +166,59 @@ export default function AdminReportsPage() {
                 )}
               </Card>
             </div>
+
+            <Card title="Submitted Visit Reports Search" subtitle="Search by patient name or filter by nurse">
+              <div className="mb-4 grid gap-3 sm:grid-cols-2">
+                <Input
+                  label="Patient Name"
+                  value={searchPatient}
+                  onChange={(e) => setSearchPatient(e.target.value)}
+                  placeholder="Search patient..."
+                />
+                <Select
+                  label="Nurse"
+                  value={nurseFilter}
+                  onChange={(e) => setNurseFilter(e.target.value)}
+                  options={[
+                    { value: "ALL", label: "All Nurses" },
+                    ...Array.from(new Set(completedVisits.map((v) => v.nurse_name).filter(Boolean))).map((n) => ({
+                      value: n,
+                      label: n,
+                    })),
+                  ]}
+                />
+              </div>
+              <div className="space-y-2">
+                {completedVisits
+                  .filter((v) => {
+                    if (searchPatient.trim() && !v.patient_name.toLowerCase().includes(searchPatient.trim().toLowerCase())) return false;
+                    if (nurseFilter !== "ALL" && v.nurse_name !== nurseFilter) return false;
+                    return true;
+                  })
+                  .map((v) => {
+                    const etCount = extraTests.filter((t) => t.visit_id === v.id).length;
+                    const eiList = extraItems.filter((i) => i.visit_id === v.id);
+                    return (
+                      <div key={v.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-sm">
+                        <div>
+                          <div className="font-bold text-slate-900">
+                            {v.patient_name} · {v.visit_date} ({v.visit_time})
+                          </div>
+                          <div className="text-xs text-slate-600">Nurse: {v.nurse_name || "—"}</div>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {etCount > 0 ? <Badge tone="info">Extra tests ({etCount})</Badge> : null}
+                          {eiList.length > 0 ? (
+                            <Badge tone={eiList.some((x) => x.status === "APPROVED") ? "success" : "warning"}>
+                              Extra items ({eiList.length})
+                            </Badge>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </Card>
           </>
         )}
       </div>

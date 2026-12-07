@@ -1,9 +1,11 @@
 import React, { useState } from "react";
 import { ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { Calendar, CheckCircle2, FileText, MessageCircle, UserCheck } from "lucide-react-native";
-import { acceptVisit, Visit } from "../../api";
+import { acceptVisit, ApiError, Visit } from "../../api";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
-import { StatusBadge } from "../../components/StatusBadge";
+import { VisitLocationShareCard } from "../../components/patient/VisitLocationShareCard";
+import { getFriendlyStatusLabel, StatusBadge } from "../../components/StatusBadge";
+import { AppLang, getStr } from "../../i18n";
 import { theme } from "../../theme";
 import { formatFriendlyDate } from "../../utils/dateFormat";
 
@@ -17,19 +19,23 @@ export default function PatientVisitDetailScreen({
   token,
   visit,
   patientName,
+  lang = "en",
   onBack,
   onUpdated,
   onOpenMessages,
   onOpenVisitsReschedule,
+  onOpenVisitCharges,
   onViewReport,
 }: {
   token: string;
   visit: Visit;
   patientName: string;
+  lang?: AppLang;
   onBack: () => void;
   onUpdated: (v: Visit) => void;
   onOpenMessages?: () => void;
   onOpenVisitsReschedule?: () => void;
+  onOpenVisitCharges?: (visitId: number) => void;
   onViewReport: (v: Visit) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -47,9 +53,13 @@ export default function PatientVisitDetailScreen({
     try {
       const updated = await acceptVisit(token, visit.id);
       onUpdated(updated);
-      setSuccess(`Visit #${visit.id} is now ${updated.status}.`);
+      setSuccess(`Visit #${visit.id} is now ${getFriendlyStatusLabel(updated.status)}.`);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not accept visit");
+      if (e instanceof ApiError && e.status === 409 && e.code === "NURSE_TIME_CONFLICT") {
+        setError("This nurse isn't available at that time. Please choose another time.");
+      } else {
+        setError(e instanceof Error ? e.message : "Could not accept visit");
+      }
     } finally {
       setBusy(false);
     }
@@ -120,9 +130,66 @@ export default function PatientVisitDetailScreen({
             </View>
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
-                {visit.nurse_name || "Assigned soon"}
+                {visit.nurse_name
+                  ? getStr(lang, "yourNurseForVisit").replace("{name}", visit.nurse_name)
+                  : "Assigned soon"}
               </Text>
               <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>Assigned Home Nurse</Text>
+              {visit.status === "PROPOSED" && visit.nurse_accepted && !visit.patient_accepted ? (
+                <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.colors.primaryDark, marginTop: 4 }}>
+                  {getStr(lang, "nurseAskedToMove")}
+                </Text>
+              ) : null}
+              {visit.arrived_at ? (
+                <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.colors.primaryDark, marginTop: 4 }}>
+                  {getStr(lang, "nurseArrivedAt").replace(
+                    "{time}",
+                    new Date(visit.arrived_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+                  )}
+                </Text>
+              ) : null}
+              {visit.finished_at ? (
+                <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.colors.successText, marginTop: 2 }}>
+                  {getStr(lang, "visitFinishedAt").replace(
+                    "{time}",
+                    new Date(visit.finished_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+                  )}
+                </Text>
+              ) : null}
+              {((visit.extra_charges_total || 0) > 0 ||
+                visit.has_pending_extra_charges ||
+                (visit.extra_charges_pending_count || 0) > 0) &&
+              onOpenVisitCharges ? (
+                <TouchableOpacity
+                  onPress={() => onOpenVisitCharges(visit.id)}
+                  accessibilityLabel={
+                    (visit.extra_charges_total || 0) > 0
+                      ? getStr(lang, "extraChargesChip").replace(
+                          "{amount}",
+                          String(visit.extra_charges_total)
+                        )
+                      : getStr(lang, "extraChargesNotedChip")
+                  }
+                  style={{
+                    marginTop: 8,
+                    alignSelf: "flex-start",
+                    minHeight: 40,
+                    backgroundColor: theme.colors.primaryTint,
+                    borderColor: theme.colors.primarySoft,
+                    borderWidth: 1,
+                    borderRadius: theme.radii.full,
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.colors.primaryDark }}>
+                    {(visit.extra_charges_total || 0) > 0
+                      ? `${getStr(lang, "extraChargesNotedChip")} · Rs ${visit.extra_charges_total}`
+                      : getStr(lang, "extraChargesNotedChip")}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
             {visit.nurse_name && onOpenMessages ? (
               <TouchableOpacity
@@ -140,6 +207,8 @@ export default function PatientVisitDetailScreen({
             ) : null}
           </View>
         </View>
+
+        <VisitLocationShareCard token={token} visit={visit} lang={lang} />
 
         <View
           style={{

@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  AlertTriangle,
   BarChart3,
   Bell,
   CalendarCheck,
@@ -12,11 +13,15 @@ import {
   Home,
   LogOut,
   Menu,
+  MessageSquare,
+  RefreshCw,
+  Settings,
   ShoppingBag,
   UserCheck,
   Users,
   X,
 } from "lucide-react";
+import { API_URL, getAdminSession } from "@/lib/adminAuth";
 import { Avatar, Badge, Button } from "./ui";
 
 export interface NavItem {
@@ -62,6 +67,8 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
       group: "Dashboard",
       items: [
         { label: "Overview", href: "/admin", icon: <Home className="h-4 w-4" /> },
+        { label: "Support Queue", href: "/admin/support-requests", icon: <AlertTriangle className="h-4 w-4" /> },
+        { label: "Cover Requests", href: "/admin/covers", icon: <RefreshCw className="h-4 w-4" /> },
         { label: "Patients", href: "/admin/patients", icon: <Users className="h-4 w-4" /> },
         { label: "Visits & Assignment", href: "/admin/visits", icon: <CalendarCheck className="h-4 w-4" /> },
         { label: "Nurses", href: "/admin/nurses", icon: <UserCheck className="h-4 w-4" /> },
@@ -70,8 +77,12 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
     {
       group: "Commerce & Insights",
       items: [
+        { label: "Catalogs", href: "/admin/catalogs", icon: <ClipboardList className="h-4 w-4" /> },
+        { label: "Extra Charges", href: "/admin/extra-charges", icon: <FileText className="h-4 w-4" /> },
+        { label: "Patient Support", href: "/admin/support", icon: <MessageSquare className="h-4 w-4" /> },
         { label: "Store", href: "/admin/store", icon: <ShoppingBag className="h-4 w-4" /> },
         { label: "Reports", href: "/admin/reports", icon: <BarChart3 className="h-4 w-4" /> },
+        { label: "Settings", href: "/admin/settings", icon: <Settings className="h-4 w-4" /> },
       ],
     },
   ],
@@ -138,7 +149,22 @@ export default function AppShell({
 }: AppShellProps) {
   const pathname = usePathname();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [openSupportCount, setOpenSupportCount] = useState(0);
   const groups = navGroups || ROLE_NAV_CONFIG[role.toLowerCase()] || [];
+
+  useEffect(() => {
+    if (role.toLowerCase() !== "admin") return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    fetch(`${API_URL}/admin/support/threads?status=OPEN`, {
+      headers: { Authorization: `Bearer ${sess.token}` },
+    })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows) => {
+        if (Array.isArray(rows)) setOpenSupportCount(rows.length);
+      })
+      .catch(() => {});
+  }, [role, pathname]);
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between bg-white px-4 py-5 border-r border-slate-200">
@@ -176,7 +202,12 @@ export default function AppShell({
                         }`}
                       >
                         {item.icon}
-                        <span>{item.label}</span>
+                        <span className="flex-1">{item.label}</span>
+                        {item.href === "/admin/support" && openSupportCount > 0 && (
+                          <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 text-xs font-bold text-white">
+                            {openSupportCount}
+                          </span>
+                        )}
                       </Link>
                     </li>
                   );

@@ -5,6 +5,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, Download, FileUp, ShieldAlert, UploadCloud } from "lucide-react";
 import AppShell from "@/components/AppShell";
+import PatientExtrasAndWoundsSection from "@/components/PatientExtrasAndWoundsSection";
 import SectionErrorBoundary from "@/components/SectionErrorBoundary";
 import {
   Badge,
@@ -80,6 +81,7 @@ interface FamilyRow {
   email: string;
   can_view_plan: boolean;
   can_tick_reminders: boolean;
+  can_view_charges?: boolean;
   consented_at: string;
 }
 
@@ -270,7 +272,11 @@ export default function AdminPatientDetailPage() {
         headers: { Authorization: `Bearer ${sess.token}` },
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Could not create visits");
+      if (!res.ok) {
+        const det = data?.detail;
+        const msg = det && typeof det === "object" ? det.message : det;
+        throw new Error(msg || "Could not create visits");
+      }
       showToast(`Created ${Array.isArray(data) ? data.length : 0} scheduled visits.`);
       await loadAll(sess.token);
     } catch (e: unknown) {
@@ -716,6 +722,11 @@ export default function AdminPatientDetailPage() {
                             <div>
                               <div className="font-semibold text-slate-900">{f.full_name}</div>
                               <div className="text-xs text-slate-500">{f.email}</div>
+                              <div className="mt-1 flex flex-wrap gap-1.5">
+                                <Badge tone={f.can_view_charges ? "success" : "neutral"}>
+                                  Can view charges: {f.can_view_charges ? "Yes" : "No"}
+                                </Badge>
+                              </div>
                             </div>
                             <Button variant="danger" size="sm" onClick={() => setRevokeTarget(f)}>
                               <ShieldAlert className="h-4 w-4" />
@@ -769,6 +780,8 @@ export default function AdminPatientDetailPage() {
                 </Card>
               </SectionErrorBoundary>
             )}
+
+            <PatientExtrasAndWoundsSection patientId={Number(patientId)} />
           </>
         )}
       </div>

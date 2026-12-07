@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import ARRAY, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -33,6 +33,9 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role_id: Mapped[int] = mapped_column(ForeignKey("roles.id"), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    preferred_language: Mapped[str] = mapped_column(String(8), default="en", nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     role: Mapped["Role"] = relationship(back_populates="users")
@@ -64,7 +67,11 @@ class Patient(Base):
     assigned_nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     price_per_visit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_price: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    emergency_contact_name: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     template_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    service_zone: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    city: Mapped[str] = mapped_column(String(64), default="Mumbai", nullable=False)
+    preferred_nurse_gender: Mapped[str | None] = mapped_column(String(24), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -121,24 +128,71 @@ class Visit(Base):
     patient_accepted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     change_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
     price: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    charges_status: Mapped[str] = mapped_column(String(16), default="OPEN", nullable=False)
+    charges_settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    charges_settled_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
     care_encounter_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    care_episode_id: Mapped[int | None] = mapped_column(ForeignKey("care_episodes.id"), nullable=True, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    scheduled_start_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    scheduled_end_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    needs_nurse: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    cover_needed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    priority: Mapped[str] = mapped_column(String(16), default="NORMAL", nullable=False)
+    in_progress: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    handover_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_escalation_alert_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class VisitReport(Base):
-    """Stores only CARE references for a submitted nurse visit report."""
+    """Stores CARE references, version metadata, and VivoQuest snapshot for a nurse visit report."""
 
     __tablename__ = "visit_reports"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id"), unique=True, nullable=False, index=True)
-    care_encounter_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    care_encounter_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     care_observation_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     care_photo_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     care_note_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    care_pdf_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     submitted_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    patient_hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    visit_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    visit_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    edited_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    edit_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    sync_status: Mapped[str] = mapped_column(String(24), default="SYNCED", nullable=False)
+    sync_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_sync_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    report_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class VisitReportVersion(Base):
+    """Immutable history of every submitted/edited version of a visit report."""
+
+    __tablename__ = "visit_report_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    visit_report_id: Mapped[int] = mapped_column(ForeignKey("visit_reports.id"), nullable=False, index=True)
+    visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id"), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    snapshot_json: Mapped[str] = mapped_column(Text, nullable=False)
+    care_encounter_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    care_observation_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    care_photo_ids: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    care_note_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    care_pdf_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    submitted_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    edit_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -153,6 +207,12 @@ class FamilyConsent(Base):
     granted_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     can_view_plan: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     can_tick_reminders: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    can_view_visits: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    can_view_care_plan: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    can_view_medication_records: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    can_view_reports: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    can_view_checkins: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    can_view_charges: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -189,6 +249,10 @@ class CareTemplate(Base):
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     fields_json: Mapped[str] = mapped_column(Text, nullable=False)
+    supplies_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    skill_tag: Mapped[str] = mapped_column(String(64), default="general", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="ACTIVE", nullable=False)
+    clinical_review_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -311,6 +375,443 @@ class PatientMessage(Base):
     sender_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     recipient_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     body: Mapped[str] = mapped_column(Text, nullable=False)
+    message_type: Mapped[str] = mapped_column(String(24), default="TEXT", nullable=False)
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lng: Mapped[float | None] = mapped_column(Float, nullable=True)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PatientCheckin(Base):
+    """Daily patient check-in (one row per patient per day, upserted on same day)."""
+
+    __tablename__ = "patient_checkins"
+    __table_args__ = (
+        UniqueConstraint("patient_id", "checkin_date", name="uq_patient_checkins_patient_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    checkin_date: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    mood: Mapped[str] = mapped_column(String(16), nullable=False)
+    symptoms: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    input_method: Mapped[str] = mapped_column(String(16), default="TYPED", nullable=False)
+    original_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    original_lang: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
+    translated_en: Mapped[str | None] = mapped_column(Text, nullable=True)
+    translation_status: Mapped[str] = mapped_column(String(16), default="NONE", nullable=False)
+    alert_level: Mapped[str] = mapped_column(String(24), default="NONE", nullable=False)
+    alert_keywords: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class CareRequest(Base):
+    """Patient request for extra care services, handled by Admin."""
+
+    __tablename__ = "care_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    care_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    start_date: Mapped[str] = mapped_column(String(16), nullable=False)
+    duration_text: Mapped[str] = mapped_column(String(128), nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    input_method: Mapped[str] = mapped_column(String(16), default="TYPED", nullable=False)
+    original_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    original_lang: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
+    translated_en: Mapped[str | None] = mapped_column(Text, nullable=True)
+    translation_status: Mapped[str] = mapped_column(String(16), default="NONE", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="REQUESTED", nullable=False, index=True)
+    assigned_nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    admin_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ReminderTick(Base):
+    """Per-day dose completion history for reminders (records exact taken_at timestamp)."""
+
+    __tablename__ = "reminder_ticks"
+    __table_args__ = (
+        UniqueConstraint("reminder_id", "tick_date", name="uq_reminder_ticks_rem_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    reminder_id: Mapped[int] = mapped_column(ForeignKey("reminders.id"), nullable=False, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    tick_date: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class CareEpisode(Base):
+    """Groups a patient's care visits into an episode (closed once all visits are terminal)."""
+
+    __tablename__ = "care_episodes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PendingContactChange(Base):
+    """Pending verified email or phone change for a user."""
+
+    __tablename__ = "pending_contact_changes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    change_type: Mapped[str] = mapped_column(String(16), nullable=False)  # email | phone
+    new_value: Mapped[str] = mapped_column(String(255), nullable=False)
+    otp_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class FamilyInviteToken(Base):
+    """One-time invite link / OTP allowing a family member to set their own password."""
+
+    __tablename__ = "family_invite_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    consent_id: Mapped[int] = mapped_column(ForeignKey("family_consents.id"), nullable=False, index=True)
+    family_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    invite_token: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    otp_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PrivacyDeleteRequest(Base):
+    """Patient account/data deletion request for admin review (does not auto-delete)."""
+
+    __tablename__ = "privacy_delete_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING", nullable=False, index=True)
+    admin_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class NotificationPreference(Base):
+    """Per-user notification preferences (urgent health alerts are always locked ON)."""
+
+    __tablename__ = "notification_preferences"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, nullable=False, index=True)
+    medicine_reminders: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    visit_updates: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    alerts: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class NurseProfile(Base):
+    """Service zones, skills, languages, gender, and capacity for a nurse."""
+
+    __tablename__ = "nurse_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    nurse_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, nullable=False, index=True)
+    service_zones: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, nullable=False)
+    city: Mapped[str] = mapped_column(String(64), default="Mumbai", nullable=False)
+    home_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    home_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    skills: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, nullable=False)
+    languages: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, nullable=False)
+    gender: Mapped[str] = mapped_column(String(24), default="", nullable=False)
+    max_visits_per_day: Mapped[int] = mapped_column(Integer, default=6, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    work_phone: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    share_phone_with_colleagues: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    phone_shared_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    organization_id: Mapped[str] = mapped_column(String(64), default="default", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class NurseUnavailability(Base):
+    """Nurse leave, sick, or emergency unavailability windows."""
+
+    __tablename__ = "nurse_unavailability"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    nurse_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    type: Mapped[str] = mapped_column(String(24), nullable=False)  # SICK | EMERGENCY | LEAVE | OTHER
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="REQUESTED", nullable=False, index=True)
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class VisitAssignmentHistory(Base):
+    """Audit trail of nurse assignments, replacements, and declines per visit."""
+
+    __tablename__ = "visit_assignment_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id"), nullable=False, index=True)
+    from_nurse: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    to_nurse: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    mode: Mapped[str] = mapped_column(String(24), nullable=False)  # AUTO | ADMIN | DECLINE_RETRY
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PatientLocation(Base):
+    """Saved home pin for a patient (kept across visits)."""
+
+    __tablename__ = "patient_locations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), unique=True, nullable=False, index=True)
+    home_lat: Mapped[float] = mapped_column(Float, nullable=False)
+    home_lng: Mapped[float] = mapped_column(Float, nullable=False)
+    label: Mapped[str] = mapped_column(String(128), default="Home", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class VisitLocationShare(Base):
+    """Time-boxed visit location share (PIN or LIVE) visible only to current assigned nurse."""
+
+    __tablename__ = "visit_location_shares"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id"), nullable=False, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    nurse_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    lat: Mapped[float] = mapped_column(Float, nullable=False)
+    lng: Mapped[float] = mapped_column(Float, nullable=False)
+    accuracy: Mapped[float | None] = mapped_column(Float, nullable=True)
+    kind: Mapped[str] = mapped_column(String(16), default="PIN", nullable=False)  # PIN | LIVE
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class CoverRequest(Base):
+    """Single-visit cover request from the original nurse to a candidate nurse."""
+
+    __tablename__ = "cover_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id"), nullable=False, index=True)
+    from_nurse: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    to_nurse: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING", nullable=False, index=True)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class SupportRequest(Base):
+    """Escalation to admin when no cover nurse is available."""
+
+    __tablename__ = "support_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    nurse_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    visit_ids: Mapped[list[int]] = mapped_column(ARRAY(Integer), default=list, nullable=False)
+    reason: Mapped[str] = mapped_column(String(64), default="NO_COVER", nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="OPEN", nullable=False, index=True)
+    resolved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    resolution: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    last_reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class VisitEvent(Base):
+    """Server-truth arrive/finish timestamps and overdue report reminder tracking."""
+
+    __tablename__ = "visit_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id"), unique=True, nullable=False, index=True)
+    nurse_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    arrived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    arrived_client_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_client_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    arrived_offline: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    nurse_overdue_reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    admin_overdue_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ExtraTestCatalog(Base):
+    """Admin-managed catalog of point-of-care / extra tests with optional reference ranges."""
+
+    __tablename__ = "extra_test_catalog"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    unit: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    normal_low: Mapped[float | None] = mapped_column(Float, nullable=True)
+    normal_high: Mapped[float | None] = mapped_column(Float, nullable=True)
+    default_price: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    needs_clinical_review: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ExtraTest(Base):
+    """Extra clinical test performed during or around a home visit."""
+
+    __tablename__ = "extra_tests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    visit_id: Mapped[int | None] = mapped_column(ForeignKey("visits.id"), nullable=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    nurse_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    catalog_id: Mapped[int | None] = mapped_column(ForeignKey("extra_test_catalog.id"), nullable=True)
+    test_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    result_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    unit: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    result_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="RESULT_READY", nullable=False)
+    source: Mapped[str] = mapped_column(String(32), default="NURSE_JUDGEMENT", nullable=False)
+    advised_by_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    advised_doctor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    source_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    doctor_confirmation: Mapped[str] = mapped_column(String(24), default="NOT_NEEDED", nullable=False)
+    doctor_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    photos_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    original_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    language: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
+    flag: Mapped[str] = mapped_column(String(32), default="NOT_INTERPRETED", nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    edited_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    edit_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    performed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class SupplyCatalog(Base):
+    """Admin-managed catalog of reimbursable/billable supplies."""
+
+    __tablename__ = "supply_catalog"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    unit: Mapped[str] = mapped_column(String(40), default="unit", nullable=False)
+    price: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class VisitExtraItem(Base):
+    """Extra supply/consumable item used during a visit, requiring patient_ack and admin approval."""
+
+    __tablename__ = "visit_extra_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id"), nullable=False, index=True)
+    nurse_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    catalog_id: Mapped[int | None] = mapped_column(ForeignKey("supply_catalog.id"), nullable=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    quantity: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    unit_price: Mapped[int] = mapped_column(Integer, nullable=False)
+    total: Mapped[int] = mapped_column(Integer, nullable=False)
+    original_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    receipt_photo: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    is_reimbursable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING", nullable=False, index=True)
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    admin_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    patient_ack: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    patient_visible: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_by_vivoquest: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    patient_update_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class WoundPhotoTag(Base):
+    """Tags a visit photo with a wound_site label for longitudinal comparison."""
+
+    __tablename__ = "wound_photo_tags"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    visit_id: Mapped[int] = mapped_column(ForeignKey("visits.id"), nullable=False, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    nurse_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    care_file_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    wound_site: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class SupportThread(Base):
+    """Patient-to-VivoQuest support thread (no phone numbers exposed)."""
+
+    __tablename__ = "support_threads"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    topic: Mapped[str] = mapped_column(String(24), default="GENERAL", nullable=False)
+    linked_item_id: Mapped[int | None] = mapped_column(ForeignKey("visit_extra_items.id"), nullable=True, index=True)
+    visit_id: Mapped[int | None] = mapped_column(ForeignKey("visits.id"), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(16), default="OPEN", nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SupportMessage(Base):
+    """Message inside a patient-to-VivoQuest support thread."""
+
+    __tablename__ = "support_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    thread_id: Mapped[int] = mapped_column(ForeignKey("support_threads.id"), nullable=False, index=True)
+    sender: Mapped[str] = mapped_column(String(16), nullable=False)
+    sender_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class NurseThread(Base):
+    """Direct nurse-to-nurse chat thread, optionally linked to a cover request or visit."""
+
+    __tablename__ = "nurse_threads"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    nurse_a: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    nurse_b: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    cover_request_id: Mapped[int | None] = mapped_column(ForeignKey("cover_requests.id"), nullable=True, index=True)
+    visit_id: Mapped[int | None] = mapped_column(ForeignKey("visits.id"), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class NurseMessage(Base):
+    """Message within a nurse-to-nurse chat thread."""
+
+    __tablename__ = "nurse_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    thread_id: Mapped[int] = mapped_column(ForeignKey("nurse_threads.id"), nullable=False, index=True)
+    sender_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

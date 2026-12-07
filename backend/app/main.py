@@ -1,15 +1,19 @@
 import base64
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+import hashlib
+import hmac
 import json
 from pathlib import Path
+import re
 import secrets
+from typing import Literal
 
 import httpx
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -22,7 +26,10 @@ from app.auth import (
     verify_password,
 )
 from app.care_client import care_client
+from app.checkin_keywords import detect_checkin_keywords
 from app.alerts_service import (
+    CLINIC_TZ,
+    MEDICINE_SLOT_SCHEDULE,
     build_health_analysis_summary,
     build_vital_comparisons,
     ensure_default_thresholds,
@@ -36,68 +43,336 @@ from app.extractor import extract_plan
 from app.pdf_util import build_visit_report_pdf
 from app.models import (
     AuditLog,
+    CareEpisode,
     CarePlan,
+    CareRequest,
     CareTemplate,
     ClinicalThresholdConfig,
+    CoverRequest,
     DoctorNote,
+    ExtraTest,
+    ExtraTestCatalog,
     FamilyConsent,
+    FamilyInviteToken,
     HealthAlert,
     LoginAttempt,
     Notification,
+    NotificationPreference,
+    NurseMessage,
+    NurseProfile,
+    NurseThread,
+    NurseUnavailability,
     Patient,
+    PatientCheckin,
     PatientFile,
+    PatientLocation,
     PatientMessage,
+    PendingContactChange,
+    PrivacyDeleteRequest,
     Product,
     ProductClick,
     Reminder,
+    ReminderTick,
     Role,
+    SupplyCatalog,
+    SupportMessage,
+    SupportRequest,
+    SupportThread,
     User,
     Visit,
+    VisitAssignmentHistory,
+    VisitEvent,
+    VisitExtraItem,
+    VisitLocationShare,
     VisitReport,
+    VisitReportVersion,
+    WoundPhotoTag,
 )
-from app.reminders_util import backfill_approved_plan_reminders, create_reminders_for_plan
+from app.replacement_engine import (
+    check_and_repeat_support_reminders,
+    cleanup_expired_location_shares,
+    expire_stale_cover_requests,
+    first_visit_done_for_patient,
+    get_cover_candidates,
+    get_patient_meta,
+    get_required_skills,
+    get_reschedule_eligibility,
+    notify_admins,
+    notify_permitted_family,
+)
+from app.report_service import (
+    build_snapshot_payload,
+    filter_report_for_role,
+    generate_snapshot_pdf_bytes,
+    notify_report_distribution,
+    push_report_to_care_with_retry,
+)
+from app.schedule_util import (
+    acquire_nurse_lock,
+    acquire_patient_lock,
+    compute_care_request_window_utc,
+    find_nurse_unavailability_conflict,
+    compute_suggested_slots,
+    compute_visit_window_utc,
+    find_nurse_conflict,
+    find_patient_conflict,
+    raise_if_nurse_unavailable,
+    raise_nurse_conflict_409,
+    raise_patient_conflict_409,
+)
+from app.reminders_util import (
+    backfill_approved_plan_reminders,
+    compute_end_date,
+    create_reminders_for_plan,
+    parse_times_of_day,
+)
+from app.sms_provider import get_sms_provider
+from app.translator import get_translator
 from app.seed import seed_roles_and_admin
 from app.store_seed import seed_store_products
 from app.templates_seed import (
     evaluate_highlight,
     get_combined_fields_for_patient,
+    get_combined_form_for_patient,
     seed_care_templates,
 )
 from app.vitals_config import VITALS_SAFE_RANGES, is_vital_outside_safe_range
 
 
 def _ensure_patient_columns() -> None:
-    """Add Phase 6/7/8C columns to existing tables if missing."""
-    stmts = [
-        "ALTER TABLE patients ADD COLUMN IF NOT EXISTS patient_user_id INTEGER REFERENCES users(id)",
-        "ALTER TABLE patients ADD COLUMN IF NOT EXISTS assigned_nurse_id INTEGER REFERENCES users(id)",
-        "ALTER TABLE patients ADD COLUMN IF NOT EXISTS price_per_visit INTEGER",
-        "ALTER TABLE patients ADD COLUMN IF NOT EXISTS total_price INTEGER",
-        "ALTER TABLE visits ADD COLUMN IF NOT EXISTS care_encounter_id VARCHAR(64)",
-        "ALTER TABLE visits ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ",
-        "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_plan BOOLEAN NOT NULL DEFAULT FALSE",
-        "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_tick_reminders BOOLEAN NOT NULL DEFAULT FALSE",
-        "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS time_of_day VARCHAR(64) NOT NULL DEFAULT ''",
-        "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS end_date VARCHAR(16)",
-        "ALTER TABLE patients ADD COLUMN IF NOT EXISTS template_ids_json TEXT NOT NULL DEFAULT '[]'",
-        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS is_dismissed BOOLEAN NOT NULL DEFAULT FALSE",
+    """Add Phase 6/7/8C+ columns to existing tables if missing (checks information_schema first to avoid locks)."""
+    col_checks: list[tuple[str, str, str]] = [
+        ("patients", "patient_user_id", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS patient_user_id INTEGER REFERENCES users(id)"),
+        ("patients", "assigned_nurse_id", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS assigned_nurse_id INTEGER REFERENCES users(id)"),
+        ("patients", "price_per_visit", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS price_per_visit INTEGER"),
+        ("patients", "total_price", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS total_price INTEGER"),
+        ("visits", "care_encounter_id", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS care_encounter_id VARCHAR(64)"),
+        ("visits", "completed_at", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ"),
+        ("family_consents", "can_view_plan", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_plan BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("family_consents", "can_tick_reminders", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_tick_reminders BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("reminders", "time_of_day", "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS time_of_day VARCHAR(64) NOT NULL DEFAULT ''"),
+        ("reminders", "end_date", "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS end_date VARCHAR(16)"),
+        ("patients", "template_ids_json", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS template_ids_json TEXT NOT NULL DEFAULT '[]'"),
+        ("notifications", "is_dismissed", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS is_dismissed BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("patient_checkins", "original_text", "ALTER TABLE patient_checkins ADD COLUMN IF NOT EXISTS original_text TEXT NOT NULL DEFAULT ''"),
+        ("patient_checkins", "original_lang", "ALTER TABLE patient_checkins ADD COLUMN IF NOT EXISTS original_lang VARCHAR(16) NOT NULL DEFAULT 'en'"),
+        ("patient_checkins", "translated_en", "ALTER TABLE patient_checkins ADD COLUMN IF NOT EXISTS translated_en TEXT"),
+        ("patient_checkins", "translation_status", "ALTER TABLE patient_checkins ADD COLUMN IF NOT EXISTS translation_status VARCHAR(16) NOT NULL DEFAULT 'NONE'"),
+        ("care_requests", "input_method", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS input_method VARCHAR(16) NOT NULL DEFAULT 'TYPED'"),
+        ("care_requests", "original_text", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS original_text TEXT NOT NULL DEFAULT ''"),
+        ("care_requests", "original_lang", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS original_lang VARCHAR(16) NOT NULL DEFAULT 'en'"),
+        ("care_requests", "translated_en", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS translated_en TEXT"),
+        ("care_requests", "translation_status", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS translation_status VARCHAR(16) NOT NULL DEFAULT 'NONE'"),
+        ("visits", "care_episode_id", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS care_episode_id INTEGER REFERENCES care_episodes(id)"),
+        ("visit_reports", "patient_hidden_at", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS patient_hidden_at TIMESTAMPTZ"),
+        ("users", "phone", "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(32)"),
+        ("users", "preferred_language", "ALTER TABLE users ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(8) NOT NULL DEFAULT 'en'"),
+        ("users", "token_version", "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0"),
+        ("patients", "emergency_contact_name", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS emergency_contact_name VARCHAR(128) NOT NULL DEFAULT ''"),
+        ("family_consents", "can_view_visits", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_visits BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("family_consents", "can_view_care_plan", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_care_plan BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("family_consents", "can_view_medication_records", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_medication_records BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("family_consents", "can_view_reports", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_reports BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("family_consents", "can_view_checkins", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_checkins BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("visits", "duration_minutes", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS duration_minutes INTEGER NOT NULL DEFAULT 60"),
+        ("visits", "scheduled_start_utc", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS scheduled_start_utc TIMESTAMPTZ"),
+        ("visits", "scheduled_end_utc", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS scheduled_end_utc TIMESTAMPTZ"),
+        ("visit_reports", "care_pdf_id", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS care_pdf_id VARCHAR(64)"),
+        ("visit_reports", "version", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1"),
+        ("visit_reports", "edited_at", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ"),
+        ("visit_reports", "edited_by", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS edited_by INTEGER REFERENCES users(id)"),
+        ("visit_reports", "edit_reason", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS edit_reason TEXT NOT NULL DEFAULT ''"),
+        ("visit_reports", "sync_status", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS sync_status VARCHAR(24) NOT NULL DEFAULT 'SYNCED'"),
+        ("visit_reports", "sync_attempts", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS sync_attempts INTEGER NOT NULL DEFAULT 0"),
+        ("visit_reports", "last_sync_error", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS last_sync_error TEXT NOT NULL DEFAULT ''"),
+        ("visit_reports", "report_json", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS report_json TEXT NOT NULL DEFAULT '{}'"),
+        ("visit_reports", "visit_number", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS visit_number INTEGER"),
+        ("visit_reports", "visit_total", "ALTER TABLE visit_reports ADD COLUMN IF NOT EXISTS visit_total INTEGER"),
+        ("care_templates", "supplies_json", "ALTER TABLE care_templates ADD COLUMN IF NOT EXISTS supplies_json TEXT NOT NULL DEFAULT '[]'"),
+        ("care_templates", "skill_tag", "ALTER TABLE care_templates ADD COLUMN IF NOT EXISTS skill_tag VARCHAR(64) NOT NULL DEFAULT 'general'"),
+        ("care_templates", "status", "ALTER TABLE care_templates ADD COLUMN IF NOT EXISTS status VARCHAR(24) NOT NULL DEFAULT 'ACTIVE'"),
+        ("care_templates", "clinical_review_note", "ALTER TABLE care_templates ADD COLUMN IF NOT EXISTS clinical_review_note TEXT NOT NULL DEFAULT ''"),
+        ("patients", "service_zone", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS service_zone VARCHAR(64) NOT NULL DEFAULT ''"),
+        ("patients", "city", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS city VARCHAR(64) NOT NULL DEFAULT 'Mumbai'"),
+        ("patients", "preferred_nurse_gender", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS preferred_nurse_gender VARCHAR(24)"),
+        ("visits", "needs_nurse", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS needs_nurse BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("visits", "cover_needed", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS cover_needed BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("visits", "priority", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS priority VARCHAR(16) NOT NULL DEFAULT 'NORMAL'"),
+        ("visits", "in_progress", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS in_progress BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("visits", "handover_note", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS handover_note TEXT NOT NULL DEFAULT ''"),
+        ("visits", "assigned_at", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ"),
+        ("visits", "last_escalation_alert_at", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS last_escalation_alert_at TIMESTAMPTZ"),
+        ("patient_messages", "message_type", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS message_type VARCHAR(24) NOT NULL DEFAULT 'TEXT'"),
+        ("patient_messages", "lat", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION"),
+        ("patient_messages", "lng", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION"),
+        ("nurse_profiles", "work_phone", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS work_phone VARCHAR(24)"),
+        ("nurse_profiles", "share_phone_with_colleagues", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS share_phone_with_colleagues BOOLEAN NOT NULL DEFAULT TRUE"),
+        ("nurse_profiles", "phone_shared_consent_at", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS phone_shared_consent_at TIMESTAMPTZ"),
+        ("nurse_profiles", "organization_id", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS organization_id VARCHAR(64) NOT NULL DEFAULT 'default'"),
+        ("visits", "charges_status", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS charges_status VARCHAR(16) NOT NULL DEFAULT 'OPEN'"),
+        ("visits", "charges_settled_at", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS charges_settled_at TIMESTAMPTZ"),
+        ("visits", "charges_settled_note", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS charges_settled_note TEXT NOT NULL DEFAULT ''"),
+        ("visit_extra_items", "updated_by_vivoquest", "ALTER TABLE visit_extra_items ADD COLUMN IF NOT EXISTS updated_by_vivoquest BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("visit_extra_items", "patient_update_note", "ALTER TABLE visit_extra_items ADD COLUMN IF NOT EXISTS patient_update_note TEXT NOT NULL DEFAULT ''"),
+        ("visit_extra_items", "original_total", "ALTER TABLE visit_extra_items ADD COLUMN IF NOT EXISTS original_total INTEGER"),
+        ("family_consents", "can_view_charges", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_charges BOOLEAN NOT NULL DEFAULT FALSE"),
     ]
     with engine.begin() as conn:
-        for stmt in stmts:
+        existing_cols = {
+            (row[0], row[1])
+            for row in conn.execute(
+                text(
+                    "SELECT table_name, column_name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema()"
+                )
+            )
+        }
+        missing = [stmt for tbl, col, stmt in col_checks if (tbl, col) not in existing_cols]
+        for stmt in missing:
             conn.execute(text(stmt))
-        # Add unique constraint on (plan_id, visit_date) when no duplicates exist
+        if missing:
+            conn.execute(
+                text(
+                    """
+                    DO $$
+                    BEGIN
+                        ALTER TABLE visits ADD CONSTRAINT uq_visits_plan_date UNIQUE (plan_id, visit_date);
+                    EXCEPTION
+                        WHEN duplicate_table OR duplicate_object OR unique_violation THEN NULL;
+                    END $$;
+                    """
+                )
+            )
         conn.execute(
             text(
                 """
                 DO $$
                 BEGIN
-                    ALTER TABLE visits ADD CONSTRAINT uq_visits_plan_date UNIQUE (plan_id, visit_date);
+                    CREATE EXTENSION IF NOT EXISTS btree_gist;
+                    ALTER TABLE visits ADD CONSTRAINT uq_nurse_no_double_booking
+                    EXCLUDE USING gist (
+                        nurse_id WITH =,
+                        tstzrange(scheduled_start_utc, scheduled_end_utc, '[)') WITH &&
+                    )
+                    WHERE (
+                        nurse_id IS NOT NULL
+                        AND scheduled_start_utc IS NOT NULL
+                        AND scheduled_end_utc IS NOT NULL
+                        AND status NOT IN ('COMPLETED', 'CANCELLED')
+                    );
                 EXCEPTION
-                    WHEN duplicate_table OR duplicate_object OR unique_violation THEN NULL;
+                    WHEN duplicate_table OR duplicate_object OR exclusion_violation OR insufficient_privilege THEN NULL;
                 END $$;
                 """
             )
         )
+
+
+def _backfill_visit_episodes(db: Session) -> None:
+    """Group any legacy visits without care_episode_id into CareEpisode rows by (patient_id, plan_id)."""
+    unlinked = (
+        db.query(Visit)
+        .filter(Visit.care_episode_id.is_(None))
+        .order_by(Visit.patient_id.asc(), Visit.plan_id.asc(), Visit.visit_date.asc(), Visit.id.asc())
+        .all()
+    )
+    if not unlinked:
+        return
+    grouped: dict[tuple[int, int], list[Visit]] = {}
+    for v in unlinked:
+        grouped.setdefault((v.patient_id, v.plan_id), []).append(v)
+    for (pid, _plid), vlist in grouped.items():
+        all_terminal = all(v.status in ("COMPLETED", "CANCELLED") for v in vlist)
+        has_completed = any(v.status == "COMPLETED" for v in vlist)
+        started_at = min((v.created_at for v in vlist if v.created_at), default=datetime.now(timezone.utc))
+        closed_at = (
+            max((v.completed_at or v.updated_at or datetime.now(timezone.utc) for v in vlist if v.status in ("COMPLETED", "CANCELLED")), default=datetime.now(timezone.utc))
+            if (all_terminal and has_completed)
+            else None
+        )
+        ep = CareEpisode(patient_id=pid, started_at=started_at, closed_at=closed_at)
+        db.add(ep)
+        db.flush()
+        for v in vlist:
+            v.care_episode_id = ep.id
+    db.commit()
+
+
+def _backfill_visit_windows(db: Session) -> None:
+    """Populate scheduled_start_utc and scheduled_end_utc for any visits missing them."""
+    rows = db.query(Visit).filter(Visit.scheduled_start_utc.is_(None)).all()
+    if not rows:
+        return
+    for v in rows:
+        try:
+            s_utc, _, e_buf_utc = compute_visit_window_utc(
+                v.visit_date, v.visit_time, getattr(v, "duration_minutes", 60)
+            )
+            v.scheduled_start_utc = s_utc
+            v.scheduled_end_utc = e_buf_utc
+        except ValueError:
+            continue
+    db.commit()
+
+
+def _get_or_create_open_episode(db: Session, patient_id: int) -> CareEpisode:
+    ep = (
+        db.query(CareEpisode)
+        .filter(CareEpisode.patient_id == patient_id, CareEpisode.closed_at.is_(None))
+        .order_by(CareEpisode.id.desc())
+        .first()
+    )
+    if ep:
+        return ep
+    ep = CareEpisode(patient_id=patient_id, started_at=datetime.now(timezone.utc), closed_at=None)
+    db.add(ep)
+    db.flush()
+    return ep
+
+
+def _maybe_close_episode(db: Session, episode_id: int | None) -> None:
+    if not episode_id:
+        return
+    ep = db.query(CareEpisode).filter(CareEpisode.id == episode_id).first()
+    if not ep or ep.closed_at is not None:
+        return
+    ep_visits = db.query(Visit).filter(Visit.care_episode_id == episode_id).all()
+    if not ep_visits:
+        return
+    if all(v.status in ("COMPLETED", "CANCELLED") for v in ep_visits) and any(v.status == "COMPLETED" for v in ep_visits):
+        ep.closed_at = datetime.now(timezone.utc)
+        db.flush()
+
+
+def _seed_extra_test_catalog(db: Session) -> None:
+    """Seed inactive draft extra test catalog items marked needs_clinical_review."""
+    defaults = [
+        ("Blood glucose random", "mg/dL"),
+        ("Blood glucose fasting", "mg/dL"),
+        ("HbA1c", "%"),
+        ("Urine dipstick", "qualitative"),
+        ("Hemoglobin", "g/dL"),
+        ("INR", "ratio"),
+        ("ECG", "finding"),
+    ]
+    existing = {r.name.lower() for r in db.query(ExtraTestCatalog).all()}
+    added = False
+    for name, unit in defaults:
+        if name.lower() not in existing:
+            db.add(
+                ExtraTestCatalog(
+                    name=name,
+                    unit=unit,
+                    normal_low=None,
+                    normal_high=None,
+                    default_price=None,
+                    is_active=False,
+                    needs_clinical_review=True,
+                )
+            )
+            added = True
+    if added:
+        db.commit()
 
 
 @asynccontextmanager
@@ -108,7 +383,10 @@ async def lifespan(_app: FastAPI):
     try:
         seed_roles_and_admin(db, hash_password)
         seed_care_templates(db)
+        _seed_extra_test_catalog(db)
         backfill_approved_plan_reminders(db)
+        _backfill_visit_episodes(db)
+        _backfill_visit_windows(db)
         seed_store_products(db)
     finally:
         db.close()
@@ -136,6 +414,7 @@ class CreateUserRequest(BaseModel):
     full_name: str
     password: str
     role: str
+    work_phone: str | None = None
 
 
 @app.get("/health")
@@ -207,7 +486,7 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
 
     db.add(LoginAttempt(email=email_key, success=True))
     db.commit()
-    token = create_access_token(user.id, user.role.name)
+    token = create_access_token(user.id, user.role.name, user.token_version)
     log_audit(
         db,
         action="login_success",
@@ -254,6 +533,10 @@ def create_user(
     if db.query(User).filter(User.email == body.email).first():
         raise HTTPException(status_code=400, detail="Email already registered")
 
+    normalized_nurse_phone: str | None = None
+    if role.name == "nurse":
+        normalized_nurse_phone = _normalize_india_mobile(body.work_phone, required=True)
+
     new_user = User(
         email=body.email,
         full_name=body.full_name,
@@ -261,6 +544,15 @@ def create_user(
         role_id=role.id,
     )
     db.add(new_user)
+    db.flush()
+    if role.name == "nurse":
+        db.add(
+            NurseProfile(
+                nurse_id=new_user.id,
+                work_phone=normalized_nurse_phone,
+                share_phone_with_colleagues=True,
+            )
+        )
     db.commit()
     db.refresh(new_user)
 
@@ -273,12 +565,15 @@ def create_user(
         details=f"email={new_user.email}, role={role.name}",
         ip_address=ip,
     )
-    return {
+    res = {
         "id": new_user.id,
         "email": new_user.email,
         "full_name": new_user.full_name,
         "role": role.name,
     }
+    if role.name == "nurse":
+        res["work_phone"] = normalized_nurse_phone
+    return res
 
 
 @app.get("/admin/audit-logs")
@@ -555,6 +850,14 @@ async def upload_patient_file(
     }
 
 
+def _nurse_has_active_patient_access(db: Session, nurse_id: int, patient_id: int) -> bool:
+    """Single source of truth for nurse access: active visits OR within last report edit window."""
+    ends_at = _compute_nurse_patient_access_ends_at(db, nurse_id, patient_id)
+    if ends_at is None:
+        return True
+    return datetime.now(timezone.utc) < ends_at
+
+
 @app.get("/patients/{patient_id}/files")
 def list_patient_files(
     patient_id: int,
@@ -568,10 +871,8 @@ def list_patient_files(
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if user.role.name == "nurse":
-        assigned = db.query(Visit).filter(Visit.patient_id == patient.id, Visit.nurse_id == user.id).first()
-        if not assigned:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if user.role.name == "nurse" and not _nurse_has_active_patient_access(db, user.id, patient.id):
+        raise HTTPException(status_code=403, detail="Access denied")
 
     rows = (
         db.query(PatientFile)
@@ -619,10 +920,8 @@ def download_patient_file(
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if user.role.name == "nurse":
-        assigned = db.query(Visit).filter(Visit.patient_id == patient.id, Visit.nurse_id == user.id).first()
-        if not assigned:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if user.role.name == "nurse" and not _nurse_has_active_patient_access(db, user.id, patient.id):
+        raise HTTPException(status_code=403, detail="Access denied")
 
     file_row = (
         db.query(PatientFile)
@@ -774,7 +1073,7 @@ def list_patient_plans(
             )
             .first()
         )
-        if not consent or not consent.can_view_plan:
+        if not consent or not (consent.can_view_care_plan or consent.can_view_plan):
             raise HTTPException(status_code=403, detail="Family member does not have permission to view plan")
 
     query = db.query(CarePlan).filter(CarePlan.patient_id == patient_id)
@@ -984,7 +1283,242 @@ def _notify(db: Session, user_id: int | None, text_msg: str) -> None:
         db.flush()
 
 
-def _serialize_visit(db: Session, v: Visit) -> dict:
+def _sign_media_token(care_file_id: str, visit_id: int, user_id: int, ttl_seconds: int = 600) -> str:
+    exp = int((datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)).timestamp())
+    payload = f"{care_file_id}|{visit_id}|{user_id}|{exp}"
+    sig = hmac.new(settings.jwt_secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    raw = f"{payload}|{sig}"
+    return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii")
+
+
+def _verify_media_token(token: str) -> tuple[str, int, int] | None:
+    try:
+        raw = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
+        care_file_id, visit_id_s, user_id_s, exp_s, sig = raw.split("|", 4)
+        if int(exp_s) < int(datetime.now(timezone.utc).timestamp()):
+            return None
+        payload = f"{care_file_id}|{visit_id_s}|{user_id_s}|{exp_s}"
+        expected = hmac.new(settings.jwt_secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        return care_file_id, int(visit_id_s), int(user_id_s)
+    except Exception:
+        return None
+
+
+def _compute_nurse_patient_access_ends_at(db: Session, nurse_id: int, patient_id: int) -> datetime | None:
+    """Return when nurse's access to patient ends: None if active visits exist, else last edit deadline."""
+    visits = db.query(Visit).filter(Visit.patient_id == patient_id, Visit.nurse_id == nurse_id).all()
+    if not visits:
+        pat = db.query(Patient).filter(Patient.id == patient_id).first()
+        if pat and pat.assigned_nurse_id == nurse_id:
+            return None
+        return datetime.now(timezone.utc)
+    if any(v.status not in ("COMPLETED", "CANCELLED") for v in visits):
+        return None
+    vids = [v.id for v in visits]
+    reports = db.query(VisitReport).filter(VisitReport.visit_id.in_(vids)).all()
+    if not reports:
+        latest = max(
+            (
+                (v.completed_at or v.updated_at).replace(tzinfo=timezone.utc)
+                if (v.completed_at or v.updated_at).tzinfo is None
+                else (v.completed_at or v.updated_at)
+                for v in visits
+            ),
+            default=datetime.now(timezone.utc),
+        )
+        return latest + timedelta(hours=settings.report_edit_window_hours)
+    deadlines = []
+    for r in reports:
+        ca = r.created_at if r.created_at.tzinfo else r.created_at.replace(tzinfo=timezone.utc)
+        deadlines.append(ca + timedelta(hours=settings.report_edit_window_hours))
+    return max(deadlines)
+
+
+def _get_nurse_wipe_local_ids(db: Session, nurse_id: int) -> list[int]:
+    """Return patient IDs where nurse previously had visits/reports but access has now ended."""
+    now = datetime.now(timezone.utc)
+    past_pids = {
+        row[0]
+        for row in db.query(Visit.patient_id).filter(Visit.nurse_id == nurse_id).distinct().all()
+    }
+    sub_vids = [
+        row[0]
+        for row in db.query(VisitReport.visit_id).filter(VisitReport.submitted_by == nurse_id).all()
+    ]
+    if sub_vids:
+        for row in db.query(Visit.patient_id).filter(Visit.id.in_(sub_vids)).distinct().all():
+            past_pids.add(row[0])
+    wipe: list[int] = []
+    for pid in sorted(past_pids):
+        ends_at = _compute_nurse_patient_access_ends_at(db, nurse_id, pid)
+        if ends_at is not None and ends_at <= now:
+            wipe.append(pid)
+    return wipe
+
+
+def check_overdue_reports(db: Session) -> dict[str, int]:
+    """Send one-time overdue report reminders at REPORT_OVERDUE_HOURS (2h) to nurse and 6h to admin."""
+    now = datetime.now(timezone.utc)
+    nurse_cutoff = timedelta(hours=settings.report_overdue_hours)
+    admin_cutoff = timedelta(hours=6)
+    visits = (
+        db.query(Visit)
+        .filter(Visit.status.notin_(("CANCELLED", "UNASSIGNED")), Visit.nurse_id.is_not(None))
+        .all()
+    )
+    reported_vids = {row[0] for row in db.query(VisitReport.visit_id).all()}
+    nurse_sent = 0
+    admin_sent = 0
+    for v in visits:
+        if v.id in reported_vids:
+            continue
+        ev = db.query(VisitEvent).filter(VisitEvent.visit_id == v.id).first()
+        ref_end: datetime | None = None
+        if ev and ev.finished_at:
+            ref_end = ev.finished_at if ev.finished_at.tzinfo else ev.finished_at.replace(tzinfo=timezone.utc)
+        else:
+            try:
+                _, v_end, _ = compute_visit_window_utc(v.visit_date, v.visit_time, getattr(v, "duration_minutes", 60))
+                ref_end = v_end
+            except ValueError:
+                continue
+        elapsed = now - ref_end
+        if elapsed < nurse_cutoff:
+            continue
+        if not ev:
+            ev = VisitEvent(visit_id=v.id, nurse_id=v.nurse_id)
+            db.add(ev)
+            db.flush()
+        if ev.nurse_overdue_reminded_at is None and v.nurse_id:
+            _notify(
+                db,
+                v.nurse_id,
+                f"Reminder: please submit the visit report for visit #{v.id} ({v.visit_date} {v.visit_time}).",
+            )
+            ev.nurse_overdue_reminded_at = now
+            nurse_sent += 1
+        if elapsed >= admin_cutoff and ev.admin_overdue_notified_at is None:
+            notify_admins(
+                db,
+                f"Overdue report (>6h): visit #{v.id} on {v.visit_date} {v.visit_time} is still missing its report.",
+            )
+            ev.admin_overdue_notified_at = now
+            admin_sent += 1
+    if nurse_sent or admin_sent:
+        db.commit()
+    return {"nurse_reminders": nurse_sent, "admin_alerts": admin_sent}
+
+
+def _serialize_extra_test(et: ExtraTest) -> dict:
+    return {
+        "id": et.id,
+        "visit_id": et.visit_id,
+        "patient_id": et.patient_id,
+        "nurse_id": et.nurse_id,
+        "catalog_id": et.catalog_id,
+        "test_name": et.test_name,
+        "result_value": et.result_value,
+        "unit": et.unit,
+        "result_text": et.result_text,
+        "status": et.status,
+        "source": et.source,
+        "advised_by_name": et.advised_by_name,
+        "source_note": et.source_note,
+        "doctor_confirmation": et.doctor_confirmation,
+        "doctor_note": et.doctor_note,
+        "photos": json.loads(et.photos_json or "[]"),
+        "note": et.note,
+        "original_text": et.original_text,
+        "language": et.language,
+        "flag": et.flag,
+        "interpretation": "recorded, not interpreted" if et.catalog_id is None else et.flag,
+        "version": et.version,
+        "edited_at": et.edited_at.isoformat() if et.edited_at else None,
+        "edit_reason": et.edit_reason,
+        "performed_at": et.performed_at.isoformat() if et.performed_at else None,
+        "created_at": et.created_at.isoformat(),
+    }
+
+
+EXTRA_PENDING_STATUSES = ("PENDING_REVIEW", "PENDING")
+EXTRA_CONFIRMED_STATUSES = ("CONFIRMED", "ADJUSTED", "APPROVED", "SETTLED")
+
+
+def _serialize_extra_item(it: VisitExtraItem, include_admin_note: bool = False) -> dict:
+    d = {
+        "id": it.id,
+        "visit_id": it.visit_id,
+        "nurse_id": it.nurse_id,
+        "catalog_id": it.catalog_id,
+        "name": it.name,
+        "quantity": it.quantity,
+        "unit_price": it.unit_price,
+        "total": it.total,
+        "original_total": getattr(it, "original_total", None),
+        "reason": it.reason,
+        "receipt_photo": it.receipt_photo,
+        "is_reimbursable": it.is_reimbursable,
+        "status": it.status,
+        "is_pending": it.status in EXTRA_PENDING_STATUSES,
+        "patient_ack": it.patient_ack,
+        "patient_visible": it.patient_visible,
+        "updated_by_vivoquest": bool(getattr(it, "updated_by_vivoquest", False)),
+        "patient_update_note": getattr(it, "patient_update_note", "") or "",
+        "created_at": it.created_at.isoformat(),
+    }
+    if include_admin_note:
+        d["admin_note"] = it.admin_note
+        d["decided_by"] = it.decided_by
+        d["decided_at"] = it.decided_at.isoformat() if it.decided_at else None
+    return d
+
+
+def compute_canonical_visit_status(v: Visit) -> str:
+    """Single source-of-truth visit status enum shared by backend, Patient app, and Nurse app."""
+    st = (v.status or "").upper().strip()
+    if st == "COMPLETED":
+        return "completed"
+    if st == "CANCELLED":
+        return "cancelled"
+    if st == "CONFIRMED" or (bool(v.nurse_accepted) and bool(v.patient_accepted)):
+        return "confirmed"
+    if bool(v.nurse_accepted) and not bool(v.patient_accepted):
+        return "patient_pending"
+    if bool(v.patient_accepted) and not bool(v.nurse_accepted):
+        return "patient_proposed"
+    return "nurse_pending"
+
+
+def compute_visit_numbering(db: Session, visit: Visit) -> tuple[int, int]:
+    """Return (visit_number, visit_total) among this patient's non-cancelled visits ordered by date, id."""
+    rows = (
+        db.query(Visit.id)
+        .filter(Visit.patient_id == visit.patient_id, Visit.status != "CANCELLED")
+        .order_by(Visit.visit_date.asc(), Visit.scheduled_start_utc.asc(), Visit.id.asc())
+        .all()
+    )
+    total = len(rows)
+    for idx, row in enumerate(rows, start=1):
+        if row.id == visit.id:
+            return idx, total
+    return 1, max(1, total)
+
+
+def ensure_visit_report_numbering(db: Session, visit: Visit, report: VisitReport) -> tuple[int, int]:
+    """Return saved (visit_number, visit_total) on report, computing & persisting once for legacy reports."""
+    if report.visit_number is not None and report.visit_total is not None:
+        return int(report.visit_number), int(report.visit_total)
+    v_num, v_tot = compute_visit_numbering(db, visit)
+    report.visit_number = v_num
+    report.visit_total = v_tot
+    db.commit()
+    db.refresh(report)
+    return v_num, v_tot
+
+
+def _serialize_visit(db: Session, v: Visit, include_pricing: bool = True) -> dict:
     patient = db.query(Patient).filter(Patient.id == v.patient_id).first()
     nurse = db.query(User).filter(User.id == v.nurse_id).first() if v.nurse_id else None
     patient_name = f"Patient #{v.patient_id}"
@@ -993,7 +1527,15 @@ def _serialize_visit(db: Session, v: Visit) -> dict:
             patient_name = care_client.get_patient(patient.care_patient_id).get("name", patient_name)
         except httpx.HTTPError:
             pass
-    return {
+    ev = db.query(VisitEvent).filter(VisitEvent.visit_id == v.id).first()
+    arrived_iso = ev.arrived_at.isoformat() if ev and ev.arrived_at else None
+    finished_iso = ev.finished_at.isoformat() if ev and ev.finished_at else None
+    actual_dur: int | None = None
+    if ev and ev.arrived_at and ev.finished_at:
+        a = ev.arrived_at if ev.arrived_at.tzinfo else ev.arrived_at.replace(tzinfo=timezone.utc)
+        f = ev.finished_at if ev.finished_at.tzinfo else ev.finished_at.replace(tzinfo=timezone.utc)
+        actual_dur = max(0, int((f - a).total_seconds() // 60))
+    out = {
         "id": v.id,
         "patient_id": v.patient_id,
         "patient_name": patient_name,
@@ -1004,14 +1546,49 @@ def _serialize_visit(db: Session, v: Visit) -> dict:
         "visit_date": v.visit_date,
         "visit_time": v.visit_time,
         "status": v.status,
+        "canonical_status": compute_canonical_visit_status(v),
         "nurse_accepted": v.nurse_accepted,
         "patient_accepted": v.patient_accepted,
         "change_reason": v.change_reason,
-        "price": v.price,
+        "arrived_at": arrived_iso,
+        "finished_at": finished_iso,
+        "actual_duration_minutes": actual_dur,
         "care_encounter_id": v.care_encounter_id,
+        "priority": getattr(v, "priority", "NORMAL") or "NORMAL",
+        "cover_needed": bool(getattr(v, "cover_needed", False)),
+        "needs_nurse": bool(getattr(v, "needs_nurse", False)),
+        "in_progress": bool(getattr(v, "in_progress", False)),
+        "assigned_at": v.assigned_at.isoformat() if getattr(v, "assigned_at", None) else None,
+        "first_visit_done": first_visit_done_for_patient(db, v.patient_id),
         "created_at": v.created_at.isoformat(),
         "updated_at": v.updated_at.isoformat(),
     }
+    if v.status == "COMPLETED":
+        rep_row = db.query(VisitReport).filter(VisitReport.visit_id == v.id).first()
+        if rep_row:
+            v_num, v_tot = ensure_visit_report_numbering(db, v, rep_row)
+            out["visit_number"] = v_num
+            out["visit_total"] = v_tot
+    if include_pricing:
+        all_extras = (
+            db.query(VisitExtraItem)
+            .filter(VisitExtraItem.visit_id == v.id, VisitExtraItem.status != "REJECTED")
+            .all()
+        )
+        extras_total = sum(it.total for it in all_extras if it.status in EXTRA_CONFIRMED_STATUSES)
+        has_extra = len(all_extras) > 0
+        has_pending = any(it.status in EXTRA_PENDING_STATUSES for it in all_extras)
+        visit_total = (v.price or 0) + extras_total
+        out["price"] = v.price
+        out["has_extra_charges"] = has_extra
+        out["extra_charges_pending"] = has_pending
+        out["extra_charges_total"] = extras_total
+        out["visit_total"] = visit_total
+        out["charges_status"] = getattr(v, "charges_status", "OPEN") or "OPEN"
+        out["charges_settled_at"] = (
+            v.charges_settled_at.isoformat() if getattr(v, "charges_settled_at", None) else None
+        )
+    return out
 
 
 class AssignNurseRequest(BaseModel):
@@ -1051,6 +1628,10 @@ def list_nurses(
     week_start = (today_d - timedelta(days=today_d.weekday())).isoformat()
     week_end = (today_d + timedelta(days=6 - today_d.weekday())).isoformat()
     today_s = today_d.isoformat()
+    profiles = {
+        p.nurse_id: p
+        for p in db.query(NurseProfile).filter(NurseProfile.nurse_id.in_([n.id for n in nurses])).all()
+    } if nurses else {}
     out = []
     for n in nurses:
         v_today = db.query(Visit).filter(Visit.nurse_id == n.id, Visit.visit_date == today_s, Visit.status != "CANCELLED").count()
@@ -1060,14 +1641,175 @@ def list_nurses(
             Visit.visit_date <= week_end,
             Visit.status != "CANCELLED",
         ).count()
+        prof = profiles.get(n.id)
         out.append({
             "id": n.id,
             "email": n.email,
             "full_name": n.full_name,
             "visits_today": v_today,
             "visits_this_week": v_week,
+            "profile": {
+                "service_zones": prof.service_zones if prof else [],
+                "city": prof.city if prof else "Mumbai",
+                "home_lat": prof.home_lat if prof else None,
+                "home_lng": prof.home_lng if prof else None,
+                "skills": prof.skills if prof else [],
+                "languages": prof.languages if prof else [],
+                "gender": prof.gender if prof else "",
+                "max_visits_per_day": prof.max_visits_per_day if prof else 6,
+                "is_active": prof.is_active if prof else True,
+                "work_phone": prof.work_phone if prof else None,
+                "share_phone_with_colleagues": True,
+                "profile_complete": bool(prof and prof.work_phone),
+                "phone_shared_consent_at": (
+                    prof.phone_shared_consent_at.isoformat()
+                    if prof and prof.phone_shared_consent_at
+                    else None
+                ),
+                "organization_id": prof.organization_id if prof else "default",
+            },
         })
     return out
+
+
+_INDIA_MOBILE_RE = re.compile(r"^[6-9]\d{9}$")
+
+
+def _normalize_india_mobile(raw: str | None, *, required: bool = False) -> str | None:
+    """Validate an Indian 10-digit mobile number (optional +91/91/0 prefix) and normalize to +91XXXXXXXXXX."""
+    if raw is None:
+        if required:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Work phone is required for nurses.",
+            )
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        if required:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Work phone is required for nurses.",
+            )
+        return None
+    # Reject letters or unexpected symbols
+    if re.search(r"[^0-9+\-\s()]", cleaned):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid Indian mobile number. Enter 10 digits (optional +91 prefix).",
+        )
+    digits = re.sub(r"\D", "", cleaned)
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if not _INDIA_MOBILE_RE.match(digits):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid Indian mobile number. Must be 10 digits starting with 6-9 (optional +91).",
+        )
+    return f"+91{digits}"
+
+
+def _mask_phone(phone: str | None) -> str:
+    if not phone:
+        return "(none)"
+    digits = re.sub(r"\D", "", phone)
+    if len(digits) < 4:
+        return "****"
+    return f"+91******{digits[-4:]}"
+
+
+class NurseProfileUpdateRequest(BaseModel):
+    service_zones: list[str] = []
+    city: str = "Mumbai"
+    home_lat: float | None = None
+    home_lng: float | None = None
+    skills: list[str] = []
+    languages: list[str] = []
+    gender: str = ""
+    max_visits_per_day: int = 6
+    is_active: bool = True
+    work_phone: str | None = None
+    share_phone_with_colleagues: bool | None = None
+    organization_id: str | None = None
+
+
+@app.put("/admin/nurses/{nurse_id}/profile")
+def admin_upsert_nurse_profile(
+    nurse_id: int,
+    body: NurseProfileUpdateRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: create or update a nurse's service zones, skills, languages, gender, capacity, and mandatory work phone."""
+    nurse = db.query(User).options(joinedload(User.role)).filter(User.id == nurse_id).first()
+    if not nurse or nurse.role.name != "nurse":
+        raise HTTPException(status_code=404, detail="Nurse not found")
+    normalized_phone = _normalize_india_mobile(body.work_phone, required=True)
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse_id).first()
+    if not prof:
+        prof = NurseProfile(nurse_id=nurse_id)
+        db.add(prof)
+    old_phone = prof.work_phone
+    prof.service_zones = [z.strip() for z in body.service_zones if z.strip()]
+    prof.city = (body.city or "Mumbai").strip()
+    prof.home_lat = body.home_lat
+    prof.home_lng = body.home_lng
+    prof.skills = [s.strip().lower() for s in body.skills if s.strip()]
+    prof.languages = [l.strip().lower() for l in body.languages if l.strip()]
+    prof.gender = (body.gender or "").strip().lower()
+    prof.max_visits_per_day = max(1, body.max_visits_per_day)
+    prof.is_active = body.is_active
+    prof.work_phone = normalized_phone
+    prof.share_phone_with_colleagues = True
+    if body.organization_id is not None and body.organization_id.strip():
+        prof.organization_id = body.organization_id.strip()
+    if old_phone != prof.work_phone:
+        notify_admins(
+            db,
+            f"Work phone updated for {nurse.full_name}: {_mask_phone(old_phone)} -> {_mask_phone(prof.work_phone)}.",
+        )
+    db.commit()
+    db.refresh(prof)
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        action="nurse_profile_updated",
+        user_id=admin.id,
+        resource=f"nurse:{nurse_id}",
+        details=f"city={prof.city}, zones={prof.service_zones}, skills={prof.skills}",
+        ip_address=ip,
+    )
+    if old_phone != prof.work_phone:
+        log_audit(
+            db,
+            action="nurse_phone_changed",
+            user_id=admin.id,
+            resource=f"nurse:{nurse_id}",
+            details=f"old={_mask_phone(old_phone)}, new={_mask_phone(prof.work_phone)}",
+            ip_address=ip,
+        )
+    return {
+        "nurse_id": nurse_id,
+        "service_zones": prof.service_zones,
+        "city": prof.city,
+        "home_lat": prof.home_lat,
+        "home_lng": prof.home_lng,
+        "skills": prof.skills,
+        "languages": prof.languages,
+        "gender": prof.gender,
+        "max_visits_per_day": prof.max_visits_per_day,
+        "is_active": prof.is_active,
+        "work_phone": prof.work_phone,
+        "share_phone_with_colleagues": True,
+        "profile_complete": bool(prof.work_phone),
+        "phone_shared_consent_at": (
+            prof.phone_shared_consent_at.isoformat() if prof.phone_shared_consent_at else None
+        ),
+        "organization_id": prof.organization_id,
+    }
 
 
 @app.get("/admin/patient-users")
@@ -1137,14 +1879,27 @@ def create_visits_from_plan(
     if not dates:
         raise HTTPException(status_code=400, detail="Approved plan has no visit dates")
 
+    ep = _get_or_create_open_episode(db, plan.patient_id)
+    acquire_patient_lock(db, plan.patient_id)
     created = []
     for d in dates:
+        d_str = str(d)
+        s_utc, _, e_buf_utc = compute_visit_window_utc(
+            d_str, "10:00 AM", settings.default_visit_duration_minutes
+        )
+        p_conflict = find_patient_conflict(db, plan.patient_id, s_utc, e_buf_utc)
+        if p_conflict:
+            raise_patient_conflict_409(db, "admin", p_conflict)
         v = Visit(
             patient_id=plan.patient_id,
             plan_id=plan.id,
+            care_episode_id=ep.id,
             nurse_id=None,
-            visit_date=str(d),
+            visit_date=d_str,
             visit_time="10:00 AM",
+            duration_minutes=settings.default_visit_duration_minutes,
+            scheduled_start_utc=s_utc,
+            scheduled_end_utc=e_buf_utc,
             status="UNASSIGNED",
             price=None,
         )
@@ -1196,18 +1951,56 @@ def assign_nurse(
     if patient.assigned_nurse_id == nurse.id and not unassigned:
         return {"patient_id": patient.id, "nurse_id": nurse.id, "proposed_count": 0, "already_assigned": True}
 
+    acquire_nurse_lock(db, nurse.id)
+    acquire_patient_lock(db, patient.id)
+
     patient.assigned_nurse_id = nurse.id
     now = datetime.now(timezone.utc)
     for v in unassigned:
+        s_utc, _, e_buf_utc = compute_visit_window_utc(
+            v.visit_date, v.visit_time, getattr(v, "duration_minutes", 60)
+        )
+        cv, cr = find_nurse_conflict(db, nurse.id, s_utc, e_buf_utc, exclude_visit_id=v.id)
+        if cv or cr:
+            raise_nurse_conflict_409(
+                db,
+                "admin",
+                nurse.id,
+                v.visit_date,
+                getattr(v, "duration_minutes", 60),
+                conflict_visit=cv,
+                conflict_care_req=cr,
+                exclude_visit_id=v.id,
+            )
+        raise_if_nurse_unavailable(
+            db, nurse.id, s_utc, e_buf_utc, "admin", v.visit_date, getattr(v, "duration_minutes", 60)
+        )
+        pv = find_patient_conflict(db, patient.id, s_utc, e_buf_utc, exclude_visit_id=v.id)
+        if pv:
+            raise_patient_conflict_409(db, "admin", pv)
+
+        old_nid = v.nurse_id
         v.nurse_id = nurse.id
+        v.needs_nurse = False
+        v.assigned_at = now
+        v.scheduled_start_utc = s_utc
+        v.scheduled_end_utc = e_buf_utc
         v.status = "PROPOSED"
         v.nurse_accepted = False
         v.patient_accepted = False
         v.updated_at = now
+        db.add(VisitAssignmentHistory(visit_id=v.id, from_nurse=old_nid, to_nurse=nurse.id, reason="Admin assigned nurse", mode="ADMIN"))
         _notify(db, nurse.id, f"New visit proposed on {v.visit_date} at {v.visit_time} (Patient #{patient.id}).")
         _notify(db, patient.patient_user_id, f"New visit proposed with {nurse.full_name} on {v.visit_date} at {v.visit_time}.")
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "NURSE_TIME_CONFLICT", "message": "Nurse schedule conflict detected."},
+        )
     log_audit(
         db,
         action="nurse_assigned",
@@ -1217,6 +2010,94 @@ def assign_nurse(
         ip_address=request.client.host if request.client else "",
     )
     return {"patient_id": patient.id, "nurse_id": nurse.id, "proposed_count": len(unassigned)}
+
+
+class BulkAssignVisitsRequest(BaseModel):
+    nurse_id: int
+    visit_ids: list[int]
+
+
+@app.post("/admin/visits/bulk-assign")
+def admin_bulk_assign_visits(
+    body: BulkAssignVisitsRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: bulk assign/reassign a nurse to a list of non-terminal visits with double-booking checks."""
+    nurse = db.query(User).options(joinedload(User.role)).filter(User.id == body.nurse_id).first()
+    if not nurse or nurse.role.name != "nurse":
+        raise HTTPException(status_code=400, detail="Selected user is not a nurse")
+    if not body.visit_ids:
+        return {"nurse_id": nurse.id, "assigned_count": 0}
+
+    acquire_nurse_lock(db, nurse.id)
+    visits = (
+        db.query(Visit)
+        .filter(Visit.id.in_(body.visit_ids))
+        .order_by(Visit.visit_date.asc(), Visit.id.asc())
+        .with_for_update()
+        .all()
+    )
+    if len(visits) != len(set(body.visit_ids)):
+        raise HTTPException(status_code=404, detail="One or more visits not found")
+
+    now = datetime.now(timezone.utc)
+    for v in visits:
+        if v.status in ("COMPLETED", "CANCELLED"):
+            raise HTTPException(status_code=409, detail=f"Visit #{v.id} is {v.status} and cannot be reassigned")
+        acquire_patient_lock(db, v.patient_id)
+        s_utc, _, e_buf_utc = compute_visit_window_utc(
+            v.visit_date, v.visit_time, getattr(v, "duration_minutes", 60)
+        )
+        cv, cr = find_nurse_conflict(db, nurse.id, s_utc, e_buf_utc, exclude_visit_id=v.id)
+        if cv or cr:
+            raise_nurse_conflict_409(
+                db,
+                "admin",
+                nurse.id,
+                v.visit_date,
+                getattr(v, "duration_minutes", 60),
+                conflict_visit=cv,
+                conflict_care_req=cr,
+                exclude_visit_id=v.id,
+            )
+        raise_if_nurse_unavailable(
+            db, nurse.id, s_utc, e_buf_utc, "admin", v.visit_date, getattr(v, "duration_minutes", 60)
+        )
+        pv = find_patient_conflict(db, v.patient_id, s_utc, e_buf_utc, exclude_visit_id=v.id)
+        if pv:
+            raise_patient_conflict_409(db, "admin", pv)
+        old_nid = v.nurse_id
+        v.nurse_id = nurse.id
+        v.needs_nurse = False
+        v.assigned_at = now
+        v.scheduled_start_utc = s_utc
+        v.scheduled_end_utc = e_buf_utc
+        v.status = "PROPOSED"
+        v.nurse_accepted = False
+        v.patient_accepted = False
+        v.updated_at = now
+        db.add(VisitAssignmentHistory(visit_id=v.id, from_nurse=old_nid, to_nurse=nurse.id, reason="Admin bulk assigned", mode="ADMIN"))
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "NURSE_TIME_CONFLICT", "message": "Nurse schedule conflict detected."},
+        )
+
+    log_audit(
+        db,
+        action="visits_bulk_assigned",
+        user_id=admin.id,
+        resource=f"nurse:{nurse.id}",
+        details=f"visit_ids={body.visit_ids}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"nurse_id": nurse.id, "assigned_count": len(visits)}
 
 
 @app.put("/admin/patients/{patient_id}/pricing")
@@ -1279,13 +2160,16 @@ def list_visits(
         query = query.filter(Visit.patient_id.in_(patient_ids))
     elif user.role.name == "family":
         consents = (
-            db.query(FamilyConsent.patient_id)
+            db.query(FamilyConsent)
             .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
             .all()
         )
         if not consents:
             raise HTTPException(status_code=403, detail="Family access has been revoked or not granted")
-        query = query.filter(Visit.patient_id.in_([c.patient_id for c in consents]))
+        allowed_pids = [c.patient_id for c in consents if c.can_view_visits]
+        if not allowed_pids:
+            raise HTTPException(status_code=403, detail="Family member does not have permission to view visits")
+        query = query.filter(Visit.patient_id.in_(allowed_pids))
     elif patient_id is not None:
         query = query.filter(Visit.patient_id == patient_id)
 
@@ -1335,6 +2219,33 @@ def accept_visit(
     if user.role.name == "patient" and visit.patient_accepted:
         return _serialize_visit(db, visit)
 
+    acquire_nurse_lock(db, visit.nurse_id)
+    acquire_patient_lock(db, visit.patient_id)
+    s_utc, _, e_buf_utc = compute_visit_window_utc(
+        visit.visit_date, visit.visit_time, getattr(visit, "duration_minutes", 60)
+    )
+    if visit.nurse_id:
+        cv, cr = find_nurse_conflict(db, visit.nurse_id, s_utc, e_buf_utc, exclude_visit_id=visit.id)
+        if cv or cr:
+            raise_nurse_conflict_409(
+                db,
+                user.role.name,
+                visit.nurse_id,
+                visit.visit_date,
+                getattr(visit, "duration_minutes", 60),
+                conflict_visit=cv,
+                conflict_care_req=cr,
+                exclude_visit_id=visit.id,
+            )
+        raise_if_nurse_unavailable(
+            db, visit.nurse_id, s_utc, e_buf_utc, user.role.name, visit.visit_date, getattr(visit, "duration_minutes", 60)
+        )
+    pv = find_patient_conflict(db, visit.patient_id, s_utc, e_buf_utc, exclude_visit_id=visit.id)
+    if pv:
+        raise_patient_conflict_409(db, user.role.name, pv)
+    visit.scheduled_start_utc = s_utc
+    visit.scheduled_end_utc = e_buf_utc
+
     if user.role.name == "nurse":
         visit.nurse_accepted = True
         other_user_id = patient.patient_user_id
@@ -1344,14 +2255,39 @@ def accept_visit(
 
     if visit.nurse_accepted and visit.patient_accepted:
         visit.status = "CONFIRMED"
-        _notify(db, visit.nurse_id, f"Visit on {visit.visit_date} at {visit.visit_time} is CONFIRMED.")
-        _notify(db, patient.patient_user_id, f"Visit on {visit.visit_date} at {visit.visit_time} is CONFIRMED.")
+        try:
+            _dt = datetime.strptime(visit.visit_date[:10], "%Y-%m-%d")
+            _friendly_date = f"{_dt.strftime('%a')} {_dt.day} {_dt.strftime('%b')}"
+        except ValueError:
+            _friendly_date = visit.visit_date
+        if user.role.name == "patient":
+            _pat_name = f"Patient #{patient.id}"
+            try:
+                _pat_name = care_client.get_patient(patient.care_patient_id).get("name", _pat_name)
+            except httpx.HTTPError:
+                pass
+            _notify(
+                db,
+                visit.nurse_id,
+                f"Patient {_pat_name} accepted the visit on {_friendly_date} · {visit.visit_time}",
+            )
+            _notify(db, patient.patient_user_id, f"Visit on {_friendly_date} · {visit.visit_time} is CONFIRMED.")
+        else:
+            _notify(db, visit.nurse_id, f"Visit on {_friendly_date} · {visit.visit_time} is CONFIRMED.")
+            _notify(db, patient.patient_user_id, f"Visit on {_friendly_date} · {visit.visit_time} is CONFIRMED.")
     else:
         visit.status = "NURSE_ACCEPTED" if user.role.name == "nurse" else "PATIENT_ACCEPTED"
         _notify(db, other_user_id, f"{user.role.name.title()} accepted visit on {visit.visit_date} at {visit.visit_time}.")
 
     visit.updated_at = datetime.now(timezone.utc)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "NURSE_TIME_CONFLICT", "message": "Nurse schedule conflict detected."},
+        )
     db.refresh(visit)
 
     log_audit(
@@ -1412,8 +2348,39 @@ def propose_visit_time(
                 detail="Another visit for this plan is already scheduled on that date",
             )
 
+    acquire_nurse_lock(db, visit.nurse_id)
+    acquire_patient_lock(db, visit.patient_id)
+    try:
+        s_utc, _, e_buf_utc = compute_visit_window_utc(
+            new_date, new_time, getattr(visit, "duration_minutes", 60)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if visit.nurse_id:
+        cv, cr = find_nurse_conflict(db, visit.nurse_id, s_utc, e_buf_utc, exclude_visit_id=visit.id)
+        if cv or cr:
+            raise_nurse_conflict_409(
+                db,
+                user.role.name,
+                visit.nurse_id,
+                new_date,
+                getattr(visit, "duration_minutes", 60),
+                conflict_visit=cv,
+                conflict_care_req=cr,
+                exclude_visit_id=visit.id,
+            )
+        raise_if_nurse_unavailable(
+            db, visit.nurse_id, s_utc, e_buf_utc, user.role.name, new_date, getattr(visit, "duration_minutes", 60)
+        )
+    pv = find_patient_conflict(db, visit.patient_id, s_utc, e_buf_utc, exclude_visit_id=visit.id)
+    if pv:
+        raise_patient_conflict_409(db, user.role.name, pv)
+
     visit.visit_date = new_date
     visit.visit_time = new_time
+    visit.scheduled_start_utc = s_utc
+    visit.scheduled_end_utc = e_buf_utc
     visit.change_reason = new_reason
     visit.nurse_accepted = False
     visit.patient_accepted = False
@@ -1427,7 +2394,14 @@ def propose_visit_time(
         f"{user.role.name.title()} proposed new time {visit.visit_date} {visit.visit_time} ({visit.change_reason}).",
     )
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "NURSE_TIME_CONFLICT", "message": "Nurse schedule conflict detected."},
+        )
     db.refresh(visit)
 
     log_audit(
@@ -1439,6 +2413,63 @@ def propose_visit_time(
         ip_address=request.client.host if request.client else "",
     )
     return _serialize_visit(db, visit)
+
+
+def _run_schedule_check(
+    db: Session,
+    nurse_id: int,
+    start_iso: str,
+    duration_minutes: int,
+    caller_role: str,
+) -> dict:
+    try:
+        s_dt = datetime.fromisoformat(start_iso.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="start must be an ISO datetime string")
+    if s_dt.tzinfo is None:
+        from app.schedule_util import IST
+        s_dt = s_dt.replace(tzinfo=IST)
+    s_utc = s_dt.astimezone(timezone.utc)
+    e_buf_utc = s_utc + timedelta(minutes=duration_minutes + settings.travel_buffer_minutes)
+    visit_date = s_dt.date().isoformat()
+    cv, cr = find_nurse_conflict(db, nurse_id, s_utc, e_buf_utc)
+    suggested = compute_suggested_slots(db, nurse_id, visit_date, duration_minutes)
+    if not cv and not cr:
+        return {"available": True, "conflict": None, "suggested_slots": suggested}
+    conflict_info: dict = {"code": "NURSE_TIME_CONFLICT"}
+    if caller_role in ("nurse", "admin"):
+        if cv:
+            conflict_info.update(
+                {"conflicting_visit_id": cv.id, "visit_date": cv.visit_date, "visit_time": cv.visit_time}
+            )
+        elif cr:
+            conflict_info.update(
+                {"conflicting_care_request_id": cr.id, "start_date": cr.start_date, "care_type": cr.care_type}
+            )
+    return {"available": False, "conflict": conflict_info, "suggested_slots": suggested}
+
+
+@app.get("/nurse/schedule-check")
+def nurse_schedule_check(
+    start: str,
+    duration: int = 60,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Nurse-only pre-check for schedule conflicts."""
+    return _run_schedule_check(db, user.id, start, duration, "nurse")
+
+
+@app.get("/admin/schedule-check")
+def admin_schedule_check(
+    nurse_id: int,
+    start: str,
+    duration: int = 60,
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only pre-check for nurse schedule conflicts."""
+    return _run_schedule_check(db, nurse_id, start, duration, "admin")
 
 
 @app.get("/notifications")
@@ -1749,6 +2780,122 @@ def _validate_vitals(
     return unit
 
 
+def _persist_visit_report_submission(
+    db: Session,
+    visit: Visit,
+    patient: Patient,
+    user: User,
+    request: Request,
+    cleaned: dict,
+    temp_unit: str,
+    notes: str,
+    internal_notes: str,
+    photo_payloads: list[tuple[str, bytes]],
+    note_lines: list[str],
+) -> dict:
+    now = datetime.now(timezone.utc)
+    v_num, v_tot = compute_visit_numbering(db, visit)
+    snapshot = build_snapshot_payload(db, visit, patient, cleaned, temp_unit, notes, internal_notes)
+    pdf_bytes = generate_snapshot_pdf_bytes(
+        visit, patient, user.full_name, snapshot, visit_number=v_num, visit_total=v_tot
+    )
+
+    sync_status = "SYNCED"
+    sync_attempts = 1
+    last_sync_error = ""
+    obs_ids: list[str] = []
+    photo_ids: list[str] = []
+    note_id: str | None = None
+    pdf_id: str | None = None
+
+    try:
+        enc_id, obs_ids, photo_ids, note_id, pdf_id = push_report_to_care_with_retry(
+            patient=patient,
+            visit=visit,
+            cleaned=cleaned,
+            temp_unit=temp_unit,
+            photo_payloads=photo_payloads,
+            note_lines=note_lines,
+            pdf_bytes=pdf_bytes,
+            version=1,
+            create_observations=True,
+        )
+        visit.care_encounter_id = enc_id
+    except httpx.HTTPError as exc:
+        sync_status = "PENDING"
+        last_sync_error = str(exc)[:500]
+
+    report = VisitReport(
+        visit_id=visit.id,
+        care_encounter_id=visit.care_encounter_id or "",
+        care_observation_ids=json.dumps(obs_ids),
+        care_photo_ids=json.dumps(photo_ids),
+        care_note_id=note_id,
+        care_pdf_id=pdf_id,
+        submitted_by=user.id,
+        version=1,
+        visit_number=v_num,
+        visit_total=v_tot,
+        sync_status=sync_status,
+        sync_attempts=sync_attempts,
+        last_sync_error=last_sync_error,
+        report_json=json.dumps(snapshot),
+    )
+    db.add(report)
+    db.flush()
+
+    ver = VisitReportVersion(
+        visit_report_id=report.id,
+        visit_id=visit.id,
+        version=1,
+        snapshot_json=json.dumps(snapshot),
+        care_encounter_id=report.care_encounter_id,
+        care_observation_ids=report.care_observation_ids,
+        care_photo_ids=report.care_photo_ids,
+        care_note_id=note_id,
+        care_pdf_id=pdf_id,
+        submitted_by=user.id,
+        edit_reason="",
+    )
+    db.add(ver)
+
+    visit.status = "COMPLETED"
+    visit.completed_at = now
+    visit.updated_at = now
+    _maybe_close_episode(db, visit.care_episode_id)
+    notify_report_distribution(db, patient, visit, is_edit=False)
+    db.commit()
+    db.refresh(report)
+
+    try:
+        curr_payload = _build_report_from_care(db, visit, patient, report)
+        prev_payload = _get_previous_report_for_visit(db, visit, patient)
+        evaluate_visit_report_alerts(db, visit=visit, current_report=curr_payload, previous_report=prev_payload)
+    except Exception:
+        pass
+
+    log_audit(
+        db,
+        action="visit_report_submitted",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"version=1, fields={','.join(sorted(cleaned.keys()))}, sync_status={sync_status}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": report.id,
+        "visit_id": visit.id,
+        "status": visit.status,
+        "version": report.version,
+        "sync_status": report.sync_status,
+        "care_encounter_id": report.care_encounter_id,
+        "care_observation_ids": obs_ids,
+        "care_photo_ids": photo_ids,
+        "care_note_id": note_id,
+        "care_pdf_id": pdf_id,
+    }
+
+
 def _save_visit_report(
     db: Session,
     visit_id: int,
@@ -1764,6 +2911,7 @@ def _save_visit_report(
     temperature_unit: str,
     notes: str,
     photo_payloads: list[tuple[str, bytes]],
+    internal_notes: str = "",
 ) -> dict:
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit:
@@ -1780,142 +2928,29 @@ def _save_visit_report(
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
 
-    ucum_temp = {"code": "[degF]", "display": "°F"} if temp_unit == "F" else {"code": "Cel", "display": "°C"}
-
-    try:
-        if not visit.care_encounter_id:
-            enc = care_client.create_encounter(patient.care_patient_id)
-            visit.care_encounter_id = str(enc["id"])
-            db.commit()
-
-        now_iso = datetime.now(timezone.utc).isoformat()
-        vital_cat = {
-            "system": "http://terminology.hl7.org/CodeSystem/observation-category",
-            "code": "vital-signs",
-            "display": "Vital Signs",
-        }
-        obs_specs = [
-            {
-                "encounter": visit.care_encounter_id,
-                "status": "final",
-                "category": vital_cat,
-                "main_code": {"system": "http://loinc.org", "code": "85354-9", "display": "Blood pressure panel"},
-                "effective_datetime": now_iso,
-                "value_type": "string",
-                "value": {"value": f"{bp_systolic}/{bp_diastolic} mmHg"},
-                "component": [
-                    {
-                        "code": {"system": "http://loinc.org", "code": "8480-6", "display": "Systolic blood pressure"},
-                        "value": {"value": str(bp_systolic), "unit": {"system": "http://unitsofmeasure.org", "code": "mm[Hg]", "display": "mmHg"}},
-                    },
-                    {
-                        "code": {"system": "http://loinc.org", "code": "8462-4", "display": "Diastolic blood pressure"},
-                        "value": {"value": str(bp_diastolic), "unit": {"system": "http://unitsofmeasure.org", "code": "mm[Hg]", "display": "mmHg"}},
-                    },
-                ],
-            },
-            {
-                "encounter": visit.care_encounter_id,
-                "status": "final",
-                "category": vital_cat,
-                "main_code": {"system": "http://loinc.org", "code": "8867-4", "display": "Heart rate"},
-                "effective_datetime": now_iso,
-                "value_type": "quantity",
-                "value": {"value": str(pulse), "unit": {"system": "http://unitsofmeasure.org", "code": "/min", "display": "bpm"}},
-            },
-            {
-                "encounter": visit.care_encounter_id,
-                "status": "final",
-                "category": vital_cat,
-                "main_code": {"system": "http://loinc.org", "code": "29463-7", "display": "Body Weight"},
-                "effective_datetime": now_iso,
-                "value_type": "quantity",
-                "value": {"value": str(weight), "unit": {"system": "http://unitsofmeasure.org", "code": "kg", "display": "kg"}},
-            },
-            {
-                "encounter": visit.care_encounter_id,
-                "status": "final",
-                "category": vital_cat,
-                "main_code": {"system": "http://loinc.org", "code": "2339-0", "display": "Glucose [Mass/volume] in Blood"},
-                "effective_datetime": now_iso,
-                "value_type": "quantity",
-                "value": {"value": str(blood_sugar), "unit": {"system": "http://unitsofmeasure.org", "code": "mg/dL", "display": "mg/dL"}},
-            },
-            {
-                "encounter": visit.care_encounter_id,
-                "status": "final",
-                "category": vital_cat,
-                "main_code": {"system": "http://loinc.org", "code": "59408-5", "display": "Oxygen saturation in Arterial blood by Pulse oximetry"},
-                "effective_datetime": now_iso,
-                "value_type": "quantity",
-                "value": {"value": str(spo2), "unit": {"system": "http://unitsofmeasure.org", "code": "%", "display": "%"}},
-            },
-            {
-                "encounter": visit.care_encounter_id,
-                "status": "final",
-                "category": vital_cat,
-                "main_code": {"system": "http://loinc.org", "code": "8310-5", "display": "Body temperature"},
-                "effective_datetime": now_iso,
-                "value_type": "quantity",
-                "value": {"value": str(temperature), "unit": {"system": "http://unitsofmeasure.org", **ucum_temp}},
-            },
-        ]
-
-        obs_ids = [str(care_client.create_observation(patient.care_patient_id, spec)["id"]) for spec in obs_specs]
-        photo_ids = [
-            str(care_client.upload_visit_photo(patient.care_patient_id, fname, raw)["id"])
-            for fname, raw in photo_payloads
-        ]
-        note_id = None
-        if notes.strip():
-            note_id = str(care_client.upload_visit_note(patient.care_patient_id, visit.id, notes.strip())["id"])
-    except httpx.HTTPError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed saving visit report to CARE: {exc}",
-        )
-
-    now = datetime.now(timezone.utc)
-    report = VisitReport(
-        visit_id=visit.id,
-        care_encounter_id=visit.care_encounter_id,
-        care_observation_ids=json.dumps(obs_ids),
-        care_photo_ids=json.dumps(photo_ids),
-        care_note_id=note_id,
-        submitted_by=user.id,
-    )
-    db.add(report)
-    visit.status = "COMPLETED"
-    visit.completed_at = now
-    visit.updated_at = now
-    _notify(db, patient.patient_user_id, f"Visit on {visit.visit_date} is COMPLETED. Report is available.")
-    db.commit()
-    db.refresh(report)
-
-    try:
-        curr_payload = _build_report_from_care(db, visit, patient, report)
-        prev_payload = _get_previous_report_for_visit(db, visit, patient)
-        evaluate_visit_report_alerts(db, visit=visit, current_report=curr_payload, previous_report=prev_payload)
-    except Exception:
-        pass
-
-    log_audit(
-        db,
-        action="visit_report_submitted",
-        user_id=user.id,
-        resource=f"visit:{visit.id}",
-        details=f"care_encounter_id={visit.care_encounter_id}, obs={len(obs_ids)}, photos={len(photo_ids)}",
-        ip_address=request.client.host if request.client else "",
-    )
-    return {
-        "id": report.id,
-        "visit_id": visit.id,
-        "status": visit.status,
-        "care_encounter_id": report.care_encounter_id,
-        "care_observation_ids": obs_ids,
-        "care_photo_ids": photo_ids,
-        "care_note_id": note_id,
+    cleaned = {
+        "bp_systolic": bp_systolic,
+        "bp_diastolic": bp_diastolic,
+        "pulse": pulse,
+        "weight": weight,
+        "blood_sugar": blood_sugar,
+        "spo2": spo2,
+        "temperature": temperature,
     }
+    note_lines = [notes.strip()] if notes.strip() else []
+    return _persist_visit_report_submission(
+        db=db,
+        visit=visit,
+        patient=patient,
+        user=user,
+        request=request,
+        cleaned=cleaned,
+        temp_unit=temp_unit,
+        notes=notes,
+        internal_notes=internal_notes,
+        photo_payloads=photo_payloads,
+        note_lines=note_lines,
+    )
 
 
 class PhotoBase64Item(BaseModel):
@@ -1934,44 +2969,54 @@ class SubmitReportJsonRequest(BaseModel):
     temperature: float | None = None
     temperature_unit: str = "F"
     notes: str = ""
+    internal_notes: str = ""
     answers: dict | None = None
     photos: list[PhotoBase64Item] = []
 
 
-def _validate_and_save_dynamic_report(
-    db: Session,
-    visit_id: int,
-    user: User,
-    request: Request,
-    answers: dict,
-    temperature_unit: str,
-    notes: str,
-    photo_payloads: list[tuple[str, bytes]],
-) -> dict:
-    visit = db.query(Visit).filter(Visit.id == visit_id).first()
-    if not visit:
-        raise HTTPException(status_code=404, detail="Visit not found")
-    if visit.nurse_id != user.id:
-        raise HTTPException(status_code=403, detail="Only the assigned nurse can submit this visit report")
-    if visit.status != "CONFIRMED":
-        raise HTTPException(status_code=400, detail="Visit must be CONFIRMED before submitting a report")
+class EditReportRequest(BaseModel):
+    edit_reason: str
+    bp_systolic: int | None = None
+    bp_diastolic: int | None = None
+    pulse: int | None = None
+    weight: float | None = None
+    blood_sugar: float | None = None
+    spo2: int | None = None
+    temperature: float | None = None
+    temperature_unit: str = "F"
+    notes: str | None = None
+    internal_notes: str | None = None
+    answers: dict | None = None
+    photos: list[PhotoBase64Item] = []
 
-    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
-    if not patient:
-        raise HTTPException(status_code=404, detail="Patient not found")
 
+def _validate_dynamic_answers(
+    db: Session, patient: Patient, answers: dict, temperature_unit: str
+) -> tuple[dict, str, list[dict]]:
     _, fields = get_combined_fields_for_patient(db, patient)
     temp_unit = (temperature_unit or "F").strip().upper().lstrip("°")
     if temp_unit not in ("F", "C"):
         raise HTTPException(status_code=400, detail="Temperature unit must be F or C")
+
+    def _condition_met(f: dict, cur: dict) -> bool:
+        cond = f.get("show_if")
+        if not cond:
+            return True
+        target_val = cur.get(cond.get("key"), answers.get(cond.get("key")))
+        op = cond.get("op", "eq")
+        if op == "eq":
+            return str(target_val).strip().lower() == str(cond.get("value")).strip().lower()
+        return True
 
     cleaned: dict = {}
     for f in fields:
         key = f["key"]
         label = f["label"]
         ftype = f["type"]
+        if not _condition_met(f, cleaned):
+            continue
         val = answers.get(key)
-        is_empty = val is None or str(val).strip() == ""
+        is_empty = val is None or (isinstance(val, list) and len(val) == 0) or (not isinstance(val, list) and str(val).strip() == "")
         if f.get("required") and is_empty:
             raise HTTPException(status_code=400, detail=f"{label} is required")
         if is_empty:
@@ -2000,156 +3045,82 @@ def _validate_and_save_dynamic_report(
             if sval not in ("yes", "no"):
                 raise HTTPException(status_code=400, detail=f"{label} must be yes or no")
             cleaned[key] = sval
-        elif ftype == "choice":
+        elif ftype == "checklist":
+            if isinstance(val, bool):
+                cleaned[key] = "yes" if val else "no"
+            else:
+                sval = str(val).strip().lower()
+                if sval not in ("yes", "no", "true", "false"):
+                    raise HTTPException(status_code=400, detail=f"{label} must be yes/no or true/false")
+                cleaned[key] = "yes" if sval in ("yes", "true") else "no"
+        elif ftype in ("choice", "single_select"):
             sval = str(val).strip()
             choices = f.get("choices") or []
             if sval not in choices:
                 raise HTTPException(status_code=400, detail=f"{label} must be one of: {', '.join(choices)}")
             cleaned[key] = sval
+        elif ftype == "multi_select":
+            vals = val if isinstance(val, list) else [x.strip() for x in str(val).split(",") if x.strip()]
+            choices = set(f.get("choices") or [])
+            for item in vals:
+                if choices and str(item) not in choices:
+                    raise HTTPException(status_code=400, detail=f"{label} has invalid choice: {item}")
+            cleaned[key] = [str(x) for x in vals]
         else:
             cleaned[key] = str(val).strip()
 
     if "bp_systolic" in cleaned and "bp_diastolic" in cleaned:
         if cleaned["bp_diastolic"] >= cleaned["bp_systolic"]:
             raise HTTPException(status_code=400, detail="BP diastolic must be lower than BP systolic")
+    return cleaned, temp_unit, fields
 
-    ucum_temp = {"code": "[degF]", "display": "°F"} if temp_unit == "F" else {"code": "Cel", "display": "°C"}
+
+def _validate_and_save_dynamic_report(
+    db: Session,
+    visit_id: int,
+    user: User,
+    request: Request,
+    answers: dict,
+    temperature_unit: str,
+    notes: str,
+    photo_payloads: list[tuple[str, bytes]],
+    internal_notes: str = "",
+) -> dict:
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the assigned nurse can submit this visit report")
+    if visit.status != "CONFIRMED":
+        raise HTTPException(status_code=400, detail="Visit must be CONFIRMED before submitting a report")
+
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    cleaned, temp_unit, fields = _validate_dynamic_answers(db, patient, answers, temperature_unit)
     standard_keys = {"bp_systolic", "bp_diastolic", "pulse", "temperature", "spo2", "weight", "blood_sugar"}
+    note_lines = []
+    for f in fields:
+        k = f["key"]
+        if k not in standard_keys and k in cleaned and f.get("visibility", "shared") != "internal":
+            note_lines.append(f"ANS|{k}|{f['label']}: {cleaned[k]}")
+    if notes.strip():
+        note_lines.append(f"NOTE: {notes.strip()}")
 
-    try:
-        if not visit.care_encounter_id:
-            enc = care_client.create_encounter(patient.care_patient_id)
-            visit.care_encounter_id = str(enc["id"])
-            db.commit()
-
-        now_iso = datetime.now(timezone.utc).isoformat()
-        vital_cat = {
-            "system": "http://terminology.hl7.org/CodeSystem/observation-category",
-            "code": "vital-signs",
-            "display": "Vital Signs",
-        }
-        obs_specs = []
-        if "bp_systolic" in cleaned and "bp_diastolic" in cleaned:
-            obs_specs.append(
-                {
-                    "encounter": visit.care_encounter_id,
-                    "status": "final",
-                    "category": vital_cat,
-                    "main_code": {"system": "http://loinc.org", "code": "85354-9", "display": "Blood pressure panel"},
-                    "effective_datetime": now_iso,
-                    "value_type": "string",
-                    "value": {"value": f"{cleaned['bp_systolic']}/{cleaned['bp_diastolic']} mmHg"},
-                    "component": [
-                        {
-                            "code": {"system": "http://loinc.org", "code": "8480-6", "display": "Systolic blood pressure"},
-                            "value": {"value": str(cleaned["bp_systolic"]), "unit": {"system": "http://unitsofmeasure.org", "code": "mm[Hg]", "display": "mmHg"}},
-                        },
-                        {
-                            "code": {"system": "http://loinc.org", "code": "8462-4", "display": "Diastolic blood pressure"},
-                            "value": {"value": str(cleaned["bp_diastolic"]), "unit": {"system": "http://unitsofmeasure.org", "code": "mm[Hg]", "display": "mmHg"}},
-                        },
-                    ],
-                }
-            )
-        if "pulse" in cleaned:
-            obs_specs.append({
-                "encounter": visit.care_encounter_id, "status": "final", "category": vital_cat,
-                "main_code": {"system": "http://loinc.org", "code": "8867-4", "display": "Heart rate"},
-                "effective_datetime": now_iso, "value_type": "quantity",
-                "value": {"value": str(cleaned["pulse"]), "unit": {"system": "http://unitsofmeasure.org", "code": "/min", "display": "bpm"}},
-            })
-        if "weight" in cleaned:
-            obs_specs.append({
-                "encounter": visit.care_encounter_id, "status": "final", "category": vital_cat,
-                "main_code": {"system": "http://loinc.org", "code": "29463-7", "display": "Body Weight"},
-                "effective_datetime": now_iso, "value_type": "quantity",
-                "value": {"value": str(cleaned["weight"]), "unit": {"system": "http://unitsofmeasure.org", "code": "kg", "display": "kg"}},
-            })
-        if "blood_sugar" in cleaned:
-            obs_specs.append({
-                "encounter": visit.care_encounter_id, "status": "final", "category": vital_cat,
-                "main_code": {"system": "http://loinc.org", "code": "2339-0", "display": "Glucose [Mass/volume] in Blood"},
-                "effective_datetime": now_iso, "value_type": "quantity",
-                "value": {"value": str(cleaned["blood_sugar"]), "unit": {"system": "http://unitsofmeasure.org", "code": "mg/dL", "display": "mg/dL"}},
-            })
-        if "spo2" in cleaned:
-            obs_specs.append({
-                "encounter": visit.care_encounter_id, "status": "final", "category": vital_cat,
-                "main_code": {"system": "http://loinc.org", "code": "59408-5", "display": "Oxygen saturation in Arterial blood by Pulse oximetry"},
-                "effective_datetime": now_iso, "value_type": "quantity",
-                "value": {"value": str(cleaned["spo2"]), "unit": {"system": "http://unitsofmeasure.org", "code": "%", "display": "%"}},
-            })
-        if "temperature" in cleaned:
-            obs_specs.append({
-                "encounter": visit.care_encounter_id, "status": "final", "category": vital_cat,
-                "main_code": {"system": "http://loinc.org", "code": "8310-5", "display": "Body temperature"},
-                "effective_datetime": now_iso, "value_type": "quantity",
-                "value": {"value": str(cleaned["temperature"]), "unit": {"system": "http://unitsofmeasure.org", **ucum_temp}},
-            })
-
-        obs_ids = [str(care_client.create_observation(patient.care_patient_id, spec)["id"]) for spec in obs_specs]
-        photo_ids = [
-            str(care_client.upload_visit_photo(patient.care_patient_id, fname, raw)["id"])
-            for fname, raw in photo_payloads
-        ]
-
-        note_lines = []
-        for f in fields:
-            k = f["key"]
-            if k not in standard_keys and k in cleaned:
-                note_lines.append(f"ANS|{k}|{f['label']}: {cleaned[k]}")
-        if notes.strip():
-            note_lines.append(f"NOTE: {notes.strip()}")
-        note_id = None
-        if note_lines:
-            note_id = str(care_client.upload_visit_note(patient.care_patient_id, visit.id, "\n".join(note_lines))["id"])
-    except httpx.HTTPError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed saving visit report to CARE: {exc}",
-        )
-
-    now = datetime.now(timezone.utc)
-    report = VisitReport(
-        visit_id=visit.id,
-        care_encounter_id=visit.care_encounter_id,
-        care_observation_ids=json.dumps(obs_ids),
-        care_photo_ids=json.dumps(photo_ids),
-        care_note_id=note_id,
-        submitted_by=user.id,
+    return _persist_visit_report_submission(
+        db=db,
+        visit=visit,
+        patient=patient,
+        user=user,
+        request=request,
+        cleaned=cleaned,
+        temp_unit=temp_unit,
+        notes=notes,
+        internal_notes=internal_notes,
+        photo_payloads=photo_payloads,
+        note_lines=note_lines,
     )
-    db.add(report)
-    visit.status = "COMPLETED"
-    visit.completed_at = now
-    visit.updated_at = now
-    _notify(db, patient.patient_user_id, f"Visit on {visit.visit_date} is COMPLETED. Report is available.")
-    db.commit()
-    db.refresh(report)
-
-    try:
-        curr_payload = _build_report_from_care(db, visit, patient, report)
-        prev_payload = _get_previous_report_for_visit(db, visit, patient)
-        evaluate_visit_report_alerts(db, visit=visit, current_report=curr_payload, previous_report=prev_payload)
-    except Exception:
-        pass
-
-    log_audit(
-        db,
-        action="visit_report_submitted",
-        user_id=user.id,
-        resource=f"visit:{visit.id}",
-        details=f"care_encounter_id={visit.care_encounter_id}, obs={len(obs_ids)}, photos={len(photo_ids)}",
-        ip_address=request.client.host if request.client else "",
-    )
-    return {
-        "id": report.id,
-        "visit_id": visit.id,
-        "status": visit.status,
-        "care_encounter_id": report.care_encounter_id,
-        "care_observation_ids": obs_ids,
-        "care_photo_ids": photo_ids,
-        "care_note_id": note_id,
-    }
 
 
 @app.post("/visits/{visit_id}/report-json", status_code=status.HTTP_201_CREATED)
@@ -2188,6 +3159,7 @@ def submit_visit_report_json(
             temperature_unit=body.temperature_unit,
             notes=body.notes,
             photo_payloads=photo_payloads,
+            internal_notes=body.internal_notes,
         )
 
     if None in (
@@ -2216,7 +3188,312 @@ def submit_visit_report_json(
         temperature_unit=body.temperature_unit,
         notes=body.notes,
         photo_payloads=photo_payloads,
+        internal_notes=body.internal_notes,
     )
+
+
+def _edit_existing_visit_report(
+    db: Session,
+    visit_id: int,
+    body: EditReportRequest,
+    user: User,
+    request: Request,
+    is_admin: bool,
+) -> dict:
+    reason = (body.edit_reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="edit_reason is required when editing a report")
+
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if not is_admin and visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the assigned nurse can edit this visit report")
+    if visit.status != "COMPLETED":
+        raise HTTPException(status_code=400, detail="Only COMPLETED visit reports can be edited")
+
+    report = db.query(VisitReport).filter(VisitReport.visit_id == visit.id).with_for_update().first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Visit report not found")
+
+    now = datetime.now(timezone.utc)
+    if not is_admin:
+        created_at = report.created_at
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        deadline = created_at + timedelta(hours=settings.report_edit_window_hours)
+        if now > deadline:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "EDIT_WINDOW_CLOSED",
+                    "message": f"Report edit window ({settings.report_edit_window_hours}h) has closed. Contact admin to edit.",
+                },
+            )
+
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    prev_snapshot = {}
+    try:
+        prev_snapshot = json.loads(report.report_json or "{}")
+    except json.JSONDecodeError:
+        prev_snapshot = {}
+    prev_cleaned = dict(prev_snapshot.get("cleaned") or {})
+
+    if body.answers is not None:
+        merged_answers = {**prev_cleaned, **body.answers}
+        cleaned, temp_unit, fields = _validate_dynamic_answers(
+            db, patient, merged_answers, body.temperature_unit or prev_snapshot.get("temperature_unit", "F")
+        )
+    else:
+        bp_sys = body.bp_systolic if body.bp_systolic is not None else prev_cleaned.get("bp_systolic")
+        bp_dia = body.bp_diastolic if body.bp_diastolic is not None else prev_cleaned.get("bp_diastolic")
+        pulse = body.pulse if body.pulse is not None else prev_cleaned.get("pulse")
+        weight = body.weight if body.weight is not None else prev_cleaned.get("weight")
+        blood_sugar = body.blood_sugar if body.blood_sugar is not None else prev_cleaned.get("blood_sugar")
+        spo2 = body.spo2 if body.spo2 is not None else prev_cleaned.get("spo2")
+        temperature = body.temperature if body.temperature is not None else prev_cleaned.get("temperature")
+        temp_unit = body.temperature_unit or prev_snapshot.get("temperature_unit", "F")
+        if None in (bp_sys, bp_dia, pulse, weight, blood_sugar, spo2, temperature):
+            raise HTTPException(status_code=400, detail="All vital signs are required")
+        temp_unit = _validate_vitals(bp_sys, bp_dia, pulse, weight, blood_sugar, spo2, temperature, temp_unit)
+        cleaned = {
+            "bp_systolic": bp_sys,
+            "bp_diastolic": bp_dia,
+            "pulse": pulse,
+            "weight": weight,
+            "blood_sugar": blood_sugar,
+            "spo2": spo2,
+            "temperature": temperature,
+        }
+        _, fields = get_combined_fields_for_patient(db, patient)
+
+    notes = body.notes if body.notes is not None else prev_snapshot.get("notes", "")
+    internal_notes = (
+        body.internal_notes if body.internal_notes is not None else prev_snapshot.get("internal_notes", "")
+    )
+    new_snapshot = build_snapshot_payload(db, visit, patient, cleaned, temp_unit, notes, internal_notes)
+
+    photo_payloads: list[tuple[str, bytes]] = []
+    for p in body.photos:
+        mime = (p.content_type or "").lower()
+        if mime not in ALLOWED_PHOTO_MIME:
+            raise HTTPException(status_code=400, detail="Photos must be JPG, PNG, or WEBP")
+        raw = base64.b64decode(p.data_base64)
+        if len(raw) > MAX_PHOTO_BYTES:
+            raise HTTPException(status_code=413, detail="Each photo must be 5 MB or less")
+        if raw:
+            photo_payloads.append((Path(p.file_name or "photo.jpg").name, raw))
+
+    new_version = (report.version or 1) + 1
+    pdf_bytes = generate_snapshot_pdf_bytes(visit, patient, user.full_name, new_snapshot)
+
+    standard_keys = {"bp_systolic", "bp_diastolic", "pulse", "temperature", "spo2", "weight", "blood_sugar"}
+    note_lines = []
+    for f in fields:
+        k = f["key"]
+        if k not in standard_keys and k in cleaned and f.get("visibility", "shared") != "internal":
+            note_lines.append(f"ANS|{k}|{f['label']}: {cleaned[k]}")
+    if notes.strip():
+        note_lines.append(f"NOTE: {notes.strip()}")
+
+    sync_status = "SYNCED"
+    last_sync_error = ""
+    new_photo_ids = json.loads(report.care_photo_ids or "[]")
+    new_note_id = report.care_note_id
+    new_pdf_id = report.care_pdf_id
+    try:
+        # CARE EMR does not support amending existing observations in-place; upload updated PDF/note/photos only.
+        enc_id, _, added_photo_ids, uploaded_note_id, uploaded_pdf_id = push_report_to_care_with_retry(
+            patient=patient,
+            visit=visit,
+            cleaned=cleaned,
+            temp_unit=temp_unit,
+            photo_payloads=photo_payloads,
+            note_lines=note_lines,
+            pdf_bytes=pdf_bytes,
+            version=new_version,
+            create_observations=False,
+        )
+        visit.care_encounter_id = enc_id
+        if added_photo_ids:
+            new_photo_ids = (new_photo_ids + added_photo_ids)[:3]
+        if uploaded_note_id:
+            new_note_id = uploaded_note_id
+        if uploaded_pdf_id:
+            new_pdf_id = uploaded_pdf_id
+    except httpx.HTTPError as exc:
+        sync_status = "PENDING"
+        last_sync_error = str(exc)[:500]
+
+    # Mark older versions superseded
+    db.query(VisitReportVersion).filter(
+        VisitReportVersion.visit_report_id == report.id,
+        VisitReportVersion.superseded_at.is_(None),
+    ).update({"superseded_at": now})
+
+    report.version = new_version
+    report.edited_at = now
+    report.edited_by = user.id
+    report.edit_reason = reason
+    report.care_photo_ids = json.dumps(new_photo_ids)
+    report.care_note_id = new_note_id
+    report.care_pdf_id = new_pdf_id
+    report.sync_status = sync_status
+    report.sync_attempts = (report.sync_attempts or 0) + 1
+    report.last_sync_error = last_sync_error
+    report.report_json = json.dumps(new_snapshot)
+
+    ver = VisitReportVersion(
+        visit_report_id=report.id,
+        visit_id=visit.id,
+        version=new_version,
+        snapshot_json=json.dumps(new_snapshot),
+        care_encounter_id=report.care_encounter_id,
+        care_observation_ids=report.care_observation_ids,
+        care_photo_ids=report.care_photo_ids,
+        care_note_id=new_note_id,
+        care_pdf_id=new_pdf_id,
+        submitted_by=user.id,
+        edit_reason=reason,
+    )
+    db.add(ver)
+    notify_report_distribution(db, patient, visit, is_edit=True)
+    db.commit()
+    db.refresh(report)
+
+    changed_fields = sorted(
+        k for k in set(cleaned.keys()) | set(prev_cleaned.keys()) if cleaned.get(k) != prev_cleaned.get(k)
+    )
+    if body.notes is not None and body.notes != prev_snapshot.get("notes"):
+        changed_fields.append("notes")
+    if body.internal_notes is not None and body.internal_notes != prev_snapshot.get("internal_notes"):
+        changed_fields.append("internal_notes")
+
+    log_audit(
+        db,
+        action="visit_report_edited",
+        user_id=user.id,
+        resource=f"visit:{visit.id}:report:{report.id}",
+        details=f"version={new_version}, fields={','.join(changed_fields)}, sync_status={sync_status}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": report.id,
+        "visit_id": visit.id,
+        "status": visit.status,
+        "version": report.version,
+        "edited_at": report.edited_at.isoformat() if report.edited_at else None,
+        "edit_reason": report.edit_reason,
+        "sync_status": report.sync_status,
+    }
+
+
+@app.put("/nurse/visits/{visit_id}/report")
+def nurse_edit_visit_report(
+    visit_id: int,
+    body: EditReportRequest,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Nurse-only: edit a submitted report within REPORT_EDIT_WINDOW_HOURS (requires edit_reason)."""
+    return _edit_existing_visit_report(db, visit_id, body, user, request, is_admin=False)
+
+
+@app.put("/admin/visits/{visit_id}/report")
+def admin_edit_visit_report(
+    visit_id: int,
+    body: EditReportRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: edit a submitted report at any time (requires edit_reason)."""
+    return _edit_existing_visit_report(db, visit_id, body, admin, request, is_admin=True)
+
+
+@app.get("/admin/reports/pending-sync")
+def admin_list_pending_sync_reports(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: list visit reports with PENDING or FAILED CARE sync status."""
+    rows = (
+        db.query(VisitReport)
+        .filter(VisitReport.sync_status != "SYNCED")
+        .order_by(VisitReport.id.desc())
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "visit_id": r.visit_id,
+            "version": r.version,
+            "sync_status": r.sync_status,
+            "sync_attempts": r.sync_attempts,
+            "last_sync_error": r.last_sync_error,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+@app.post("/admin/reports/{visit_id}/retry-sync")
+def admin_retry_report_sync(
+    visit_id: int,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: retry pushing a PENDING visit report to CARE EMR."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    report = db.query(VisitReport).filter(VisitReport.visit_id == visit_id).first()
+    if not visit or not report:
+        raise HTTPException(status_code=404, detail="Visit report not found")
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    snap = json.loads(report.report_json or "{}")
+    cleaned = snap.get("cleaned") or {}
+    temp_unit = snap.get("temperature_unit", "F")
+    notes = snap.get("notes", "")
+    note_lines = [notes] if notes else []
+    pdf_bytes = generate_snapshot_pdf_bytes(visit, patient, admin.full_name, snap)
+
+    try:
+        enc_id, obs_ids, _, note_id, pdf_id = push_report_to_care_with_retry(
+            patient=patient,
+            visit=visit,
+            cleaned=cleaned,
+            temp_unit=temp_unit,
+            photo_payloads=[],
+            note_lines=note_lines,
+            pdf_bytes=pdf_bytes,
+            version=report.version,
+            create_observations=(len(json.loads(report.care_observation_ids or "[]")) == 0),
+        )
+        visit.care_encounter_id = enc_id
+        report.care_encounter_id = enc_id
+        if obs_ids:
+            report.care_observation_ids = json.dumps(obs_ids)
+        if note_id:
+            report.care_note_id = note_id
+        if pdf_id:
+            report.care_pdf_id = pdf_id
+        report.sync_status = "SYNCED"
+        report.last_sync_error = ""
+        report.sync_attempts = (report.sync_attempts or 0) + 1
+        db.commit()
+    except httpx.HTTPError as exc:
+        report.sync_attempts = (report.sync_attempts or 0) + 1
+        report.last_sync_error = str(exc)[:500]
+        db.commit()
+        raise HTTPException(status_code=502, detail=f"CARE retry failed: {exc}")
+
+    return {"visit_id": visit.id, "sync_status": report.sync_status, "version": report.version}
 
 
 @app.post("/visits/{visit_id}/report", status_code=status.HTTP_201_CREATED)
@@ -2277,8 +3554,21 @@ def _check_report_access(db: Session, visit: Visit, user: User) -> Patient:
     if role in ("admin", "doctor"):
         return patient
     if role == "nurse":
+        if patient.assigned_nurse_id == user.id:
+            return patient
         if visit.nurse_id != user.id:
             raise HTTPException(status_code=403, detail="Access denied")
+        if visit.status not in ("COMPLETED", "CANCELLED"):
+            return patient
+        rep = db.query(VisitReport).filter(VisitReport.visit_id == visit.id).first()
+        if not rep:
+            return patient
+        created_at = rep.created_at
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        deadline = created_at + timedelta(hours=settings.report_edit_window_hours)
+        if datetime.now(timezone.utc) > deadline:
+            raise HTTPException(status_code=403, detail="Cover nurse access ended after report edit window")
         return patient
     if role == "patient":
         if patient.patient_user_id != user.id:
@@ -2296,6 +3586,8 @@ def _check_report_access(db: Session, visit: Visit, user: User) -> Patient:
         )
         if not consent:
             raise HTTPException(status_code=403, detail="Family access has been revoked or not granted")
+        if not consent.can_view_reports:
+            raise HTTPException(status_code=403, detail="Family member does not have permission to view reports")
         return patient
     raise HTTPException(status_code=403, detail="Access denied")
 
@@ -2363,14 +3655,63 @@ def get_visit_report(
     report = db.query(VisitReport).filter(VisitReport.visit_id == visit.id).first()
     if not report:
         raise HTTPException(status_code=404, detail="Visit report not found")
+    if user.role.name in ("patient", "family") and report.patient_hidden_at is not None:
+        raise HTTPException(status_code=404, detail="Visit report not found")
 
+    # Prefer VivoQuest snapshot when report was edited or CARE sync is PENDING, else read CARE
+    payload: dict | None = None
+    snap = {}
     try:
-        payload = _build_report_from_care(db, visit, patient, report)
-    except httpx.HTTPError:
-        raise HTTPException(
-            status_code=502,
-            detail="The medical report could not be retrieved from the clinical record system right now. Please try again shortly.",
-        )
+        snap = json.loads(report.report_json or "{}")
+    except json.JSONDecodeError:
+        snap = {}
+
+    if report.sync_status != "SYNCED" or (report.version or 1) > 1 or not report.care_encounter_id:
+        if snap:
+            nurse = db.query(User).filter(User.id == visit.nurse_id).first() if visit.nurse_id else None
+            photo_ids = json.loads(report.care_photo_ids or "[]")
+            payload = {
+                "visit_id": visit.id,
+                "patient_id": patient.id,
+                "visit_date": visit.visit_date,
+                "visit_time": visit.visit_time,
+                "nurse_name": nurse.full_name if nurse else "",
+                "vitals": snap.get("vitals", []),
+                "answers": snap.get("answers", []),
+                "notes": snap.get("notes", ""),
+                "internal_notes": snap.get("internal_notes", ""),
+                "photo_urls": [f"/visits/{visit.id}/report/photos/{pid}" for pid in photo_ids],
+            }
+
+    if payload is None:
+        try:
+            payload = _build_report_from_care(db, visit, patient, report)
+            if snap:
+                payload["internal_notes"] = snap.get("internal_notes", "")
+                vis_by_key = {a.get("key"): a.get("visibility", "shared") for a in (snap.get("answers") or [])}
+                for a in payload.get("answers") or []:
+                    if a.get("key") in vis_by_key:
+                        a["visibility"] = vis_by_key[a["key"]]
+        except httpx.HTTPError:
+            if snap:
+                nurse = db.query(User).filter(User.id == visit.nurse_id).first() if visit.nurse_id else None
+                payload = {
+                    "visit_id": visit.id,
+                    "patient_id": patient.id,
+                    "visit_date": visit.visit_date,
+                    "visit_time": visit.visit_time,
+                    "nurse_name": nurse.full_name if nurse else "",
+                    "vitals": snap.get("vitals", []),
+                    "answers": snap.get("answers", []),
+                    "notes": snap.get("notes", ""),
+                    "internal_notes": snap.get("internal_notes", ""),
+                    "photo_urls": [],
+                }
+            else:
+                raise HTTPException(
+                    status_code=502,
+                    detail="The medical report could not be retrieved from the clinical record system right now. Please try again shortly.",
+                )
 
     try:
         care_pat = care_client.get_patient(patient.care_patient_id)
@@ -2379,6 +3720,13 @@ def get_visit_report(
 
     prev_payload = _get_previous_report_for_visit(db, visit, patient)
     comparisons = build_vital_comparisons(db, payload, prev_payload)
+    submitter = db.query(User).filter(User.id == report.submitted_by).first() if report.submitted_by else None
+    if submitter:
+        payload["nurse_name"] = submitter.full_name
+        payload["submitted_by"] = submitter.id
+        if patient.assigned_nurse_id and submitter.id != patient.assigned_nurse_id:
+            payload["covered_by"] = submitter.full_name
+            payload["covered_by_note"] = f"covered by {submitter.full_name}"
     try:
         evaluate_visit_report_alerts(db, visit=visit, current_report=payload, previous_report=prev_payload)
     except Exception:
@@ -2396,16 +3744,33 @@ def get_visit_report(
         details=f"role={user.role.name}",
         ip_address=request.client.host if request.client else "",
     )
-    return {
-        **payload,
-        "patient_name": care_pat.get("name") or f"Patient #{patient.id}",
-        "patient_age": age,
-        "patient_sex": care_pat.get("gender", ""),
-        "treating_doctor": treating_doctor,
-        "doctor_review_status": review_status,
-        "follow_up_date": fu_date,
-        "comparisons": comparisons,
-    }
+    extra_tests = [
+        _serialize_extra_test(et)
+        for et in db.query(ExtraTest).filter(ExtraTest.visit_id == visit.id).order_by(ExtraTest.id.asc()).all()
+    ]
+
+    v_num, v_tot = ensure_visit_report_numbering(db, visit, report)
+
+    return filter_report_for_role(
+        {
+            **payload,
+            "visit_number": v_num,
+            "visit_total": v_tot,
+            "version": report.version,
+            "edited_at": report.edited_at.isoformat() if report.edited_at else None,
+            "edit_reason": report.edit_reason,
+            "sync_status": report.sync_status,
+            "patient_name": care_pat.get("name") or f"Patient #{patient.id}",
+            "patient_age": age,
+            "patient_sex": care_pat.get("gender", ""),
+            "treating_doctor": treating_doctor,
+            "doctor_review_status": review_status,
+            "extra_tests": extra_tests,
+            "follow_up_date": fu_date,
+            "comparisons": comparisons,
+        },
+        user.role.name,
+    )
 
 
 @app.get("/visits/{visit_id}/report/photos/{care_file_id}")
@@ -2423,6 +3788,8 @@ def get_visit_report_photo(
 
     report = db.query(VisitReport).filter(VisitReport.visit_id == visit.id).first()
     if not report or care_file_id not in json.loads(report.care_photo_ids or "[]"):
+        raise HTTPException(status_code=404, detail="Photo not found")
+    if user.role.name in ("patient", "family") and report.patient_hidden_at is not None:
         raise HTTPException(status_code=404, detail="Photo not found")
 
     try:
@@ -2451,6 +3818,8 @@ def get_visit_report_pdf(
     report = db.query(VisitReport).filter(VisitReport.visit_id == visit.id).first()
     if not report:
         raise HTTPException(status_code=404, detail="Visit report not found")
+    if user.role.name in ("patient", "family") and report.patient_hidden_at is not None:
+        raise HTTPException(status_code=404, detail="Visit report not found")
 
     try:
         payload = _build_report_from_care(db, visit, patient, report)
@@ -2467,6 +3836,13 @@ def get_visit_report_pdf(
 
     prev_payload = _get_previous_report_for_visit(db, visit, patient)
     comparisons = build_vital_comparisons(db, payload, prev_payload)
+    submitter = db.query(User).filter(User.id == report.submitted_by).first() if report.submitted_by else None
+    if submitter:
+        payload["nurse_name"] = submitter.full_name
+        payload["submitted_by"] = submitter.id
+        if patient.assigned_nurse_id and submitter.id != patient.assigned_nurse_id:
+            payload["covered_by"] = submitter.full_name
+            payload["covered_by_note"] = f"covered by {submitter.full_name}"
     treating_doctor, review_status, fu_date = _get_visit_plan_context(db, visit)
 
     photo_blobs: list[tuple[str, bytes]] = []
@@ -2480,8 +3856,15 @@ def get_visit_report_pdf(
     yob = care_pat.get("year_of_birth")
     age = (datetime.now(timezone.utc).year - yob) if isinstance(yob, int) else None
 
+    extra_tests = [
+        _serialize_extra_test(et)
+        for et in db.query(ExtraTest).filter(ExtraTest.visit_id == visit.id).order_by(ExtraTest.id.asc()).all()
+    ]
+    v_num, v_tot = ensure_visit_report_numbering(db, visit, report)
     pdf_bytes = build_visit_report_pdf(
         visit_id=visit.id,
+        visit_number=v_num,
+        visit_total=v_tot,
         patient_id=patient.id,
         patient_name=care_pat.get("name") or f"Patient #{patient.id}",
         patient_age=age,
@@ -2499,6 +3882,7 @@ def get_visit_report_pdf(
         notes=payload.get("notes", ""),
         photo_count=len(payload.get("photo_urls", [])),
         photo_blobs=photo_blobs,
+        extra_tests=extra_tests,
     )
 
     log_audit(
@@ -2521,11 +3905,23 @@ class InviteFamilyRequest(BaseModel):
     email: EmailStr
     can_view_plan: bool = False
     can_tick_reminders: bool = False
+    can_view_visits: bool = True
+    can_view_care_plan: bool | None = None
+    can_view_medication_records: bool | None = None
+    can_view_reports: bool = True
+    can_view_checkins: bool = False
+    can_view_charges: bool = False
 
 
 class UpdateFamilyPermissionsRequest(BaseModel):
-    can_view_plan: bool
-    can_tick_reminders: bool
+    can_view_plan: bool | None = None
+    can_tick_reminders: bool | None = None
+    can_view_visits: bool | None = None
+    can_view_care_plan: bool | None = None
+    can_view_medication_records: bool | None = None
+    can_view_reports: bool | None = None
+    can_view_checkins: bool | None = None
+    can_view_charges: bool | None = None
 
 
 def _require_patient_or_admin(db: Session, patient_id: int, user: User) -> Patient:
@@ -2534,10 +3930,8 @@ def _require_patient_or_admin(db: Session, patient_id: int, user: User) -> Patie
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if user.role.name == "nurse":
-        assigned = db.query(Visit).filter(Visit.patient_id == patient.id, Visit.nurse_id == user.id).first()
-        if not assigned:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if user.role.name == "nurse" and not _nurse_has_active_patient_access(db, user.id, patient.id):
+        raise HTTPException(status_code=403, detail="Access denied")
     return patient
 
 
@@ -2573,6 +3967,7 @@ def get_my_patient_record(
         "assigned_nurse_id": patient.assigned_nurse_id,
         "assigned_nurse_name": nurse.full_name if nurse else "",
         "treating_doctor_name": doctor_name,
+        "preferred_language": user.preferred_language or "en",
     }
 
 
@@ -2603,6 +3998,8 @@ def _check_trends_access(db: Session, patient_id: int, user: User) -> Patient:
         )
         if not consent:
             raise HTTPException(status_code=403, detail="Family access has been revoked or not granted")
+        if not consent.can_view_reports:
+            raise HTTPException(status_code=403, detail="Family member does not have permission to view reports")
         return patient
     raise HTTPException(status_code=403, detail="Access denied")
 
@@ -2621,17 +4018,43 @@ def get_patient_trends(
         .order_by(Visit.visit_date.asc(), Visit.id.asc())
         .all()
     )
+    thresholds = ensure_default_thresholds(db)
     completed_reports: list[dict] = []
+    report_times: list[datetime | None] = []
     for v in visits:
         rep = db.query(VisitReport).filter(VisitReport.visit_id == v.id).first()
         if not rep:
             continue
         try:
             completed_reports.append(_build_report_from_care(db, v, patient, rep))
+            report_times.append(rep.created_at or v.completed_at or v.scheduled_start_utc)
         except httpx.HTTPError:
             continue
 
-    points = [_extract_trend_point(r) for r in completed_reports]
+    points = [_extract_trend_point(r, measured_at=ts) for r, ts in zip(completed_reports, report_times)]
+    temp_uses_c = any(
+        isinstance(p.get("temperature"), str) and ("°c" in p["temperature"].lower() or p["temperature"].lower().endswith(" c"))
+        for p in points
+    )
+    temp_cfg_key = "temperature_c" if temp_uses_c else "temperature_f"
+    threshold_to_point_key = [
+        ("bp_systolic", "bp_systolic"),
+        ("bp_diastolic", "bp_diastolic"),
+        ("pulse", "pulse_num"),
+        ("blood_sugar", "sugar_num"),
+        ("spo2", "spo2_num"),
+        (temp_cfg_key, "temp_num"),
+    ]
+    normal_ranges: dict[str, dict] = {}
+    for cfg_key, pt_key in threshold_to_point_key:
+        cfg = thresholds.get(cfg_key)
+        if cfg is not None:
+            normal_ranges[pt_key] = {
+                "min": cfg.min_value,
+                "max": cfg.max_value,
+                "unit": cfg.unit,
+            }
+
     curr_rep = completed_reports[-1] if completed_reports else None
     prev_rep = completed_reports[-2] if len(completed_reports) >= 2 else None
     comparisons = build_vital_comparisons(db, curr_rep, prev_rep) if curr_rep else []
@@ -2645,6 +4068,7 @@ def get_patient_trends(
         "patient_id": patient.id,
         "report_count": len(completed_reports),
         "points": points,
+        "normal_ranges": normal_ranges,
         "comparisons": comparisons,
         "summary_status": summary_status,
         "summary_text": summary_text,
@@ -2663,7 +4087,10 @@ def _resolve_message_participants(db: Session, user: User, patient_id: int | Non
         if not patient_id:
             raise HTTPException(status_code=400, detail="patient_id is required for nurse messages")
         patient = db.query(Patient).filter(Patient.id == patient_id).first()
-        if not patient or patient.assigned_nurse_id != user.id:
+        if not patient or (
+            patient.assigned_nurse_id != user.id
+            and not _nurse_has_active_patient_access(db, user.id, patient.id)
+        ):
             raise HTTPException(status_code=403, detail="Access denied")
         pat_user = db.query(User).filter(User.id == patient.patient_user_id).first() if patient.patient_user_id else None
         return patient, pat_user, user
@@ -2710,6 +4137,9 @@ def list_patient_nurse_messages(
                 "recipient_user_id": m.recipient_user_id,
                 "is_mine": m.sender_user_id == user.id,
                 "body": m.body,
+                "message_type": getattr(m, "message_type", "TEXT"),
+                "lat": getattr(m, "lat", None),
+                "lng": getattr(m, "lng", None),
                 "is_read": m.is_read,
                 "read_at": m.read_at.isoformat() if m.read_at else None,
                 "created_at": m.created_at.isoformat(),
@@ -2722,6 +4152,9 @@ def list_patient_nurse_messages(
 class SendMessageRequest(BaseModel):
     body: str
     patient_id: int | None = None
+    message_type: Literal["TEXT", "LOCATION"] = "TEXT"
+    lat: float | None = None
+    lng: float | None = None
 
 
 @app.post("/messages", status_code=status.HTTP_201_CREATED)
@@ -2748,6 +4181,9 @@ def send_patient_nurse_message(
         sender_user_id=user.id,
         recipient_user_id=recipient.id,
         body=text,
+        message_type=req_body.message_type,
+        lat=req_body.lat,
+        lng=req_body.lng,
     )
     db.add(msg)
     _notify(db, recipient.id, f"New message from {user.full_name}: {text[:80]}")
@@ -2816,10 +4252,8 @@ def list_family_members(
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if user.role.name == "nurse":
-        assigned = db.query(Visit).filter(Visit.patient_id == patient.id, Visit.nurse_id == user.id).first()
-        if not assigned:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if user.role.name == "nurse" and not _nurse_has_active_patient_access(db, user.id, patient.id):
+        raise HTTPException(status_code=403, detail="Access denied")
 
     rows = (
         db.query(FamilyConsent, User)
@@ -2834,8 +4268,15 @@ def list_family_members(
             "family_user_id": fam_user.id,
             "full_name": fam_user.full_name,
             "email": fam_user.email,
+            "phone": fam_user.phone,
             "can_view_plan": consent.can_view_plan,
             "can_tick_reminders": consent.can_tick_reminders,
+            "can_view_visits": consent.can_view_visits,
+            "can_view_care_plan": consent.can_view_care_plan or consent.can_view_plan,
+            "can_view_medication_records": consent.can_view_medication_records or consent.can_tick_reminders,
+            "can_view_reports": consent.can_view_reports,
+            "can_view_checkins": consent.can_view_checkins,
+            "can_view_charges": bool(getattr(consent, "can_view_charges", False)),
             "created_at": consent.created_at.isoformat(),
         }
         for consent, fam_user in rows
@@ -2897,12 +4338,20 @@ def invite_family_member(
         db.add(fam_user)
         db.flush()
 
+    eff_care_plan = body.can_view_care_plan if body.can_view_care_plan is not None else body.can_view_plan
+    eff_med_rec = body.can_view_medication_records if body.can_view_medication_records is not None else body.can_tick_reminders
     consent = FamilyConsent(
         patient_id=patient.id,
         family_user_id=fam_user.id,
         granted_by_user_id=user.id,
-        can_view_plan=body.can_view_plan,
+        can_view_plan=eff_care_plan,
         can_tick_reminders=body.can_tick_reminders,
+        can_view_visits=body.can_view_visits,
+        can_view_care_plan=eff_care_plan,
+        can_view_medication_records=eff_med_rec,
+        can_view_reports=body.can_view_reports,
+        can_view_checkins=body.can_view_checkins,
+        can_view_charges=body.can_view_charges,
         is_active=True,
     )
     db.add(consent)
@@ -2924,6 +4373,7 @@ def invite_family_member(
         "email": fam_user.email,
         "can_view_plan": consent.can_view_plan,
         "can_tick_reminders": consent.can_tick_reminders,
+        "can_view_charges": bool(getattr(consent, "can_view_charges", False)),
         "temporary_password": temp_password,
         "created_at": consent.created_at.isoformat(),
     }
@@ -2952,8 +4402,33 @@ def update_family_permissions(
     if not consent:
         raise HTTPException(status_code=404, detail="Active family consent not found")
 
-    consent.can_view_plan = body.can_view_plan
-    consent.can_tick_reminders = body.can_tick_reminders
+    changed_perms: list[str] = []
+    if body.can_view_care_plan is not None:
+        consent.can_view_care_plan = body.can_view_care_plan
+        consent.can_view_plan = body.can_view_care_plan
+        changed_perms.append(f"can_view_care_plan={body.can_view_care_plan}")
+    elif body.can_view_plan is not None:
+        consent.can_view_plan = body.can_view_plan
+        consent.can_view_care_plan = body.can_view_plan
+        changed_perms.append(f"can_view_plan={body.can_view_plan}")
+    if body.can_tick_reminders is not None:
+        consent.can_tick_reminders = body.can_tick_reminders
+        changed_perms.append(f"can_tick_reminders={body.can_tick_reminders}")
+    if body.can_view_visits is not None:
+        consent.can_view_visits = body.can_view_visits
+        changed_perms.append(f"can_view_visits={body.can_view_visits}")
+    if body.can_view_medication_records is not None:
+        consent.can_view_medication_records = body.can_view_medication_records
+        changed_perms.append(f"can_view_medication_records={body.can_view_medication_records}")
+    if body.can_view_reports is not None:
+        consent.can_view_reports = body.can_view_reports
+        changed_perms.append(f"can_view_reports={body.can_view_reports}")
+    if body.can_view_checkins is not None:
+        consent.can_view_checkins = body.can_view_checkins
+        changed_perms.append(f"can_view_checkins={body.can_view_checkins}")
+    if body.can_view_charges is not None:
+        consent.can_view_charges = body.can_view_charges
+        changed_perms.append(f"can_view_charges={body.can_view_charges}")
     db.commit()
 
     log_audit(
@@ -2961,13 +4436,19 @@ def update_family_permissions(
         action="family_permissions_updated",
         user_id=user.id,
         resource=f"patient:{patient.id}:consent:{consent.id}",
-        details=f"can_view_plan={consent.can_view_plan}, can_tick_reminders={consent.can_tick_reminders}",
+        details=", ".join(changed_perms) or "no_changes",
         ip_address=request.client.host if request.client else "",
     )
     return {
         "id": consent.id,
         "can_view_plan": consent.can_view_plan,
         "can_tick_reminders": consent.can_tick_reminders,
+        "can_view_visits": consent.can_view_visits,
+        "can_view_care_plan": consent.can_view_care_plan,
+        "can_view_medication_records": consent.can_view_medication_records,
+        "can_view_reports": consent.can_view_reports,
+        "can_view_checkins": consent.can_view_checkins,
+        "can_view_charges": bool(getattr(consent, "can_view_charges", False)),
     }
 
 
@@ -2995,6 +4476,9 @@ def revoke_family_member(
 
     consent.is_active = False
     consent.revoked_at = datetime.now(timezone.utc)
+    fam_user = db.query(User).filter(User.id == consent.family_user_id).first()
+    if fam_user:
+        fam_user.token_version = int(getattr(fam_user, "token_version", 0)) + 1
     db.commit()
 
     log_audit(
@@ -3024,6 +4508,21 @@ def _get_reminder_patient_id(db: Session, user: User) -> int | None:
     return None
 
 
+def _reminder_tick_availability(reminder: Reminder, now_local: datetime) -> tuple[bool, str | None]:
+    """Return (can_tick, available_from) using server clock in patient timezone (Asia/Kolkata)."""
+    if (reminder.reminder_type or "medicine").lower() != "medicine":
+        return True, None
+    slot_l = (reminder.time_of_day or "").strip().lower()
+    if slot_l in ("", "daily", "when needed", "as needed", "prn", "sos"):
+        return True, None
+    if slot_l not in MEDICINE_SLOT_SCHEDULE:
+        return True, None
+    hr, mn, label = MEDICINE_SLOT_SCHEDULE[slot_l]
+    slot_dt = datetime(now_local.year, now_local.month, now_local.day, hr, mn, tzinfo=CLINIC_TZ)
+    earliest_dt = slot_dt - timedelta(minutes=settings.early_tick_minutes)
+    return now_local >= earliest_dt, label
+
+
 @app.get("/reminders")
 def list_today_reminders(
     user: User = Depends(require_roles("patient", "family")),
@@ -3033,15 +4532,20 @@ def list_today_reminders(
     patient_id = _get_reminder_patient_id(db, user)
     if not patient_id:
         return []
-    today_str = datetime.now(timezone.utc).date().isoformat()
+    now_local = datetime.now(CLINIC_TZ)
+    today_str = now_local.date().isoformat()
     rows = (
         db.query(Reminder)
         .filter(Reminder.patient_id == patient_id, Reminder.is_active.is_(True))
         .order_by(Reminder.id.asc())
         .all()
     )
-    return [
-        {
+    out = []
+    for r in rows:
+        if r.end_date is not None and r.end_date < today_str:
+            continue
+        can_tick, available_from = _reminder_tick_availability(r, now_local)
+        out.append({
             "id": r.id,
             "reminder_type": r.reminder_type,
             "title": r.title,
@@ -3052,10 +4556,10 @@ def list_today_reminders(
             "end_date": r.end_date,
             "advice_text": r.advice_text,
             "done_today": r.last_done_date == today_str,
-        }
-        for r in rows
-        if r.end_date is None or r.end_date >= today_str
-    ]
+            "can_tick": can_tick,
+            "available_from": available_from,
+        })
+    return out
 
 
 @app.post("/reminders/{reminder_id}/done")
@@ -3075,8 +4579,30 @@ def mark_reminder_done(
     if reminder.patient_id != patient_id:
         raise HTTPException(status_code=403, detail="Access denied")
 
-    today_str = datetime.now(timezone.utc).date().isoformat()
+    now_local = datetime.now(CLINIC_TZ)
+    can_tick, available_from = _reminder_tick_availability(reminder, now_local)
+    if not can_tick:
+        raise HTTPException(status_code=422, detail=f"Available from {available_from}")
+
+    today_str = now_local.date().isoformat()
+    now_utc = datetime.now(timezone.utc)
     reminder.last_done_date = today_str
+    tick = (
+        db.query(ReminderTick)
+        .filter(ReminderTick.reminder_id == reminder.id, ReminderTick.tick_date == today_str)
+        .first()
+    )
+    if tick:
+        tick.taken_at = now_utc
+    else:
+        db.add(
+            ReminderTick(
+                reminder_id=reminder.id,
+                patient_id=reminder.patient_id,
+                tick_date=today_str,
+                taken_at=now_utc,
+            )
+        )
     db.commit()
 
     log_audit(
@@ -3096,17 +4622,24 @@ class UpdatePatientTemplatesRequest(BaseModel):
 
 @app.get("/care-templates")
 def list_care_templates(
+    include_drafts: bool = False,
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """List all active care templates."""
-    rows = db.query(CareTemplate).filter(CareTemplate.is_active.is_(True)).order_by(CareTemplate.id.asc()).all()
+    """List care templates (active by default; include_drafts=true returns DRAFT clinical-review templates too)."""
+    q = db.query(CareTemplate)
+    if not include_drafts:
+        q = q.filter(CareTemplate.is_active.is_(True))
+    rows = q.order_by(CareTemplate.id.asc()).all()
     return [
         {
             "id": t.id,
             "slug": t.slug,
             "name": t.name,
             "description": t.description,
+            "status": getattr(t, "status", "ACTIVE" if t.is_active else "DRAFT"),
+            "clinical_review_note": getattr(t, "clinical_review_note", ""),
+            "supplies": json.loads(getattr(t, "supplies_json", "[]") or "[]"),
             "fields": json.loads(t.fields_json),
         }
         for t in rows
@@ -3158,17 +4691,22 @@ def get_patient_visit_form(
     user: User = Depends(require_roles("admin", "doctor", "nurse", "patient")),
     db: Session = Depends(get_db),
 ):
-    """Return combined visit form fields for a patient (defaults to General)."""
+    """Return combined visit form fields and supplies for a patient (defaults to General)."""
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    templates, fields = get_combined_fields_for_patient(db, patient)
+    if user.role.name == "nurse":
+        any_visit = db.query(Visit.id).filter(Visit.patient_id == patient.id).first() is not None
+        if any_visit and not _nurse_has_active_patient_access(db, user.id, patient.id):
+            raise HTTPException(status_code=403, detail="Access denied")
+    templates, fields, supplies = get_combined_form_for_patient(db, patient)
     return {
         "patient_id": patient.id,
         "templates": [{"id": t.id, "slug": t.slug, "name": t.name} for t in templates],
         "fields": fields,
+        "supplies": supplies,
     }
 
 
@@ -3206,6 +4744,7 @@ def _build_report_from_care(db: Session, visit: Visit, patient: Patient, report:
         "Body temperature": "temperature",
     }
 
+    thresholds = ensure_default_thresholds(db)
     vitals = []
     for ob in raw_obs:
         raw_display = (ob.get("main_code") or {}).get("display", "Observation")
@@ -3221,9 +4760,30 @@ def _build_report_from_care(db: Session, visit: Visit, patient: Patient, report:
             unit_str = "°C"
         fkey = KEY_BY_FRIENDLY.get(friendly_name, "")
         rkey = RANGE_KEY_BY_FRIENDLY.get(friendly_name, "")
+        outside_threshold = False
+        if rkey == "bp" and "/" in str(val_str):
+            bp_parts = str(val_str).split()[0].split("/", 1)
+            sys_num = _to_float_or_none(bp_parts[0])
+            dia_num = _to_float_or_none(bp_parts[1])
+            sys_cfg = thresholds.get("bp_systolic")
+            dia_cfg = thresholds.get("bp_diastolic")
+            if sys_num is not None and sys_cfg and (sys_num < sys_cfg.min_value or sys_num > sys_cfg.max_value):
+                outside_threshold = True
+            if dia_num is not None and dia_cfg and (dia_num < dia_cfg.min_value or dia_num > dia_cfg.max_value):
+                outside_threshold = True
+        elif rkey:
+            num_val = _to_float_or_none(str(val_str))
+            cfg_key = rkey
+            if rkey == "temperature":
+                cfg_key = "temperature_c" if ("c" in unit_str.lower() and "f" not in unit_str.lower()) else "temperature_f"
+            cfg = thresholds.get(cfg_key)
+            if num_val is not None and cfg:
+                outside_threshold = num_val < cfg.min_value or num_val > cfg.max_value
+            else:
+                outside_threshold = is_vital_outside_safe_range(rkey, val_str, unit_str)
         highlight = (
             (evaluate_highlight(fields_by_key.get(fkey, {}), val_str) if fkey in fields_by_key else False)
-            or (is_vital_outside_safe_range(rkey, val_str, unit_str) if rkey else False)
+            or outside_threshold
         )
         vitals.append({"name": friendly_name, "value": val_str, "unit": unit_str, "highlight": highlight})
 
@@ -3269,10 +4829,13 @@ def _to_float_or_none(val: str) -> float | None:
         return None
 
 
-def _extract_trend_point(report_payload: dict) -> dict:
+def _extract_trend_point(report_payload: dict, measured_at: datetime | None = None) -> dict:
+    visit_date = report_payload["visit_date"]
+    visit_time_iso = measured_at.isoformat() if measured_at else f"{visit_date}T00:00:00+00:00"
     point: dict = {
         "visit_id": report_payload["visit_id"],
-        "visit_date": report_payload["visit_date"],
+        "visit_date": visit_date,
+        "visit_time": visit_time_iso,
         "bp": None,
         "bp_systolic": None,
         "bp_diastolic": None,
@@ -3576,7 +5139,7 @@ def doctor_get_patient_detail(
             }
             for f in files
         ],
-        "visits": [_serialize_visit(db, v) for v in visits],
+        "visits": [_serialize_visit(db, v, include_pricing=False) for v in visits],
         "completed_reports": completed_reports,
         "vitals_trend": vitals_trend,
         "safe_ranges": VITALS_SAFE_RANGES,
@@ -4061,10 +5624,24 @@ def admin_reports(
         m = p.created_at.strftime("%Y-%m")
         by_month[m] = by_month.get(m, 0) + 1
 
+    sync_rows = db.query(VisitReport).order_by(VisitReport.id.desc()).limit(50).all()
     return {
         "visits_per_week": [by_week[k] for k in sorted(by_week.keys())],
         "store_clicks_by_product": store_clicks,
         "new_patients_per_month": [{"month": m, "count": by_month[m]} for m in sorted(by_month.keys())],
+        "visit_reports_sync": [
+            {
+                "id": r.id,
+                "visit_id": r.visit_id,
+                "version": r.version,
+                "sync_status": r.sync_status,
+                "sync_attempts": r.sync_attempts,
+                "last_sync_error": r.last_sync_error,
+                "edited_at": r.edited_at.isoformat() if r.edited_at else None,
+                "edit_reason": r.edit_reason,
+            }
+            for r in sync_rows
+        ],
     }
 
 
@@ -4106,6 +5683,132 @@ def get_store_image(filename: str):
 # ---------------------------------------------------------------------------
 
 
+@app.get("/nurse/reports")
+def nurse_list_reports(
+    status_filter: Literal["to_fill", "draft", "submitted"] = Query("to_fill", alias="status"),
+    q: str = Query("", alias="q"),
+    from_date: str = Query("", alias="from"),
+    to_date: str = Query("", alias="to"),
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Nurse-only: list visits needing reports (to_fill), drafts, or submitted reports with edit window and search."""
+    check_overdue_reports(db)
+    now = datetime.now(timezone.utc)
+    today_ist = datetime.now(CLINIC_TZ).date().isoformat()
+    seven_days_ago = now - timedelta(days=7)
+    q_lower = (q or "").strip().lower()
+    f_date = (from_date or "").strip()[:10]
+    t_date = (to_date or "").strip()[:10]
+
+    nurse_visits = (
+        db.query(Visit)
+        .filter(Visit.nurse_id == user.id)
+        .order_by(Visit.visit_date.desc(), Visit.id.desc())
+        .all()
+    )
+    active_patient_ids = {
+        v.patient_id for v in nurse_visits if v.status not in ("COMPLETED", "CANCELLED")
+    }
+
+    name_cache: dict[int, str] = {}
+
+    def _pat_name(pid: int) -> str:
+        if pid not in name_cache:
+            pat = db.query(Patient).filter(Patient.id == pid).first()
+            name = f"Patient #{pid}"
+            if pat:
+                try:
+                    name = care_client.get_patient(pat.care_patient_id).get("name") or name
+                except httpx.HTTPError:
+                    pass
+            name_cache[pid] = name
+        return name_cache[pid]
+
+    if status_filter == "draft":
+        return []
+
+    reports_by_visit = {
+        r.visit_id: r
+        for r in db.query(VisitReport)
+        .filter(VisitReport.visit_id.in_([v.id for v in nurse_visits]))
+        .all()
+    } if nurse_visits else {}
+
+    if status_filter == "to_fill":
+        out = []
+        for v in nurse_visits:
+            if v.status == "CANCELLED" or v.visit_date > today_ist:
+                continue
+            if v.id in reports_by_visit:
+                continue
+            if v.patient_id not in active_patient_ids:
+                continue
+            pname = _pat_name(v.patient_id)
+            if q_lower and q_lower not in pname.lower():
+                continue
+            if f_date and v.visit_date < f_date:
+                continue
+            if t_date and v.visit_date > t_date:
+                continue
+            out.append(
+                {
+                    "visit_id": v.id,
+                    "patient_id": v.patient_id,
+                    "patient_name": pname,
+                    "visit_date": v.visit_date,
+                    "visit_time": v.visit_time,
+                    "visit_status": v.status,
+                }
+            )
+        return out
+
+    # status_filter == "submitted"
+    submitted_reports = (
+        db.query(VisitReport)
+        .filter(VisitReport.submitted_by == user.id)
+        .order_by(VisitReport.id.desc())
+        .all()
+    )
+    visit_by_id = {v.id: v for v in nurse_visits}
+    out = []
+    for r in submitted_reports:
+        v = visit_by_id.get(r.visit_id) or db.query(Visit).filter(Visit.id == r.visit_id).first()
+        if not v:
+            continue
+        created_at = r.created_at
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        in_last_7_days = created_at >= seven_days_ago
+        if v.patient_id not in active_patient_ids and not in_last_7_days:
+            continue
+        deadline = created_at + timedelta(hours=settings.report_edit_window_hours)
+        pname = _pat_name(v.patient_id)
+        if q_lower and q_lower not in pname.lower():
+            continue
+        if f_date and v.visit_date < f_date:
+            continue
+        if t_date and v.visit_date > t_date:
+            continue
+        out.append(
+            {
+                "id": r.id,
+                "visit_id": v.id,
+                "patient_id": v.patient_id,
+                "patient_name": pname,
+                "visit_date": v.visit_date,
+                "visit_time": v.visit_time,
+                "version": r.version,
+                "sync_status": r.sync_status,
+                "can_edit": now <= deadline,
+                "edit_deadline": deadline.isoformat(),
+                "submitted_at": created_at.isoformat(),
+                "edited_at": r.edited_at.isoformat() if r.edited_at else None,
+            }
+        )
+    return out
+
+
 @app.get("/nurse/visits")
 def nurse_list_visits(
     user: User = Depends(require_roles("nurse")),
@@ -4140,34 +5843,61 @@ def nurse_list_visits(
                 "template_names": [t.name for t in tpls],
             }
         pinfo = patient_cache[v.patient_id]
-        base = _serialize_visit(db, v)
+        base = _serialize_visit(db, v, include_pricing=False)
         base["patient_name"] = pinfo["name"]
         base["patient_age"] = pinfo["age"]
         base["patient_address"] = pinfo["address"]
         base["template_names"] = pinfo["template_names"]
+        base["handover_note"] = getattr(v, "handover_note", "") or ""
         out.append(base)
     return out
 
 
 @app.get("/nurse/patients")
 def nurse_list_patients(
+    response: Response,
+    include_meta: bool = Query(False),
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
-    """Nurse-only: list patients assigned to this nurse with their latest completed visit report."""
+    """Nurse-only: default nurse sees her patients; cover nurse sees patient only while visit active or within edit window."""
+    now = datetime.now(timezone.utc)
+    edit_cutoff = now - timedelta(hours=settings.report_edit_window_hours)
+    wipe_local = _get_nurse_wipe_local_ids(db, user.id)
+    if wipe_local:
+        response.headers["X-Wipe-Local"] = ",".join(str(pid) for pid in wipe_local)
+
+    default_pids = {
+        p.id
+        for p in db.query(Patient).filter(Patient.assigned_nurse_id == user.id).all()
+    }
     assigned_visits = db.query(Visit).filter(Visit.nurse_id == user.id).all()
-    pids = {v.patient_id for v in assigned_visits}
-    direct_patients = db.query(Patient).filter(Patient.assigned_nurse_id == user.id).all()
-    for dp in direct_patients:
-        pids.add(dp.id)
+    pids = set(default_pids) | {
+        v.patient_id
+        for v in assigned_visits
+        if v.status not in ("COMPLETED", "CANCELLED")
+    }
+    recent_cover_reports = (
+        db.query(VisitReport)
+        .filter(VisitReport.submitted_by == user.id, VisitReport.created_at >= edit_cutoff)
+        .all()
+    )
+    if recent_cover_reports:
+        r_visits = db.query(Visit).filter(Visit.id.in_([r.visit_id for r in recent_cover_reports])).all()
+        for rv in r_visits:
+            pids.add(rv.patient_id)
+
+    pids = {pid for pid in pids if pid not in wipe_local}
+
     if not pids:
-        return []
+        return {"patients": [], "wipe_local": wipe_local} if include_meta else []
 
     patients = db.query(Patient).filter(Patient.id.in_(list(pids))).order_by(Patient.id.desc()).all()
     cur_year = datetime.now(timezone.utc).year
-    today_s = datetime.now(timezone.utc).date().isoformat()
+    today_s = datetime.now(CLINIC_TZ).date().isoformat()
     out = []
     for p in patients:
+        is_cover_only = p.assigned_nurse_id != user.id
         try:
             care_data = care_client.get_patient(p.care_patient_id)
         except httpx.HTTPError:
@@ -4175,22 +5905,28 @@ def nurse_list_patients(
         yob = care_data.get("year_of_birth")
         age = (cur_year - yob) if isinstance(yob, int) else None
         tpls, _ = get_combined_fields_for_patient(db, p)
-        p_visits = (
-            db.query(Visit)
-            .filter(Visit.patient_id == p.id, Visit.nurse_id == user.id)
-            .order_by(Visit.visit_date.desc(), Visit.id.desc())
-            .all()
-        )
-        next_v = next((v for v in reversed(p_visits) if v.visit_date >= today_s and v.status != "CANCELLED"), None)
-        last_comp = next((v for v in p_visits if v.status == "COMPLETED"), None)
+        v_query = db.query(Visit).filter(Visit.patient_id == p.id)
+        if is_cover_only:
+            v_query = v_query.filter(Visit.nurse_id == user.id)
+        p_visits = v_query.order_by(Visit.visit_date.asc(), Visit.id.asc()).all()
+        non_terminal = [v for v in p_visits if v.status not in ("COMPLETED", "CANCELLED")]
+        completed = [v for v in p_visits if v.status == "COMPLETED"]
+        next_v = next((v for v in non_terminal if v.visit_date >= today_s), non_terminal[0] if non_terminal else None)
+        last_comp = completed[-1] if completed else None
         latest_report = None
         if last_comp:
             rep = db.query(VisitReport).filter(VisitReport.visit_id == last_comp.id).first()
             if rep:
                 try:
                     latest_report = _build_report_from_care(db, last_comp, p, rep)
+                    if rep.submitted_by and p.assigned_nurse_id and rep.submitted_by != p.assigned_nurse_id:
+                        sub_u = db.query(User).filter(User.id == rep.submitted_by).first()
+                        if sub_u:
+                            latest_report["covered_by"] = sub_u.full_name
+                            latest_report["covered_by_note"] = f"covered by {sub_u.full_name}"
                 except httpx.HTTPError:
                     latest_report = None
+        ends_at = _compute_nurse_patient_access_ends_at(db, user.id, p.id)
         out.append({
             "id": p.id,
             "name": care_data.get("name") or f"Patient #{p.id}",
@@ -4198,9 +5934,5066 @@ def nurse_list_patients(
             "sex": care_data.get("gender", ""),
             "phone": care_data.get("phone_number", ""),
             "address": care_data.get("address", ""),
+            "cover_only": is_cover_only,
+            "access_ends_at": ends_at.isoformat() if ends_at else None,
             "templates": [{"id": t.id, "name": t.name} for t in tpls],
             "next_visit_date": next_v.visit_date if next_v else None,
             "next_visit_status": next_v.status if next_v else None,
+            "next_visit": (
+                {
+                    "id": next_v.id,
+                    "visit_date": next_v.visit_date,
+                    "visit_time": next_v.visit_time,
+                    "status": next_v.status,
+                }
+                if next_v
+                else None
+            ),
+            "status": next_v.status if next_v else ("COMPLETED" if completed else "NONE"),
+            "non_terminal_count": len(non_terminal),
+            "completed_count": len(completed),
             "latest_report": latest_report,
         })
+    if include_meta:
+        return {"patients": out, "wipe_local": wipe_local}
     return out
+
+
+class CannotAttendRequest(BaseModel):
+    reason: str
+    note: str = ""
+    visit_ids: list[int] | None = None
+
+
+def _build_visit_options(db: Session, visit: Visit, nurse_id: int) -> dict:
+    can_resched, block_code = get_reschedule_eligibility(db, visit)
+    return {
+        "visit_id": visit.id,
+        "visit_date": visit.visit_date,
+        "visit_time": visit.visit_time,
+        "priority": getattr(visit, "priority", "NORMAL") or "NORMAL",
+        "cover_needed": bool(getattr(visit, "cover_needed", False)),
+        "cover_candidates": get_cover_candidates(db, visit, nurse_id),
+        "can_reschedule": can_resched,
+        "reschedule_block_reason": block_code,
+        "can_support": True,
+    }
+
+
+@app.post("/nurse/visits/{visit_id}/cannot-attend")
+def nurse_cannot_attend_visit(
+    visit_id: int,
+    body: CannotAttendRequest,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Mark non-terminal, non-in-progress visit(s) cover_needed and return cover/reschedule/support options. Nurse stays responsible until cover accepts."""
+    target_ids = list(dict.fromkeys([visit_id] + (body.visit_ids or [])))
+    visits = db.query(Visit).filter(Visit.id.in_(target_ids)).with_for_update().all()
+    if len(visits) != len(target_ids):
+        raise HTTPException(status_code=404, detail="Visit not found")
+
+    reason_text = (body.reason or "").strip()
+    if body.note.strip():
+        reason_text = f"{reason_text}: {body.note.strip()}" if reason_text else body.note.strip()
+    if not reason_text:
+        raise HTTPException(status_code=400, detail="reason is required")
+
+    for v in visits:
+        if v.nurse_id != user.id:
+            raise HTTPException(status_code=403, detail="You can only act on your own visits")
+        if v.status in ("COMPLETED", "CANCELLED"):
+            raise HTTPException(status_code=409, detail=f"Visit is {v.status}")
+        if getattr(v, "in_progress", False):
+            raise HTTPException(status_code=409, detail="Visit is already in progress")
+
+    now = datetime.now(timezone.utc)
+    for v in visits:
+        v.cover_needed = True
+        v.updated_at = now
+    db.commit()
+
+    for v in visits:
+        db.refresh(v)
+        log_audit(
+            db,
+            action="visit_cover_needed",
+            user_id=user.id,
+            resource=f"visit:{v.id}",
+            details=f"reason={reason_text}",
+            ip_address=request.client.host if request.client else "",
+        )
+
+    primary_opts = _build_visit_options(db, visits[0], user.id)
+    if len(visits) == 1:
+        return primary_opts
+    return {
+        **primary_opts,
+        "visits": [_build_visit_options(db, v, user.id) for v in visits],
+    }
+
+
+@app.get("/nurse/visits/{visit_id}/cover-candidates")
+def nurse_get_cover_candidates(
+    visit_id: int,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Return ranked eligible cover candidates for this visit (no other patients' data)."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="You can only view candidates for your own visit")
+    return get_cover_candidates(db, visit, user.id)
+
+
+class CreateCoverRequestBody(BaseModel):
+    candidate_nurse_id: int
+    note: str = ""
+
+
+@app.post("/nurse/visits/{visit_id}/cover-requests", status_code=status.HTTP_201_CREATED)
+def nurse_create_cover_request(
+    visit_id: int,
+    body: CreateCoverRequestBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Create a single PENDING cover request for this visit."""
+    expire_stale_cover_requests(db)
+    visit = db.query(Visit).filter(Visit.id == visit_id).with_for_update().first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="You can only request cover for your own visit")
+    if visit.status in ("COMPLETED", "CANCELLED") or getattr(visit, "in_progress", False):
+        raise HTTPException(status_code=409, detail="Visit cannot be covered in its current state")
+    if body.candidate_nurse_id == user.id:
+        raise HTTPException(status_code=400, detail="Cannot request cover from yourself")
+
+    existing_pending = (
+        db.query(CoverRequest)
+        .filter(CoverRequest.visit_id == visit.id, CoverRequest.status == "PENDING")
+        .first()
+    )
+    if existing_pending:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "COVER_REQUEST_PENDING", "message": "A pending cover request already exists for this visit."},
+        )
+
+    eligible_ids = {c["nurse_id"] for c in get_cover_candidates(db, visit, user.id)}
+    if body.candidate_nurse_id not in eligible_ids:
+        # Check specifically if it's a time conflict vs general ineligibility
+        s_utc, _, e_buf_utc = compute_visit_window_utc(
+            visit.visit_date, visit.visit_time, getattr(visit, "duration_minutes", 60)
+        )
+        cv, cr = find_nurse_conflict(db, body.candidate_nurse_id, s_utc, e_buf_utc, exclude_visit_id=visit.id)
+        if cv or cr:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "NURSE_TIME_CONFLICT", "message": "Selected nurse has a schedule conflict."},
+            )
+        raise HTTPException(status_code=400, detail="Selected nurse is not eligible to cover this visit")
+
+    now = datetime.now(timezone.utc)
+    note_clean = (body.note or "").strip()
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if note_clean and patient:
+        note_lower = note_clean.lower()
+        note_digits = re.sub(r"\D", "", note_clean)
+        pat_user = db.query(User).filter(User.id == patient.patient_user_id).first() if patient.patient_user_id else None
+        try:
+            pat_name_meta, pat_phone_meta = get_patient_meta(patient)
+        except Exception:
+            pat_name_meta, pat_phone_meta = "", ""
+        candidate_names = [
+            n for n in [
+                pat_name_meta,
+                pat_user.full_name if pat_user else None,
+            ] if n
+        ]
+        for pname in candidate_names:
+            tokens = [t.strip().lower() for t in re.split(r"\s+", pname) if len(t.strip()) >= 3]
+            if pname.strip().lower() in note_lower or any(re.search(rf"\b{re.escape(tok)}\b", note_lower) for tok in tokens):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Cover request note must not contain the patient's name.",
+                )
+        candidate_phones = [
+            p for p in [
+                pat_phone_meta,
+                pat_user.phone if pat_user else None,
+            ] if p
+        ]
+        for pphone in candidate_phones:
+            pdigits = re.sub(r"\D", "", pphone)
+            if len(pdigits) >= 6 and (pdigits in note_digits or (len(pdigits) >= 8 and pdigits[-8:] in note_digits)):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Cover request note must not contain the patient's phone number.",
+                )
+
+    s_utc, _, _ = compute_visit_window_utc(
+        visit.visit_date, visit.visit_time, getattr(visit, "duration_minutes", 60)
+    )
+    within_3h = (s_utc - now) <= timedelta(hours=settings.cover_urgent_hours)
+    ttl_mins = settings.cover_request_urgent_minutes if within_3h else settings.cover_request_minutes
+    expires_at = now + timedelta(minutes=ttl_mins)
+
+    visit.cover_needed = True
+    req = CoverRequest(
+        visit_id=visit.id,
+        from_nurse=user.id,
+        to_nurse=body.candidate_nurse_id,
+        status="PENDING",
+        note=note_clean,
+        expires_at=expires_at,
+    )
+    db.add(req)
+
+    area = ((getattr(patient, "service_zone", "") or getattr(patient, "city", "Mumbai")) if patient else "Mumbai") or "Mumbai"
+    skills = sorted(get_required_skills(db, patient)) if patient else ["general"]
+    _notify(
+        db,
+        body.candidate_nurse_id,
+        f"Cover request: {area}, {visit.visit_date} at {visit.visit_time} ({getattr(visit, 'duration_minutes', 60)} min, {', '.join(skills)}).",
+    )
+    db.commit()
+    db.refresh(req)
+    log_audit(
+        db,
+        action="cover_request_created",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"cover_request_id={req.id}, to_nurse={req.to_nurse}, expires_at={expires_at.isoformat()}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": req.id,
+        "visit_id": req.visit_id,
+        "from_nurse": req.from_nurse,
+        "to_nurse": req.to_nurse,
+        "status": req.status,
+        "note": req.note,
+        "expires_at": req.expires_at.isoformat(),
+    }
+
+
+@app.get("/nurse/cover-requests/incoming")
+def nurse_list_incoming_cover_requests(
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Cover nurse: list incoming PENDING requests with ONLY area, date, time, duration, and care_type (no patient identity/health data)."""
+    expire_stale_cover_requests(db)
+    rows = (
+        db.query(CoverRequest)
+        .filter(CoverRequest.to_nurse == user.id, CoverRequest.status == "PENDING")
+        .order_by(CoverRequest.id.desc())
+        .all()
+    )
+    out = []
+    requester_ids = {r.from_nurse for r in rows}
+    requesters = (
+        {u.id: u for u in db.query(User).filter(User.id.in_(requester_ids)).all()}
+        if requester_ids
+        else {}
+    )
+    req_profiles = (
+        {p.nurse_id: p for p in db.query(NurseProfile).filter(NurseProfile.nurse_id.in_(requester_ids)).all()}
+        if requester_ids
+        else {}
+    )
+    for r in rows:
+        v = db.query(Visit).filter(Visit.id == r.visit_id).first()
+        if not v or v.status in ("COMPLETED", "CANCELLED"):
+            continue
+        pat = db.query(Patient).filter(Patient.id == v.patient_id).first()
+        area = ((getattr(pat, "service_zone", "") or getattr(pat, "city", "Mumbai")) if pat else "Mumbai") or "Mumbai"
+        skills = sorted(get_required_skills(db, pat)) if pat else ["general"]
+        req_user = requesters.get(r.from_nurse)
+        req_prof = req_profiles.get(r.from_nurse)
+        req_name = (req_user.full_name or "").strip() if req_user else "Nurse"
+        req_phone = req_prof.work_phone if (req_prof and req_prof.work_phone) else None
+        out.append({
+            "id": r.id,
+            "visit_id": r.visit_id,
+            "from_nurse": r.from_nurse,
+            "requester_name": req_name,
+            "requester_phone": req_phone,
+            "requester_can_message": True,
+            "area": area,
+            "visit_date": v.visit_date,
+            "visit_time": v.visit_time,
+            "duration_minutes": getattr(v, "duration_minutes", 60),
+            "care_type": skills,
+            "status": r.status,
+            "expires_at": r.expires_at.isoformat(),
+        })
+    return out
+
+
+@app.post("/nurse/cover-requests/{req_id}/accept")
+def nurse_accept_cover_request(
+    req_id: int,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Cover nurse accepts a single-visit cover request inside a per-nurse lock transaction."""
+    expire_stale_cover_requests(db)
+    acquire_nurse_lock(db, user.id)
+    req = db.query(CoverRequest).filter(CoverRequest.id == req_id).with_for_update().first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Cover request not found")
+    if req.to_nurse != user.id:
+        raise HTTPException(status_code=403, detail="You can only accept your own cover requests")
+    if req.status != "PENDING":
+        raise HTTPException(status_code=409, detail=f"Cover request is {req.status}")
+
+    visit = db.query(Visit).filter(Visit.id == req.visit_id).with_for_update().first()
+    if not visit or visit.status in ("COMPLETED", "CANCELLED") or getattr(visit, "in_progress", False):
+        raise HTTPException(status_code=409, detail="Visit is no longer available for cover")
+
+    s_utc, _, e_buf_utc = compute_visit_window_utc(
+        visit.visit_date, visit.visit_time, getattr(visit, "duration_minutes", 60)
+    )
+    cv, cr = find_nurse_conflict(db, user.id, s_utc, e_buf_utc, exclude_visit_id=visit.id)
+    if cv or cr:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "NURSE_TIME_CONFLICT", "message": "You have a schedule conflict at this time."},
+        )
+    cu = find_nurse_unavailability_conflict(db, user.id, s_utc, e_buf_utc)
+    if cu:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "NURSE_TIME_CONFLICT", "message": "You have an approved unavailability during this time."},
+        )
+
+    now = datetime.now(timezone.utc)
+    old_nurse_id = visit.nurse_id
+    # CORE RULE: only this single visit changes; patient.assigned_nurse_id and other visits stay unchanged
+    visit.nurse_id = user.id
+    visit.cover_needed = False
+    visit.needs_nurse = False
+    visit.assigned_at = now
+    visit.updated_at = now
+
+    req.status = "ACCEPTED"
+    req.decided_at = now
+
+    db.add(
+        VisitAssignmentHistory(
+            visit_id=visit.id,
+            from_nurse=old_nurse_id,
+            to_nurse=user.id,
+            reason=req.note or "Cover accepted",
+            mode="COVER",
+        )
+    )
+
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    pat_name, _ = get_patient_meta(patient) if patient else (f"Patient #{visit.patient_id}", "")
+    cover_first = (user.full_name or "").strip().split()[0] if user.full_name else "Nurse"
+
+    _notify(
+        db,
+        req.from_nurse,
+        f"Cover confirmed: {cover_first} accepted your cover request for {pat_name} on {visit.visit_date} at {visit.visit_time}.",
+    )
+    if patient and patient.patient_user_id:
+        _notify(
+            db,
+            patient.patient_user_id,
+            f"Your nurse for {visit.visit_date} is now {cover_first}.",
+        )
+    if patient:
+        notify_permitted_family(
+            db,
+            patient.id,
+            f"Your nurse for {visit.visit_date} is now {cover_first}.",
+        )
+    notify_admins(
+        db,
+        f"FYI: Visit #{visit.id} on {visit.visit_date} at {visit.visit_time} covered by {user.full_name}.",
+    )
+
+    db.commit()
+    db.refresh(req)
+    db.refresh(visit)
+    log_audit(
+        db,
+        action="cover_request_accepted",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"cover_request_id={req.id}, from_nurse={old_nurse_id}, to_nurse={user.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"id": req.id, "status": req.status, "visit_id": visit.id, "nurse_id": visit.nurse_id}
+
+
+class DeclineCoverBody(BaseModel):
+    reason: str = ""
+
+
+@app.post("/nurse/cover-requests/{req_id}/decline")
+def nurse_decline_cover_request(
+    req_id: int,
+    request: Request,
+    body: DeclineCoverBody = DeclineCoverBody(),
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    expire_stale_cover_requests(db)
+    req = db.query(CoverRequest).filter(CoverRequest.id == req_id).with_for_update().first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Cover request not found")
+    if req.to_nurse != user.id:
+        raise HTTPException(status_code=403, detail="You can only decline your own cover requests")
+    if req.status != "PENDING":
+        raise HTTPException(status_code=409, detail=f"Cover request is {req.status}")
+
+    now = datetime.now(timezone.utc)
+    req.status = "DECLINED"
+    req.decided_at = now
+    v = db.query(Visit).filter(Visit.id == req.visit_id).first()
+    v_label = f"on {v.visit_date} at {v.visit_time}" if v else f"#{req.visit_id}"
+    _notify(
+        db,
+        req.from_nurse,
+        f"Your cover request for visit #{req.visit_id} ({v_label}) was declined. Please choose another candidate or contact support.",
+    )
+    db.commit()
+    log_audit(
+        db,
+        action="cover_request_declined",
+        user_id=user.id,
+        resource=f"visit:{req.visit_id}",
+        details=f"cover_request_id={req.id}, reason={body.reason}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"id": req.id, "status": req.status, "visit_id": req.visit_id}
+
+
+class RescheduleRequestBody(BaseModel):
+    visit_date: str
+    visit_time: str
+    reason: str
+
+
+@app.post("/nurse/visits/{visit_id}/reschedule-request")
+def nurse_reschedule_request(
+    visit_id: int,
+    body: RescheduleRequestBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Original nurse reschedules a NORMAL, post-first-visit visit within RESCHEDULE_MAX_DAYS; reuses propose-time flow."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).with_for_update().first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="You can only reschedule your own visit")
+    if visit.status in ("COMPLETED", "CANCELLED") or getattr(visit, "in_progress", False):
+        raise HTTPException(status_code=409, detail="Visit cannot be rescheduled in its current state")
+
+    new_date = body.visit_date.strip()
+    new_time = body.visit_time.strip()
+    new_reason = body.reason.strip()
+    if not new_reason:
+        raise HTTPException(status_code=400, detail="reason is required")
+
+    ok, code = get_reschedule_eligibility(db, visit, new_date)
+    if not ok:
+        msg_map = {
+            "CRITICAL_VISIT": "Critical visits cannot be rescheduled by the nurse. Arrange cover or contact admin.",
+            "FIRST_VISIT": "First visit cannot be rescheduled by the nurse. Arrange cover or contact admin.",
+            "TOO_FAR": f"Reschedule date must be within {settings.reschedule_max_days} days. Arrange cover or contact admin.",
+            "INVALID_DATE": "Invalid visit_date format.",
+        }
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN if code != "INVALID_DATE" else status.HTTP_400_BAD_REQUEST,
+            detail={"code": code, "message": msg_map.get(code or "", "Cannot reschedule this visit.")},
+        )
+
+    acquire_nurse_lock(db, user.id)
+    acquire_patient_lock(db, visit.patient_id)
+    try:
+        s_utc, _, e_buf_utc = compute_visit_window_utc(
+            new_date, new_time, getattr(visit, "duration_minutes", 60)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    cv, cr = find_nurse_conflict(db, user.id, s_utc, e_buf_utc, exclude_visit_id=visit.id)
+    if cv or cr:
+        raise_nurse_conflict_409(
+            db, "nurse", user.id, new_date, getattr(visit, "duration_minutes", 60), conflict_visit=cv, conflict_care_req=cr, exclude_visit_id=visit.id
+        )
+    raise_if_nurse_unavailable(
+        db, user.id, s_utc, e_buf_utc, "nurse", new_date, getattr(visit, "duration_minutes", 60)
+    )
+    pv = find_patient_conflict(db, visit.patient_id, s_utc, e_buf_utc, exclude_visit_id=visit.id)
+    if pv:
+        raise_patient_conflict_409(db, "nurse", pv)
+
+    visit.visit_date = new_date
+    visit.visit_time = new_time
+    visit.scheduled_start_utc = s_utc
+    visit.scheduled_end_utc = e_buf_utc
+    visit.change_reason = new_reason
+    visit.nurse_accepted = True
+    visit.patient_accepted = False
+    visit.status = "PROPOSED"
+    visit.cover_needed = False
+    visit.updated_at = datetime.now(timezone.utc)
+
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if patient and patient.patient_user_id:
+        _notify(
+            db,
+            patient.patient_user_id,
+            f"Nurse proposed new time {visit.visit_date} {visit.visit_time} ({visit.change_reason}).",
+        )
+    db.commit()
+    db.refresh(visit)
+    log_audit(
+        db,
+        action="visit_reschedule_requested",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"date={visit.visit_date}, time={visit.visit_time}, reason={visit.change_reason}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_visit(db, visit)
+
+
+class SupportRequestCreateBody(BaseModel):
+    type: str = "NO_COVER"
+    note: str = ""
+    visit_ids: list[int] | None = None
+
+
+@app.post("/nurse/visits/{visit_id}/support-request", status_code=status.HTTP_201_CREATED)
+def nurse_create_support_request(
+    visit_id: int,
+    body: SupportRequestCreateBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Escalate to admin when no cover nurse is available. Original nurse stays responsible until resolved."""
+    target_ids = list(dict.fromkeys([visit_id] + (body.visit_ids or [])))
+    visits = db.query(Visit).filter(Visit.id.in_(target_ids)).with_for_update().all()
+    if len(visits) != len(target_ids):
+        raise HTTPException(status_code=404, detail="Visit not found")
+    for v in visits:
+        if v.nurse_id != user.id:
+            raise HTTPException(status_code=403, detail="You can only request support for your own visits")
+        if v.status in ("COMPLETED", "CANCELLED"):
+            raise HTTPException(status_code=409, detail=f"Visit is {v.status}")
+
+    now = datetime.now(timezone.utc)
+    sr = SupportRequest(
+        nurse_id=user.id,
+        visit_ids=target_ids,
+        reason=(body.type or "NO_COVER").strip().upper(),
+        note=(body.note or "").strip(),
+        status="OPEN",
+        last_reminded_at=now,
+    )
+    db.add(sr)
+    for v in visits:
+        v.needs_nurse = True
+        v.cover_needed = True
+        v.last_escalation_alert_at = now
+        v.updated_at = now
+        pat = db.query(Patient).filter(Patient.id == v.patient_id).first()
+        if pat and pat.patient_user_id:
+            _notify(db, pat.patient_user_id, "We are arranging a nurse for this visit. We will update you soon.")
+
+    notify_admins(
+        db,
+        f"URGENT: Support request from {user.full_name} for visit(s) {target_ids} ({sr.reason}). {sr.note}".strip(),
+    )
+    db.commit()
+    db.refresh(sr)
+    log_audit(
+        db,
+        action="support_request_created",
+        user_id=user.id,
+        resource=f"support_request:{sr.id}",
+        details=f"visit_ids={target_ids}, reason={sr.reason}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": sr.id,
+        "nurse_id": sr.nurse_id,
+        "visit_ids": sr.visit_ids,
+        "reason": sr.reason,
+        "note": sr.note,
+        "status": sr.status,
+        "patient_message": "We are arranging a nurse for this visit. We will update you soon.",
+    }
+
+
+@app.get("/admin/support-requests")
+def admin_list_support_requests(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    check_and_repeat_support_reminders(db)
+    rows = db.query(SupportRequest).order_by(SupportRequest.id.desc()).all()
+    return [
+        {
+            "id": r.id,
+            "nurse_id": r.nurse_id,
+            "visit_ids": r.visit_ids,
+            "reason": r.reason,
+            "note": r.note,
+            "status": r.status,
+            "resolved_by": r.resolved_by,
+            "resolution": r.resolution,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
+class AdminSupportDecisionBody(BaseModel):
+    status: Literal["OPEN", "IN_PROGRESS", "RESOLVED"]
+    resolution: str = ""
+
+
+@app.patch("/admin/support-requests/{req_id}")
+def admin_update_support_request(
+    req_id: int,
+    body: AdminSupportDecisionBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    sr = db.query(SupportRequest).filter(SupportRequest.id == req_id).first()
+    if not sr:
+        raise HTTPException(status_code=404, detail="Support request not found")
+    sr.status = body.status
+    sr.resolution = (body.resolution or "").strip()
+    if body.status == "RESOLVED":
+        sr.resolved_by = admin.id
+    sr.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(sr)
+    log_audit(
+        db,
+        action="support_request_updated",
+        user_id=admin.id,
+        resource=f"support_request:{sr.id}",
+        details=f"status={sr.status}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": sr.id,
+        "status": sr.status,
+        "resolved_by": sr.resolved_by,
+        "resolution": sr.resolution,
+    }
+
+
+class AdminSingleVisitAssignBody(BaseModel):
+    nurse_id: int
+    reason: str = "Admin cover assignment"
+
+
+@app.post("/admin/visits/{visit_id}/assign-nurse")
+def admin_assign_single_visit_nurse(
+    visit_id: int,
+    body: AdminSingleVisitAssignBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin assigns or overrides cover for a single visit without changing patient.assigned_nurse_id."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).with_for_update().first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.status in ("COMPLETED", "CANCELLED"):
+        raise HTTPException(status_code=409, detail=f"Visit is {visit.status}")
+
+    nurse = (
+        db.query(User)
+        .join(Role)
+        .filter(User.id == body.nurse_id, Role.name == "nurse", User.is_active.is_(True))
+        .first()
+    )
+    if not nurse:
+        raise HTTPException(status_code=400, detail="nurse_id must be an active nurse")
+
+    acquire_nurse_lock(db, nurse.id)
+    s_utc, _, e_buf_utc = compute_visit_window_utc(
+        visit.visit_date, visit.visit_time, getattr(visit, "duration_minutes", 60)
+    )
+    cv, cr = find_nurse_conflict(db, nurse.id, s_utc, e_buf_utc, exclude_visit_id=visit.id)
+    if cv or cr:
+        raise_nurse_conflict_409(
+            db, "admin", nurse.id, visit.visit_date, getattr(visit, "duration_minutes", 60), conflict_visit=cv, conflict_care_req=cr, exclude_visit_id=visit.id
+        )
+    raise_if_nurse_unavailable(
+        db, nurse.id, s_utc, e_buf_utc, "admin", visit.visit_date, getattr(visit, "duration_minutes", 60)
+    )
+
+    now = datetime.now(timezone.utc)
+    old_nid = visit.nurse_id
+    visit.nurse_id = nurse.id
+    visit.needs_nurse = False
+    visit.cover_needed = False
+    visit.assigned_at = now
+    visit.updated_at = now
+
+    # Override any PENDING cover requests for this visit
+    db.query(CoverRequest).filter(
+        CoverRequest.visit_id == visit.id, CoverRequest.status == "PENDING"
+    ).update({"status": "CANCELLED", "decided_at": now}, synchronize_session=False)
+
+    db.add(
+        VisitAssignmentHistory(
+            visit_id=visit.id,
+            from_nurse=old_nid,
+            to_nurse=nurse.id,
+            reason=(body.reason or "Admin cover assignment").strip(),
+            mode="ADMIN",
+        )
+    )
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    first_name = (nurse.full_name or "").strip().split()[0] if nurse.full_name else "Nurse"
+    if patient and patient.patient_user_id:
+        _notify(db, patient.patient_user_id, f"Your nurse for {visit.visit_date} is now {first_name}.")
+    if patient:
+        notify_permitted_family(db, patient.id, f"Your nurse for {visit.visit_date} is now {first_name}.")
+    _notify(db, nurse.id, f"Assigned to cover visit #{visit.id} on {visit.visit_date} at {visit.visit_time}.")
+    db.commit()
+    db.refresh(visit)
+    log_audit(
+        db,
+        action="admin_visit_nurse_assigned",
+        user_id=admin.id,
+        resource=f"visit:{visit.id}",
+        details=f"from={old_nid}, to={nurse.id}, reason={body.reason}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_visit(db, visit)
+
+
+class VisitPriorityBody(BaseModel):
+    priority: Literal["NORMAL", "CRITICAL"]
+
+
+@app.patch("/visits/{visit_id}/priority")
+def set_visit_priority(
+    visit_id: int,
+    body: VisitPriorityBody,
+    request: Request,
+    actor: User = Depends(require_roles("doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    visit.priority = body.priority
+    visit.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(visit)
+    log_audit(
+        db,
+        action="visit_priority_updated",
+        user_id=actor.id,
+        resource=f"visit:{visit.id}",
+        details=f"priority={visit.priority}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_visit(db, visit)
+
+
+class NurseUnavailabilityRequest(BaseModel):
+    start_at: datetime
+    end_at: datetime
+    type: Literal["SICK", "EMERGENCY", "LEAVE", "OTHER"]
+    reason: str = ""
+
+
+@app.post("/nurse/unavailability", status_code=status.HTTP_201_CREATED)
+def nurse_create_unavailability(
+    body: NurseUnavailabilityRequest,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Create nurse unavailability. Returns affected visits with cover/reschedule/support options (no auto-reassign)."""
+    s_at = body.start_at if body.start_at.tzinfo else body.start_at.replace(tzinfo=timezone.utc)
+    e_at = body.end_at if body.end_at.tzinfo else body.end_at.replace(tzinfo=timezone.utc)
+    if e_at <= s_at:
+        raise HTTPException(status_code=400, detail="end_at must be after start_at")
+
+    immediate_approval = body.type in ("SICK", "EMERGENCY")
+    unavail = NurseUnavailability(
+        nurse_id=user.id,
+        start_at=s_at,
+        end_at=e_at,
+        type=body.type,
+        reason=(body.reason or "").strip(),
+        status="APPROVED" if immediate_approval else "REQUESTED",
+        decided_by=user.id if immediate_approval else None,
+        decided_at=datetime.now(timezone.utc) if immediate_approval else None,
+    )
+    db.add(unavail)
+    db.commit()
+    db.refresh(unavail)
+
+    candidate_visits = (
+        db.query(Visit)
+        .filter(Visit.nurse_id == user.id, Visit.status.notin_(("COMPLETED", "CANCELLED")))
+        .order_by(Visit.visit_date.asc(), Visit.id.asc())
+        .all()
+    )
+    affected: list[dict] = []
+    for v in candidate_visits:
+        v_start, _, v_end_buf = compute_visit_window_utc(
+            v.visit_date, v.visit_time, getattr(v, "duration_minutes", 60)
+        )
+        if not (v_start < e_at and s_at < v_end_buf):
+            continue
+        if immediate_approval:
+            v.cover_needed = True
+            v.updated_at = datetime.now(timezone.utc)
+        affected.append(_build_visit_options(db, v, user.id))
+
+    if immediate_approval and affected:
+        db.commit()
+
+    if not immediate_approval:
+        notify_admins(
+            db,
+            f"Leave request #{unavail.id} from {user.full_name} ({s_at.date()} to {e_at.date()}) needs approval.",
+        )
+        db.commit()
+
+    log_audit(
+        db,
+        action="nurse_unavailability_created",
+        user_id=user.id,
+        resource=f"unavailability:{unavail.id}",
+        details=f"type={unavail.type}, status={unavail.status}, affected={len(affected)}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": unavail.id,
+        "status": unavail.status,
+        "type": unavail.type,
+        "affected_visits": affected,
+    }
+
+
+@app.get("/admin/unavailability")
+def admin_list_unavailability(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    rows = db.query(NurseUnavailability).order_by(NurseUnavailability.id.desc()).all()
+    return [
+        {
+            "id": r.id,
+            "nurse_id": r.nurse_id,
+            "start_at": r.start_at.isoformat(),
+            "end_at": r.end_at.isoformat(),
+            "type": r.type,
+            "reason": r.reason,
+            "status": r.status,
+            "decided_by": r.decided_by,
+            "decided_at": r.decided_at.isoformat() if r.decided_at else None,
+        }
+        for r in rows
+    ]
+
+
+class AdminUnavailabilityDecision(BaseModel):
+    status: Literal["APPROVED", "REJECTED"]
+    reason: str = ""
+
+
+@app.patch("/admin/unavailability/{unavail_id}")
+def admin_decide_unavailability(
+    unavail_id: int,
+    body: AdminUnavailabilityDecision,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    row = db.query(NurseUnavailability).filter(NurseUnavailability.id == unavail_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Unavailability request not found")
+    row.status = body.status
+    row.decided_by = admin.id
+    row.decided_at = datetime.now(timezone.utc)
+
+    affected_ids: list[int] = []
+    if body.status == "APPROVED":
+        s_at = row.start_at if row.start_at.tzinfo else row.start_at.replace(tzinfo=timezone.utc)
+        e_at = row.end_at if row.end_at.tzinfo else row.end_at.replace(tzinfo=timezone.utc)
+        visits = (
+            db.query(Visit)
+            .filter(Visit.nurse_id == row.nurse_id, Visit.status.notin_(("COMPLETED", "CANCELLED")))
+            .all()
+        )
+        for v in visits:
+            v_start, _, v_end_buf = compute_visit_window_utc(
+                v.visit_date, v.visit_time, getattr(v, "duration_minutes", 60)
+            )
+            if v_start < e_at and s_at < v_end_buf:
+                v.cover_needed = True
+                v.updated_at = datetime.now(timezone.utc)
+                affected_ids.append(v.id)
+        if affected_ids:
+            _notify(
+                db,
+                row.nurse_id,
+                f"Your leave ({row.start_at.date()} to {row.end_at.date()}) was approved. Please arrange cover for visit(s) {affected_ids}.",
+            )
+    db.commit()
+    db.refresh(row)
+    log_audit(
+        db,
+        action="admin_unavailability_decided",
+        user_id=admin.id,
+        resource=f"unavailability:{row.id}",
+        details=f"status={row.status}, affected_visits={affected_ids}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"id": row.id, "status": row.status, "affected_visit_ids": affected_ids}
+
+
+@app.get("/admin/replacements")
+def admin_list_replacements(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: overview of visits needing cover/nurse, cover requests, and assignment history."""
+    expire_stale_cover_requests(db)
+    check_and_repeat_support_reminders(db)
+    needs = (
+        db.query(Visit)
+        .filter((Visit.needs_nurse.is_(True)) | (Visit.cover_needed.is_(True)), Visit.status.notin_(("COMPLETED", "CANCELLED")))
+        .order_by(Visit.visit_date.asc(), Visit.id.asc())
+        .all()
+    )
+    history = db.query(VisitAssignmentHistory).order_by(VisitAssignmentHistory.id.desc()).limit(100).all()
+    return {
+        "needs_nurse": [_serialize_visit(db, v) for v in needs],
+        "covered": [
+            {"id": h.id, "visit_id": h.visit_id, "from_nurse": h.from_nurse, "to_nurse": h.to_nurse, "reason": h.reason, "at": h.created_at.isoformat()}
+            for h in history if h.mode == "COVER" and h.to_nurse is not None
+        ],
+        "manually_reassigned": [
+            {"id": h.id, "visit_id": h.visit_id, "from_nurse": h.from_nurse, "to_nurse": h.to_nurse, "reason": h.reason, "at": h.created_at.isoformat()}
+            for h in history if h.mode == "ADMIN"
+        ],
+    }
+
+
+@app.get("/admin/nurses/availability")
+def admin_nurses_availability(
+    date_str: str = Query(..., alias="date"),
+    zone: str = "",
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: free and busy windows for active nurses on a given date."""
+    nurse_role = db.query(Role).filter(Role.name == "nurse").first()
+    nurses = (
+        db.query(User)
+        .filter(User.role_id == nurse_role.id, User.is_active.is_(True))
+        .all()
+        if nurse_role
+        else []
+    )
+    profiles = {
+        p.nurse_id: p
+        for p in db.query(NurseProfile).filter(NurseProfile.nurse_id.in_([n.id for n in nurses])).all()
+    } if nurses else {}
+
+    out = []
+    zone_low = zone.strip().lower()
+    for n in nurses:
+        prof = profiles.get(n.id)
+        if prof and not prof.is_active:
+            continue
+        if zone_low and prof and prof.service_zones:
+            if zone_low not in {z.strip().lower() for z in prof.service_zones}:
+                continue
+        day_visits = (
+            db.query(Visit)
+            .filter(
+                Visit.nurse_id == n.id,
+                Visit.visit_date == date_str,
+                Visit.status.notin_(("COMPLETED", "CANCELLED")),
+            )
+            .order_by(Visit.id.asc())
+            .all()
+        )
+        busy = [
+            {
+                "type": "VISIT",
+                "visit_id": v.id,
+                "time": v.visit_time,
+                "duration_minutes": getattr(v, "duration_minutes", 60),
+                "reason": f"Visit #{v.id} ({v.status})",
+            }
+            for v in day_visits
+        ]
+        free_slots = compute_suggested_slots(db, n.id, date_str, 60, limit=6)
+        out.append({
+            "nurse_id": n.id,
+            "nurse_name": n.full_name,
+            "busy_windows": busy,
+            "free_slots": free_slots,
+        })
+    return out
+
+
+class HomeLocationRequest(BaseModel):
+    home_lat: float
+    home_lng: float
+    label: str = "Home"
+
+
+@app.put("/patient/home-location")
+def upsert_patient_home_location(
+    body: HomeLocationRequest,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient record not found")
+    loc = db.query(PatientLocation).filter(PatientLocation.patient_id == patient.id).first()
+    if not loc:
+        loc = PatientLocation(patient_id=patient.id, home_lat=body.home_lat, home_lng=body.home_lng, label=body.label)
+        db.add(loc)
+    else:
+        loc.home_lat = body.home_lat
+        loc.home_lng = body.home_lng
+        loc.label = body.label
+    db.commit()
+    db.refresh(loc)
+    return {"patient_id": patient.id, "home_lat": loc.home_lat, "home_lng": loc.home_lng, "label": loc.label}
+
+
+class ShareLocationRequest(BaseModel):
+    lat: float
+    lng: float
+    accuracy: float | None = None
+
+
+def _save_visit_location_share(
+    db: Session, visit: Visit, patient: Patient, body: ShareLocationRequest, kind: str, user: User, request: Request
+) -> dict:
+    if not visit.nurse_id:
+        raise HTTPException(status_code=400, detail="Visit has no assigned nurse")
+    _, v_end, _ = compute_visit_window_utc(visit.visit_date, visit.visit_time, getattr(visit, "duration_minutes", 60))
+    expires_at = v_end + timedelta(hours=1)
+    share = (
+        db.query(VisitLocationShare)
+        .filter(VisitLocationShare.visit_id == visit.id, VisitLocationShare.kind == kind)
+        .first()
+    )
+    if not share:
+        share = VisitLocationShare(
+            visit_id=visit.id,
+            patient_id=patient.id,
+            nurse_id=visit.nurse_id,
+            lat=body.lat,
+            lng=body.lng,
+            accuracy=body.accuracy,
+            kind=kind,
+            expires_at=expires_at,
+        )
+        db.add(share)
+    else:
+        share.nurse_id = visit.nurse_id
+        share.lat = body.lat
+        share.lng = body.lng
+        share.accuracy = body.accuracy
+        share.expires_at = expires_at
+    db.commit()
+    db.refresh(share)
+    log_audit(
+        db,
+        action="visit_location_shared",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"kind={kind}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"visit_id": visit.id, "kind": kind, "expires_at": share.expires_at.isoformat()}
+
+
+@app.post("/patient/visits/{visit_id}/share-location")
+def patient_share_visit_pin(
+    visit_id: int,
+    body: ShareLocationRequest,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not patient or not visit or visit.patient_id != patient.id:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    return _save_visit_location_share(db, visit, patient, body, "PIN", user, request)
+
+
+@app.post("/patient/visits/{visit_id}/live-location")
+def patient_share_visit_live(
+    visit_id: int,
+    body: ShareLocationRequest,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not patient or not visit or visit.patient_id != patient.id:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    return _save_visit_location_share(db, visit, patient, body, "LIVE", user, request)
+
+
+@app.delete("/patient/visits/{visit_id}/live-location")
+def patient_stop_visit_live(
+    visit_id: int,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not patient or not visit or visit.patient_id != patient.id:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    db.query(VisitLocationShare).filter(
+        VisitLocationShare.visit_id == visit.id, VisitLocationShare.kind == "LIVE"
+    ).delete(synchronize_session=False)
+    db.commit()
+    return {"stopped": True}
+
+
+@app.get("/nurse/visits/{visit_id}/patient-location")
+def nurse_get_visit_patient_location(
+    visit_id: int,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Current assigned nurse only, from visit start -2h to end +1h; falls back to home pin."""
+    now = datetime.now(timezone.utc)
+    # Purge shared coordinates 24h after visit completion (keep PatientLocation home pin)
+    cutoff_24h = now - timedelta(hours=24)
+    old_completed_ids = [
+        v.id
+        for v in db.query(Visit)
+        .filter(Visit.status == "COMPLETED", Visit.completed_at.is_not(None), Visit.completed_at <= cutoff_24h)
+        .all()
+    ]
+    if old_completed_ids:
+        db.query(VisitLocationShare).filter(VisitLocationShare.visit_id.in_(old_completed_ids)).delete(
+            synchronize_session=False
+        )
+        db.commit()
+
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the current assigned nurse can view visit location")
+
+    v_start, v_end, _ = compute_visit_window_utc(
+        visit.visit_date, visit.visit_time, getattr(visit, "duration_minutes", 60)
+    )
+    win_start = v_start - timedelta(hours=2)
+    win_end = v_end + timedelta(hours=1)
+    if not (win_start <= now <= win_end):
+        raise HTTPException(
+            status_code=403,
+            detail="Patient location is available only from 2 hours before visit start until 1 hour after visit end",
+        )
+
+    # Expire stale LIVE shares
+    db.query(VisitLocationShare).filter(
+        VisitLocationShare.visit_id == visit.id,
+        VisitLocationShare.kind == "LIVE",
+        VisitLocationShare.expires_at < now,
+    ).delete(synchronize_session=False)
+    db.commit()
+
+    share = (
+        db.query(VisitLocationShare)
+        .filter(VisitLocationShare.visit_id == visit.id, VisitLocationShare.expires_at >= now)
+        .order_by(VisitLocationShare.updated_at.desc())
+        .first()
+    )
+    if share:
+        lat, lng, source = share.lat, share.lng, share.kind
+    else:
+        home = db.query(PatientLocation).filter(PatientLocation.patient_id == visit.patient_id).first()
+        if not home:
+            raise HTTPException(status_code=404, detail="No shared or home location available")
+        lat, lng, source = home.home_lat, home.home_lng, "HOME_PIN"
+
+    log_audit(
+        db,
+        action="visit_location_viewed",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"source={source}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "visit_id": visit.id,
+        "source": source,
+        "lat": lat,
+        "lng": lng,
+        "navigate_url": f"https://www.google.com/maps/dir/?api=1&destination={lat},{lng}",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Patient Daily Check-Ins, Extra Care Requests, and Latest Visit Summary
+# ---------------------------------------------------------------------------
+
+
+class PatientCheckinRequest(BaseModel):
+    mood: Literal["GOOD", "OKAY", "NOT_WELL"]
+    symptoms: list[str] = []
+    note: str = ""
+    original_text: str | None = None
+    original_lang: Literal["en", "mr", "hi", "other"] = "en"
+    input_method: Literal["TYPED", "VOICE"] = "TYPED"
+    checkin_date: str | None = None
+
+
+class CareRequestCreate(BaseModel):
+    care_type: Literal["CHECKUP_VISIT", "FEW_HOURS", "FULL_DAY", "BED_CARE", "OTHER"]
+    start_date: str
+    duration_text: str
+    note: str = ""
+    original_text: str | None = None
+    original_lang: Literal["en", "mr", "hi", "other"] = "en"
+    input_method: Literal["TYPED", "VOICE"] = "TYPED"
+
+
+class AdminCareRequestUpdate(BaseModel):
+    status: Literal["ASSIGNED", "NOT_AVAILABLE"]
+    assigned_nurse_id: int | None = None
+    admin_message: str | None = None
+
+
+def _get_patient_for_user(db: Session, user: User) -> Patient:
+    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="No patient record linked to this login")
+    return patient
+
+
+def _serialize_checkin(row: PatientCheckin) -> dict:
+    advice_msg = (
+        "Please contact your doctor for medical advice. VivoQuest does not diagnose conditions."
+        if row.alert_level == "ADVISE_DOCTOR"
+        else None
+    )
+    orig = row.original_text or row.note
+    return {
+        "id": row.id,
+        "patient_id": row.patient_id,
+        "checkin_date": row.checkin_date,
+        "mood": row.mood,
+        "symptoms": list(row.symptoms or []),
+        "note": row.note,
+        "original_text": orig,
+        "original_lang": row.original_lang or "en",
+        "translated_en": row.translated_en,
+        "translation_status": row.translation_status or "NONE",
+        "input_method": row.input_method,
+        "alert_level": row.alert_level,
+        "alert_keywords": list(row.alert_keywords or []),
+        "advice_message": advice_msg,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _list_checkins_for_patient(db: Session, patient_id: int, days: int) -> list[dict]:
+    clamped_days = max(1, min(days, 90))
+    cutoff_date = (datetime.now(timezone.utc).date() - timedelta(days=clamped_days - 1)).isoformat()
+    rows = (
+        db.query(PatientCheckin)
+        .filter(PatientCheckin.patient_id == patient_id, PatientCheckin.checkin_date >= cutoff_date)
+        .order_by(PatientCheckin.checkin_date.desc(), PatientCheckin.id.desc())
+        .all()
+    )
+    return [_serialize_checkin(r) for r in rows]
+
+
+def _serialize_care_request(db: Session, row: CareRequest) -> dict:
+    nurse = db.query(User).filter(User.id == row.assigned_nurse_id).first() if row.assigned_nurse_id else None
+    orig = row.original_text or row.note
+    return {
+        "id": row.id,
+        "patient_id": row.patient_id,
+        "care_type": row.care_type,
+        "start_date": row.start_date,
+        "duration_text": row.duration_text,
+        "note": row.note,
+        "original_text": orig,
+        "original_lang": row.original_lang or "en",
+        "translated_en": row.translated_en,
+        "translation_status": row.translation_status or "NONE",
+        "input_method": row.input_method or "TYPED",
+        "status": row.status,
+        "assigned_nurse_id": row.assigned_nurse_id,
+        "assigned_nurse_name": nurse.full_name if nurse else None,
+        "admin_message": row.admin_message,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _notify_admins(db: Session, text_msg: str) -> None:
+    admin_users = (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .filter(Role.name == "admin", User.is_active.is_(True))
+        .all()
+    )
+    for adm in admin_users:
+        _notify(db, adm.id, text_msg)
+
+
+@app.post("/patient/checkins")
+def upsert_patient_checkin(
+    body: PatientCheckinRequest,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: create or update today's daily check-in with keyword triage."""
+    patient = _get_patient_for_user(db, user)
+    if body.checkin_date:
+        try:
+            date.fromisoformat(body.checkin_date)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="checkin_date must be YYYY-MM-DD")
+        target_date = body.checkin_date
+    else:
+        target_date = datetime.now(timezone.utc).date().isoformat()
+
+    clean_symptoms = [s.strip() for s in body.symptoms if s and s.strip()]
+    clean_orig = (body.original_text if body.original_text is not None else body.note or "").strip()
+    clean_note = (body.note or clean_orig).strip()
+
+    tr = get_translator().translate_to_english(clean_orig, body.original_lang)
+    combined_for_keywords = " ".join(p for p in [clean_orig, tr.translated_en or ""] if p)
+    matched = detect_checkin_keywords(combined_for_keywords, clean_symptoms)
+    alert_level = "ADVISE_DOCTOR" if matched else "NONE"
+
+    row = (
+        db.query(PatientCheckin)
+        .filter(PatientCheckin.patient_id == patient.id, PatientCheckin.checkin_date == target_date)
+        .first()
+    )
+    if row:
+        row.mood = body.mood
+        row.symptoms = clean_symptoms
+        row.note = clean_note
+        row.input_method = body.input_method
+        row.original_text = clean_orig
+        row.original_lang = body.original_lang
+        row.translated_en = tr.translated_en
+        row.translation_status = tr.status
+        row.alert_level = alert_level
+        row.alert_keywords = matched
+        row.updated_at = datetime.now(timezone.utc)
+    else:
+        row = PatientCheckin(
+            patient_id=patient.id,
+            checkin_date=target_date,
+            mood=body.mood,
+            symptoms=clean_symptoms,
+            note=clean_note,
+            input_method=body.input_method,
+            original_text=clean_orig,
+            original_lang=body.original_lang,
+            translated_en=tr.translated_en,
+            translation_status=tr.status,
+            alert_level=alert_level,
+            alert_keywords=matched,
+        )
+        db.add(row)
+
+    db.flush()
+
+    if alert_level == "ADVISE_DOCTOR" and patient.assigned_nurse_id:
+        reported_items = clean_symptoms if clean_symptoms else matched
+        summary = ", ".join(reported_items[:5]) if reported_items else ", ".join(matched)
+        _notify(db, patient.assigned_nurse_id, f"Patient reported: {summary}")
+
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db,
+        action="patient_checkin_upsert",
+        user_id=user.id,
+        resource=f"patient:{patient.id}:checkin:{row.id}",
+        details=f"date={target_date}, mood={body.mood}, alert_level={alert_level}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_checkin(row)
+
+
+@app.get("/patient/checkins")
+def get_my_checkins(
+    days: int = 14,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: list own daily check-ins for the last N days."""
+    patient = _get_patient_for_user(db, user)
+    return _list_checkins_for_patient(db, patient.id, days)
+
+
+@app.get("/nurse/patients/{patient_id}/checkins")
+def nurse_get_patient_checkins(
+    patient_id: int,
+    days: int = 14,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Nurse-only (assigned nurse): list daily check-ins for an assigned patient."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    if not _nurse_has_active_patient_access(db, user.id, patient.id):
+        raise HTTPException(status_code=403, detail="Access denied")
+    return _list_checkins_for_patient(db, patient.id, days)
+
+
+@app.get("/doctor/patients/{patient_id}/checkins")
+def doctor_get_patient_checkins(
+    patient_id: int,
+    days: int = 14,
+    user: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Doctor-only (assigned doctor): list daily check-ins for an assigned patient."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    is_plan_reviewer = (
+        db.query(CarePlan.id)
+        .filter(CarePlan.patient_id == patient.id, CarePlan.reviewed_by == user.id)
+        .first()
+        is not None
+    )
+    has_doc_note = (
+        db.query(DoctorNote.id)
+        .filter(DoctorNote.patient_id == patient.id, DoctorNote.doctor_id == user.id)
+        .first()
+        is not None
+    )
+    if not is_plan_reviewer and not has_doc_note:
+        raise HTTPException(status_code=403, detail="Access denied")
+    return _list_checkins_for_patient(db, patient.id, days)
+
+
+@app.post("/patient/care-requests", status_code=status.HTTP_201_CREATED)
+def create_care_request(
+    body: CareRequestCreate,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: submit an extra care request."""
+    patient = _get_patient_for_user(db, user)
+    try:
+        parsed_start = date.fromisoformat(body.start_date)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="start_date must be YYYY-MM-DD")
+    tomorrow_local = datetime.now(CLINIC_TZ).date() + timedelta(days=1)
+    if parsed_start < tomorrow_local:
+        raise HTTPException(
+            status_code=422,
+            detail=f"start_date must be tomorrow ({tomorrow_local.isoformat()}) or a future date",
+        )
+    duration_clean = (body.duration_text or "").strip()
+    if not duration_clean:
+        raise HTTPException(status_code=422, detail="duration_text is required")
+
+    clean_orig = (body.original_text if body.original_text is not None else body.note or "").strip()
+    clean_note = (body.note or clean_orig).strip()
+    tr = get_translator().translate_to_english(clean_orig, body.original_lang)
+
+    row = CareRequest(
+        patient_id=patient.id,
+        care_type=body.care_type,
+        start_date=body.start_date,
+        duration_text=duration_clean,
+        note=clean_note,
+        input_method=body.input_method,
+        original_text=clean_orig,
+        original_lang=body.original_lang,
+        translated_en=tr.translated_en,
+        translation_status=tr.status,
+        status="REQUESTED",
+    )
+    db.add(row)
+    db.flush()
+
+    _notify_admins(
+        db,
+        f"New extra care request #{row.id} ({row.care_type}, start {row.start_date}) from {user.full_name}.",
+    )
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db,
+        action="care_request_created",
+        user_id=user.id,
+        resource=f"care_request:{row.id}",
+        details=f"patient_id={patient.id}, care_type={row.care_type}, start_date={row.start_date}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_care_request(db, row)
+
+
+@app.get("/patient/care-requests")
+def list_my_care_requests(
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: list own extra care requests."""
+    patient = _get_patient_for_user(db, user)
+    rows = (
+        db.query(CareRequest)
+        .filter(CareRequest.patient_id == patient.id)
+        .order_by(CareRequest.id.desc())
+        .all()
+    )
+    return [_serialize_care_request(db, r) for r in rows]
+
+
+@app.patch("/patient/care-requests/{request_id}/cancel")
+def cancel_my_care_request(
+    request_id: int,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: cancel own care request while status is REQUESTED."""
+    patient = _get_patient_for_user(db, user)
+    row = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    if row.patient_id != patient.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    if row.status != "REQUESTED":
+        raise HTTPException(status_code=400, detail="Only REQUESTED care requests can be cancelled")
+
+    row.status = "CANCELLED"
+    row.updated_at = datetime.now(timezone.utc)
+    _notify_admins(db, f"Care request #{row.id} was cancelled by {user.full_name}.")
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db,
+        action="care_request_cancelled",
+        user_id=user.id,
+        resource=f"care_request:{row.id}",
+        details=f"patient_id={patient.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_care_request(db, row)
+
+
+@app.get("/admin/care-requests")
+def admin_list_care_requests(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: list all extra care requests."""
+    rows = db.query(CareRequest).order_by(CareRequest.id.desc()).all()
+    return [_serialize_care_request(db, r) for r in rows]
+
+
+@app.patch("/admin/care-requests/{request_id}")
+def admin_update_care_request(
+    request_id: int,
+    body: AdminCareRequestUpdate,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: assign a nurse (ASSIGNED) or mark NOT_AVAILABLE with message."""
+    row = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    if row.status == "CANCELLED":
+        raise HTTPException(status_code=400, detail="Cancelled care requests cannot be updated")
+
+    patient = db.query(Patient).filter(Patient.id == row.patient_id).first()
+    if body.status == "ASSIGNED":
+        if not body.assigned_nurse_id:
+            raise HTTPException(status_code=400, detail="assigned_nurse_id is required when assigning")
+        nurse = (
+            db.query(User)
+            .options(joinedload(User.role))
+            .filter(User.id == body.assigned_nurse_id, User.is_active.is_(True))
+            .first()
+        )
+        if not nurse or nurse.role.name != "nurse":
+            raise HTTPException(status_code=400, detail="assigned_nurse_id must be an active nurse")
+        acquire_nurse_lock(db, nurse.id)
+        temp_req = CareRequest(
+            id=row.id,
+            patient_id=row.patient_id,
+            care_type=row.care_type,
+            start_date=row.start_date,
+            duration_text=row.duration_text,
+        )
+        r_start, r_end_buf = compute_care_request_window_utc(temp_req)
+        cv, cr = find_nurse_conflict(
+            db, nurse.id, r_start, r_end_buf, exclude_care_request_id=row.id
+        )
+        if cv or cr:
+            raise_nurse_conflict_409(
+                db,
+                "admin",
+                nurse.id,
+                row.start_date,
+                conflict_visit=cv,
+                conflict_care_req=cr,
+            )
+        raise_if_nurse_unavailable(db, nurse.id, r_start, r_end_buf, "admin", row.start_date)
+        row.status = "ASSIGNED"
+        row.assigned_nurse_id = nurse.id
+        row.admin_message = (body.admin_message or "").strip() or None
+        patient_msg = f"Your extra care request #{row.id} has been assigned to Nurse {nurse.full_name}."
+    else:
+        msg_clean = (body.admin_message or "").strip()
+        if not msg_clean:
+            raise HTTPException(status_code=400, detail="admin_message is required when marking NOT_AVAILABLE")
+        row.status = "NOT_AVAILABLE"
+        row.assigned_nurse_id = None
+        row.admin_message = msg_clean
+        patient_msg = f"Update on your extra care request #{row.id}: {msg_clean}"
+
+    row.updated_at = datetime.now(timezone.utc)
+    if patient and patient.patient_user_id:
+        _notify(db, patient.patient_user_id, patient_msg)
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db,
+        action="care_request_updated",
+        user_id=admin.id,
+        resource=f"care_request:{row.id}",
+        details=f"status={row.status}, assigned_nurse_id={row.assigned_nurse_id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_care_request(db, row)
+
+
+@app.get("/patient/visit-summary/latest")
+def get_patient_latest_visit_summary(
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: latest completed visit vitals with doctor-configured out-of-range flags (no CARE URLs or internal notes)."""
+    patient = _get_patient_for_user(db, user)
+    visit = (
+        db.query(Visit)
+        .filter(Visit.patient_id == patient.id, Visit.status == "COMPLETED")
+        .order_by(Visit.visit_date.desc(), Visit.id.desc())
+        .first()
+    )
+    if not visit:
+        return {
+            "visit": None,
+            "vitals": [],
+            "answers": [],
+            "disclaimer": "VivoQuest does not diagnose conditions.",
+        }
+
+    report = db.query(VisitReport).filter(VisitReport.visit_id == visit.id).first()
+    if not report:
+        return {
+            "visit": {
+                "visit_id": visit.id,
+                "visit_date": visit.visit_date,
+                "visit_time": visit.visit_time,
+            },
+            "vitals": [],
+            "answers": [],
+            "disclaimer": "VivoQuest does not diagnose conditions.",
+        }
+
+    try:
+        payload = _build_report_from_care(db, visit, patient, report)
+    except httpx.HTTPError:
+        raise HTTPException(
+            status_code=502,
+            detail="The visit summary could not be retrieved right now. Please try again shortly.",
+        )
+
+    comparisons = build_vital_comparisons(db, payload, None)
+    cmp_by_label: dict[str, dict] = {}
+    for c in comparisons:
+        lbl = str(c.get("label") or "").strip().lower()
+        if lbl:
+            cmp_by_label[lbl] = c
+
+    vitals_out = []
+    for v in payload.get("vitals", []):
+        name_l = str(v.get("name") or "").strip().lower()
+        cmp_match = cmp_by_label.get(name_l)
+        if not cmp_match and "spo2" in name_l:
+            cmp_match = cmp_by_label.get("spo2")
+        if cmp_match:
+            t_status = str(cmp_match.get("status") or "normal")
+            out_of_range = t_status in ("review", "urgent")
+        else:
+            out_of_range = bool(v.get("highlight"))
+            t_status = "review" if out_of_range else "normal"
+        vitals_out.append({
+            "name": v.get("name", ""),
+            "value": v.get("value", ""),
+            "unit": v.get("unit", ""),
+            "out_of_range": out_of_range,
+            "needs_review": out_of_range,
+            "status": t_status,
+        })
+
+    log_audit(
+        db,
+        action="patient_visit_summary_viewed",
+        user_id=user.id,
+        resource=f"visit:{visit.id}:summary",
+        details=f"patient_id={patient.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "visit": {
+            "visit_id": visit.id,
+            "visit_date": visit.visit_date,
+            "visit_time": visit.visit_time,
+            "nurse_name": payload.get("nurse_name", ""),
+        },
+        "vitals": vitals_out,
+        "answers": payload.get("answers", []),
+        "disclaimer": "VivoQuest does not diagnose conditions.",
+    }
+
+
+def _slot_hour_minute_label(slot: str) -> tuple[int, int, str]:
+    s = (slot or "").strip().lower()
+    if s in MEDICINE_SLOT_SCHEDULE:
+        return MEDICINE_SLOT_SCHEDULE[s]
+    return (9, 0, "9:00 AM")
+
+
+@app.get("/patient/medicine-history")
+def get_patient_medicine_history(
+    from_date: str | None = Query(default=None, alias="from"),
+    to_date: str | None = Query(default=None, alias="to"),
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Patient or permitted family (can_view_medication_records or can_tick_reminders): per-day medicine dose history & streak."""
+    if user.role.name == "patient":
+        pat = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+        patient_id = pat.id if pat else None
+    else:
+        consent = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .first()
+        )
+        if not consent or not (consent.can_view_medication_records or consent.can_tick_reminders):
+            raise HTTPException(status_code=403, detail="Family member does not have permission for medication records")
+        patient_id = consent.patient_id
+    if not patient_id:
+        raise HTTPException(status_code=404, detail="No patient record linked to this login")
+
+    now_local = datetime.now(CLINIC_TZ)
+    today_local = now_local.date()
+
+    try:
+        to_dt = date.fromisoformat(to_date) if to_date else today_local
+        from_dt = date.fromisoformat(from_date) if from_date else (to_dt - timedelta(days=6))
+    except ValueError:
+        raise HTTPException(status_code=422, detail="from and to must be YYYY-MM-DD")
+
+    if from_dt > to_dt:
+        raise HTTPException(status_code=422, detail="from date cannot be after to date")
+    if (to_dt - from_dt).days > 90:
+        raise HTTPException(status_code=422, detail="Date range cannot exceed 90 days")
+
+    plan = (
+        db.query(CarePlan)
+        .filter(CarePlan.patient_id == patient_id, CarePlan.status == "APPROVED")
+        .order_by(CarePlan.id.desc())
+        .first()
+    )
+
+    schedule_warnings: list[str] = []
+    if not plan:
+        days_empty = []
+        cur = from_dt
+        while cur <= to_dt:
+            days_empty.append({"date": cur.isoformat(), "taken": 0, "expected": 0, "doses": []})
+            cur += timedelta(days=1)
+        return {
+            "from": from_dt.isoformat(),
+            "to": to_dt.isoformat(),
+            "streak": 0,
+            "schedule_warnings": ["No approved care plan found."],
+            "days": days_empty,
+        }
+
+    raw_start_dt = plan.reviewed_at or plan.created_at
+    if raw_start_dt is None:
+        plan_start_date: date | None = None
+        schedule_warnings.append("Approved care plan start date is missing.")
+    else:
+        plan_start_date = (
+            raw_start_dt.astimezone(CLINIC_TZ).date()
+            if raw_start_dt.tzinfo
+            else raw_start_dt.replace(tzinfo=timezone.utc).astimezone(CLINIC_TZ).date()
+        )
+
+    plan_data = json.loads(plan.plan_json or "{}")
+    plan_meds = plan_data.get("medicines", [])
+
+    reminders = (
+        db.query(Reminder)
+        .filter(Reminder.patient_id == patient_id, Reminder.reminder_type == "medicine")
+        .order_by(Reminder.id.asc())
+        .all()
+    )
+    rem_by_key: dict[tuple[str, str], Reminder] = {}
+    for r in reminders:
+        k = (r.title.strip().lower(), (r.time_of_day or "daily").strip().lower())
+        if k not in rem_by_key or r.is_active:
+            rem_by_key[k] = r
+
+    ticks = (
+        db.query(ReminderTick)
+        .filter(ReminderTick.patient_id == patient_id)
+        .all()
+    )
+    tick_map: dict[tuple[int, str], ReminderTick] = {
+        (t.reminder_id, t.tick_date): t for t in ticks
+    }
+    earliest_tick_date: date | None = min(
+        (date.fromisoformat(t.tick_date) for t in ticks),
+        default=None,
+    )
+    tick_tracking_since = earliest_tick_date or today_local
+
+    # Expand expected doses from approved plan
+    expected_entries: list[dict] = []
+    seen_entry_keys: set[tuple[str, str]] = set()
+    for med in plan_meds:
+        med_name = str(med.get("name", "")).strip()
+        if not med_name:
+            continue
+        timing_raw = str(med.get("timing", "")).strip()
+        duration_raw = str(med.get("duration", "")).strip()
+        is_continue = duration_raw.lower() in ("continue", "ongoing")
+        end_date_dt: date | None = None
+        if not is_continue:
+            if raw_start_dt is not None:
+                end_str = compute_end_date(duration_raw, raw_start_dt)
+                if end_str:
+                    end_date_dt = date.fromisoformat(end_str)
+                else:
+                    schedule_warnings.append(f"Duration missing or unparseable for {med_name}.")
+            else:
+                schedule_warnings.append(f"Start date missing for {med_name}.")
+
+        for slot in parse_times_of_day(timing_raw):
+            ek = (med_name.lower(), slot.lower())
+            if ek in seen_entry_keys:
+                continue
+            seen_entry_keys.add(ek)
+            rem = rem_by_key.get(ek)
+            expected_entries.append({
+                "medicine": med_name,
+                "slot": slot,
+                "is_when_needed": slot.lower() == "when needed",
+                "end_date_dt": end_date_dt,
+                "reminder_id": rem.id if rem else None,
+            })
+
+    days_out: list[dict] = []
+    cur = from_dt
+    while cur <= to_dt:
+        d_str = cur.isoformat()
+        doses_out: list[dict] = []
+        day_taken = 0
+        day_expected = 0
+
+        for entry in expected_entries:
+            rem_id = entry["reminder_id"]
+            tick = tick_map.get((rem_id, d_str)) if rem_id else None
+
+            if entry["is_when_needed"]:
+                if tick:
+                    doses_out.append({
+                        "medicine": entry["medicine"],
+                        "slot": entry["slot"],
+                        "scheduled_time": None,
+                        "taken_at": tick.taken_at.isoformat() if tick.taken_at else None,
+                        "status": "AS_NEEDED_TAKEN",
+                    })
+                continue
+
+            if entry["end_date_dt"] is not None and cur > entry["end_date_dt"]:
+                continue
+
+            hr, mn, sched_label = _slot_hour_minute_label(entry["slot"])
+
+            if plan_start_date is None or cur < plan_start_date or (cur < tick_tracking_since and not tick):
+                doses_out.append({
+                    "medicine": entry["medicine"],
+                    "slot": entry["slot"],
+                    "scheduled_time": sched_label,
+                    "taken_at": None,
+                    "status": "NO_DATA",
+                })
+                continue
+
+            day_expected += 1
+            if tick:
+                day_taken += 1
+                doses_out.append({
+                    "medicine": entry["medicine"],
+                    "slot": entry["slot"],
+                    "scheduled_time": sched_label,
+                    "taken_at": tick.taken_at.isoformat() if tick.taken_at else None,
+                    "status": "TAKEN",
+                })
+            elif cur > today_local:
+                doses_out.append({
+                    "medicine": entry["medicine"],
+                    "slot": entry["slot"],
+                    "scheduled_time": sched_label,
+                    "taken_at": None,
+                    "status": "UPCOMING",
+                })
+            elif cur == today_local:
+                slot_dt = datetime(cur.year, cur.month, cur.day, hr, mn, tzinfo=CLINIC_TZ)
+                is_missed = now_local >= (slot_dt + timedelta(hours=2))
+                doses_out.append({
+                    "medicine": entry["medicine"],
+                    "slot": entry["slot"],
+                    "scheduled_time": sched_label,
+                    "taken_at": None,
+                    "status": "MISSED" if is_missed else "UPCOMING",
+                })
+            else:
+                doses_out.append({
+                    "medicine": entry["medicine"],
+                    "slot": entry["slot"],
+                    "scheduled_time": sched_label,
+                    "taken_at": None,
+                    "status": "MISSED",
+                })
+
+        days_out.append({
+            "date": d_str,
+            "taken": day_taken,
+            "expected": day_expected,
+            "doses": doses_out,
+        })
+        cur += timedelta(days=1)
+
+    streak = 0
+    for day_obj in reversed(days_out):
+        d_dt = date.fromisoformat(day_obj["date"])
+        if d_dt > today_local:
+            continue
+        if day_obj["expected"] == 0:
+            continue
+        if day_obj["taken"] == day_obj["expected"]:
+            streak += 1
+        elif d_dt == today_local and not any(d["status"] == "MISSED" for d in day_obj["doses"]):
+            # Today still has upcoming doses and zero missed so far — do not break streak yet
+            continue
+        else:
+            break
+
+    return {
+        "from": from_dt.isoformat(),
+        "to": to_dt.isoformat(),
+        "streak": streak,
+        "schedule_warnings": list(dict.fromkeys(schedule_warnings)),
+        "days": days_out,
+    }
+
+
+@app.get("/patient/visits")
+def patient_scoped_visits(
+    scope: str = Query(default="current"),
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: scope=current returns only visits in the open CareEpisode ([] if none)."""
+    patient = _get_patient_for_user(db, user)
+    if scope.lower() == "current":
+        open_ep = (
+            db.query(CareEpisode)
+            .filter(CareEpisode.patient_id == patient.id, CareEpisode.closed_at.is_(None))
+            .order_by(CareEpisode.id.desc())
+            .first()
+        )
+        if not open_ep:
+            return []
+        rows = (
+            db.query(Visit)
+            .filter(Visit.patient_id == patient.id, Visit.care_episode_id == open_ep.id)
+            .order_by(Visit.visit_date.asc(), Visit.id.asc())
+            .all()
+        )
+        return [_serialize_visit(db, v) for v in rows]
+
+    rows = (
+        db.query(Visit)
+        .filter(Visit.patient_id == patient.id)
+        .order_by(Visit.visit_date.asc(), Visit.id.asc())
+        .all()
+    )
+    return [_serialize_visit(db, v) for v in rows]
+
+
+@app.get("/patient/reports")
+def patient_scoped_reports(
+    scope: str = Query(default="history"),
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: scope=history returns reports of CLOSED episodes grouped by episode (excluding patient-hidden)."""
+    patient = _get_patient_for_user(db, user)
+    if scope.lower() != "history":
+        raise HTTPException(status_code=422, detail="Supported scope is 'history'")
+
+    closed_eps = (
+        db.query(CareEpisode)
+        .filter(CareEpisode.patient_id == patient.id, CareEpisode.closed_at.isnot(None))
+        .order_by(CareEpisode.closed_at.desc(), CareEpisode.id.desc())
+        .all()
+    )
+    out = []
+    for ep in closed_eps:
+        ep_visits = (
+            db.query(Visit)
+            .filter(Visit.patient_id == patient.id, Visit.care_episode_id == ep.id)
+            .order_by(Visit.visit_date.asc(), Visit.id.asc())
+            .all()
+        )
+        if not ep_visits:
+            continue
+        dates = [v.visit_date for v in ep_visits]
+        reports_out = []
+        for v in ep_visits:
+            if v.status != "COMPLETED":
+                continue
+            rep = (
+                db.query(VisitReport)
+                .filter(VisitReport.visit_id == v.id, VisitReport.patient_hidden_at.is_(None))
+                .first()
+            )
+            if not rep:
+                continue
+            nurse = db.query(User).filter(User.id == v.nurse_id).first() if v.nurse_id else None
+            reports_out.append({
+                "report_id": rep.id,
+                "visit_id": v.id,
+                "visit_date": v.visit_date,
+                "visit_time": v.visit_time,
+                "nurse_name": nurse.full_name if nurse else "",
+                "created_at": rep.created_at.isoformat() if rep.created_at else None,
+            })
+        out.append({
+            "episode_id": ep.id,
+            "started_at": ep.started_at.isoformat() if ep.started_at else None,
+            "closed_at": ep.closed_at.isoformat() if ep.closed_at else None,
+            "date_range": {"from": min(dates), "to": max(dates)},
+            "visit_count": len(ep_visits),
+            "reports": reports_out,
+        })
+    return out
+
+
+@app.delete("/patient/reports/{report_id}")
+def patient_soft_delete_report(
+    report_id: int,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only soft delete: hide a report for patient & family once its episode is closed."""
+    patient = _get_patient_for_user(db, user)
+    report = db.query(VisitReport).filter(VisitReport.id == report_id).first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Visit report not found")
+    visit = db.query(Visit).filter(Visit.id == report.visit_id).first()
+    if not visit or visit.patient_id != patient.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    ep = (
+        db.query(CareEpisode).filter(CareEpisode.id == visit.care_episode_id).first()
+        if visit.care_episode_id
+        else None
+    )
+    if not ep or ep.closed_at is None:
+        raise HTTPException(
+            status_code=409,
+            detail="You can remove reports after all visits in this care period are complete.",
+        )
+
+    if report.patient_hidden_at is None:
+        report.patient_hidden_at = datetime.now(timezone.utc)
+        db.commit()
+
+    log_audit(
+        db,
+        action="patient_report_hidden",
+        user_id=user.id,
+        resource=f"visit_report:{report.id}",
+        details=f"patient_id={patient.id}, visit_id={visit.id}, episode_id={ep.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"id": report.id, "hidden": True}
+
+
+# ---------------------------------------------------------------------------
+# Patient Profile (backed by CARE EMR), Family v2 Invite/Preview, Privacy & Notification Prefs
+# ---------------------------------------------------------------------------
+
+
+class AddressSchema(BaseModel):
+    line: str = ""
+    city: str = ""
+    state: str = ""
+    pincode: str = ""
+
+
+class PatientProfileUpdateRequest(BaseModel):
+    full_name: str | None = None
+    email: EmailStr | None = None
+    phone: str | None = None
+    address: AddressSchema | None = None
+    date_of_birth: str | None = None
+    gender: Literal["male", "female", "other"] | None = None
+    emergency_contact_name: str | None = None
+    emergency_contact_phone: str | None = None
+    preferred_language: Literal["en", "hi", "mr"] | None = None
+    role: str | None = None
+
+
+class VerifyContactChangeRequest(BaseModel):
+    change_type: Literal["email", "phone"]
+    otp_code: str
+
+
+class PatientFamilyInviteV2Request(BaseModel):
+    full_name: str
+    email: EmailStr | None = None
+    phone: str | None = None
+    can_view_visits: bool = False
+    can_view_care_plan: bool = False
+    can_view_medication_records: bool = False
+    can_view_reports: bool = False
+    can_view_checkins: bool = False
+    can_tick_reminders: bool = False
+    can_view_charges: bool = False
+
+
+class AcceptFamilyInviteRequest(BaseModel):
+    invite_token: str | None = None
+    email: EmailStr | None = None
+    phone: str | None = None
+    otp_code: str | None = None
+    new_password: str
+
+
+class PrivacyDeleteCreateRequest(BaseModel):
+    reason: str = ""
+
+
+class NotificationPrefsUpdateRequest(BaseModel):
+    medicine_reminders: bool | None = None
+    visit_updates: bool | None = None
+    alerts: bool | None = None
+    urgent_health_alerts: bool | None = None
+
+
+def _parse_care_address(raw_addr: str, pincode_val: object) -> dict:
+    parts = [p.strip() for p in (raw_addr or "").splitlines() if p.strip()]
+    line = parts[0] if parts else ""
+    city = ""
+    state = ""
+    if len(parts) > 1:
+        cs = [x.strip() for x in parts[1].split(",")]
+        city = cs[0] if cs else ""
+        state = cs[1] if len(cs) > 1 else ""
+    return {
+        "line": line,
+        "city": city,
+        "state": state,
+        "pincode": str(pincode_val) if pincode_val else "",
+    }
+
+
+def _build_patient_profile_response(db: Session, user: User, patient: Patient) -> dict:
+    try:
+        care_pat = care_client.get_patient(patient.care_patient_id)
+    except httpx.HTTPError:
+        care_pat = {}
+
+    pending_rows = (
+        db.query(PendingContactChange)
+        .filter(
+            PendingContactChange.user_id == user.id,
+            PendingContactChange.verified_at.is_(None),
+            PendingContactChange.expires_at >= datetime.now(timezone.utc),
+        )
+        .order_by(PendingContactChange.id.desc())
+        .all()
+    )
+    pending_map: dict[str, str] = {}
+    for pr in pending_rows:
+        if pr.change_type not in pending_map:
+            pending_map[pr.change_type] = pr.new_value
+
+    phone_val = user.phone or care_pat.get("phone_number") or ""
+    return {
+        "patient_id": patient.id,
+        "full_name": care_pat.get("name") or user.full_name,
+        "email": user.email,
+        "phone": phone_val,
+        "role": user.role.name,
+        "address": _parse_care_address(care_pat.get("address", ""), care_pat.get("pincode")),
+        "date_of_birth": care_pat.get("date_of_birth") or "",
+        "gender": care_pat.get("gender") or "",
+        "emergency_contact_name": patient.emergency_contact_name or "",
+        "emergency_contact_phone": care_pat.get("emergency_phone_number") or "",
+        "preferred_language": user.preferred_language or "en",
+        "pending_changes": pending_map,
+    }
+
+
+@app.get("/patient/profile")
+def get_patient_profile(
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: read profile combining CARE EMR demographics and VivoQuest account preferences."""
+    patient = _get_patient_for_user(db, user)
+    return _build_patient_profile_response(db, user, patient)
+
+
+@app.patch("/patient/profile")
+def update_patient_profile(
+    body: PatientProfileUpdateRequest,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: update CARE EMR demographics & preferences; email/phone require verification."""
+    if body.role is not None:
+        raise HTTPException(status_code=422, detail="Role is read-only and cannot be changed")
+
+    patient = _get_patient_for_user(db, user)
+    changed_fields: list[str] = []
+    care_patch: dict[str, object] = {}
+
+    if body.full_name is not None:
+        fn = body.full_name.strip()
+        if not fn:
+            raise HTTPException(status_code=422, detail="full_name cannot be empty")
+        user.full_name = fn
+        care_patch["name"] = fn
+        changed_fields.append("full_name")
+
+    if body.address is not None:
+        city_state = ", ".join(x for x in [body.address.city.strip(), body.address.state.strip()] if x)
+        addr_lines = "\n".join(x for x in [body.address.line.strip(), city_state] if x)
+        care_patch["address"] = addr_lines
+        pin = body.address.pincode.strip()
+        if pin:
+            if not pin.isdigit() or len(pin) not in (5, 6):
+                raise HTTPException(status_code=422, detail="Invalid pincode format")
+            care_patch["pincode"] = int(pin)
+        changed_fields.append("address")
+
+    if body.date_of_birth is not None:
+        dob_s = body.date_of_birth.strip()
+        if dob_s:
+            try:
+                date.fromisoformat(dob_s)
+            except ValueError:
+                raise HTTPException(status_code=422, detail="date_of_birth must be YYYY-MM-DD")
+            care_patch["date_of_birth"] = dob_s
+            changed_fields.append("date_of_birth")
+
+    if body.gender is not None:
+        care_patch["gender"] = body.gender
+        changed_fields.append("gender")
+
+    if body.emergency_contact_name is not None:
+        patient.emergency_contact_name = body.emergency_contact_name.strip()
+        changed_fields.append("emergency_contact_name")
+
+    if body.emergency_contact_phone is not None:
+        ecp = body.emergency_contact_phone.strip()
+        care_patch["emergency_phone_number"] = ecp
+        changed_fields.append("emergency_contact_phone")
+
+    if body.preferred_language is not None:
+        user.preferred_language = body.preferred_language
+        changed_fields.append("preferred_language")
+
+    if care_patch:
+        try:
+            care_client.update_patient(patient.care_patient_id, care_patch)
+        except httpx.HTTPError:
+            raise HTTPException(status_code=502, detail="Could not update demographics in CARE EMR")
+
+    verification_info: dict[str, dict] = {}
+    if body.email is not None and body.email.lower() != user.email.lower():
+        if db.query(User).filter(User.email == body.email.lower(), User.id != user.id).first():
+            raise HTTPException(status_code=409, detail="Email is already in use")
+        otp = f"{secrets.randbelow(900000) + 100000}"
+        db.add(
+            PendingContactChange(
+                user_id=user.id,
+                change_type="email",
+                new_value=body.email.lower(),
+                otp_code=otp,
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+            )
+        )
+        verification_info["email"] = {"status": "pending_verification", "dev_otp": otp}
+        changed_fields.append("pending_email")
+
+    if body.phone is not None:
+        ph = body.phone.strip()
+        if not ph or len(ph) < 8:
+            raise HTTPException(status_code=422, detail="Invalid phone format")
+        if ph != (user.phone or ""):
+            otp = f"{secrets.randbelow(900000) + 100000}"
+            db.add(
+                PendingContactChange(
+                    user_id=user.id,
+                    change_type="phone",
+                    new_value=ph,
+                    otp_code=otp,
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+                )
+            )
+            sms_res = get_sms_provider().send_otp(ph, f"Your VivoQuest verification code is {otp}")
+            verification_info["phone"] = {
+                "status": "pending_verification",
+                "sms_sent": sms_res.sent,
+                "sms_provider": sms_res.provider,
+                "dev_otp": otp,
+            }
+            changed_fields.append("pending_phone")
+
+    db.commit()
+
+    if changed_fields:
+        log_audit(
+            db,
+            action="patient_profile_updated",
+            user_id=user.id,
+            resource=f"patient:{patient.id}:profile",
+            details=f"fields={','.join(changed_fields)}",
+            ip_address=request.client.host if request.client else "",
+        )
+
+    res = _build_patient_profile_response(db, user, patient)
+    if verification_info:
+        res["verification"] = verification_info
+    return res
+
+
+@app.post("/patient/profile/verify-contact")
+def verify_contact_change(
+    body: VerifyContactChangeRequest,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Verify pending email or phone change OTP and apply the new contact value."""
+    patient = _get_patient_for_user(db, user)
+    pending = (
+        db.query(PendingContactChange)
+        .filter(
+            PendingContactChange.user_id == user.id,
+            PendingContactChange.change_type == body.change_type,
+            PendingContactChange.verified_at.is_(None),
+        )
+        .order_by(PendingContactChange.id.desc())
+        .first()
+    )
+    if not pending or pending.expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="No valid pending verification found")
+    if pending.otp_code != body.otp_code.strip():
+        raise HTTPException(status_code=400, detail="Invalid verification code")
+
+    if body.change_type == "email":
+        user.email = pending.new_value
+    else:
+        user.phone = pending.new_value
+        try:
+            care_client.update_patient(patient.care_patient_id, {"phone_number": pending.new_value})
+        except httpx.HTTPError:
+            pass
+    pending.verified_at = datetime.now(timezone.utc)
+    db.commit()
+
+    log_audit(
+        db,
+        action="patient_contact_verified",
+        user_id=user.id,
+        resource=f"patient:{patient.id}:profile",
+        details=f"field={body.change_type}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _build_patient_profile_response(db, user, patient)
+
+
+@app.post("/patient/family/invite", status_code=status.HTTP_201_CREATED)
+def invite_family_member_v2(
+    body: PatientFamilyInviteV2Request,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: invite a family member by email or phone (patient never sets password)."""
+    patient = _get_patient_for_user(db, user)
+    if not body.email and not body.phone:
+        raise HTTPException(status_code=422, detail="Either email or phone is required")
+    clean_name = (body.full_name or "").strip()
+    if not clean_name:
+        raise HTTPException(status_code=422, detail="full_name is required")
+
+    active_count = (
+        db.query(FamilyConsent)
+        .filter(FamilyConsent.patient_id == patient.id, FamilyConsent.is_active.is_(True))
+        .count()
+    )
+    if active_count >= 6:
+        raise HTTPException(status_code=400, detail="Maximum 6 family members allowed per patient")
+
+    email_val = body.email.lower() if body.email else f"fam_{secrets.token_hex(6)}@phone.vivoquest.local"
+    phone_val = body.phone.strip() if body.phone else None
+
+    existing_user = None
+    if body.email:
+        existing_user = db.query(User).options(joinedload(User.role)).filter(User.email == email_val).first()
+    elif phone_val:
+        existing_user = db.query(User).options(joinedload(User.role)).filter(User.phone == phone_val).first()
+
+    if existing_user:
+        if existing_user.role.name != "family":
+            raise HTTPException(status_code=400, detail="Contact already belongs to a non-family account")
+        already_active = (
+            db.query(FamilyConsent)
+            .filter(
+                FamilyConsent.patient_id == patient.id,
+                FamilyConsent.family_user_id == existing_user.id,
+                FamilyConsent.is_active.is_(True),
+            )
+            .first()
+        )
+        if already_active:
+            raise HTTPException(status_code=409, detail="Family member already invited")
+        existing_user.full_name = clean_name
+        fam_user = existing_user
+    else:
+        family_role = db.query(Role).filter(Role.name == "family").first()
+        if not family_role:
+            raise HTTPException(status_code=500, detail="Family role not seeded")
+        fam_user = User(
+            email=email_val,
+            phone=phone_val,
+            full_name=clean_name,
+            password_hash=hash_password(secrets.token_urlsafe(32)),
+            role_id=family_role.id,
+            is_active=True,
+        )
+        db.add(fam_user)
+        db.flush()
+
+    consent = FamilyConsent(
+        patient_id=patient.id,
+        family_user_id=fam_user.id,
+        granted_by_user_id=user.id,
+        can_view_plan=body.can_view_care_plan,
+        can_tick_reminders=body.can_tick_reminders,
+        can_view_visits=body.can_view_visits,
+        can_view_care_plan=body.can_view_care_plan,
+        can_view_medication_records=body.can_view_medication_records,
+        can_view_reports=body.can_view_reports,
+        can_view_checkins=body.can_view_checkins,
+        can_view_charges=body.can_view_charges,
+        is_active=True,
+    )
+    db.add(consent)
+    db.flush()
+
+    inv_token = secrets.token_urlsafe(24)
+    otp = f"{secrets.randbelow(900000) + 100000}"
+    db.add(
+        FamilyInviteToken(
+            consent_id=consent.id,
+            family_user_id=fam_user.id,
+            invite_token=inv_token,
+            otp_code=otp,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=7),
+        )
+    )
+    db.commit()
+    db.refresh(consent)
+
+    log_audit(
+        db,
+        action="family_invited",
+        user_id=user.id,
+        resource=f"patient:{patient.id}:consent:{consent.id}",
+        details=f"family_user_id={fam_user.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": consent.id,
+        "family_user_id": fam_user.id,
+        "full_name": fam_user.full_name,
+        "email": fam_user.email if body.email else None,
+        "phone": fam_user.phone,
+        "invite_token": inv_token,
+        "otp_code": otp,
+        "can_view_visits": consent.can_view_visits,
+        "can_view_care_plan": consent.can_view_care_plan,
+        "can_view_medication_records": consent.can_view_medication_records,
+        "can_view_reports": consent.can_view_reports,
+        "can_view_checkins": consent.can_view_checkins,
+        "can_tick_reminders": consent.can_tick_reminders,
+        "can_view_charges": bool(getattr(consent, "can_view_charges", False)),
+        "created_at": consent.created_at.isoformat(),
+    }
+
+
+@app.post("/family/accept-invite")
+def accept_family_invite(
+    body: AcceptFamilyInviteRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Family member sets their own password using invite_token or email/phone + OTP."""
+    if len(body.new_password or "") < 8:
+        raise HTTPException(status_code=422, detail="Password must be at least 8 characters")
+
+    inv: FamilyInviteToken | None = None
+    if body.invite_token:
+        inv = (
+            db.query(FamilyInviteToken)
+            .filter(
+                FamilyInviteToken.invite_token == body.invite_token.strip(),
+                FamilyInviteToken.accepted_at.is_(None),
+            )
+            .first()
+        )
+    elif (body.email or body.phone) and body.otp_code:
+        q = db.query(User)
+        fam_u = q.filter(User.email == body.email.lower()).first() if body.email else q.filter(User.phone == body.phone.strip()).first()
+        if fam_u:
+            inv = (
+                db.query(FamilyInviteToken)
+                .filter(
+                    FamilyInviteToken.family_user_id == fam_u.id,
+                    FamilyInviteToken.otp_code == body.otp_code.strip(),
+                    FamilyInviteToken.accepted_at.is_(None),
+                )
+                .order_by(FamilyInviteToken.id.desc())
+                .first()
+            )
+    if not inv or inv.expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="Invalid or expired invite")
+
+    consent = db.query(FamilyConsent).filter(FamilyConsent.id == inv.consent_id, FamilyConsent.is_active.is_(True)).first()
+    if not consent:
+        raise HTTPException(status_code=403, detail="Family invite has been revoked")
+
+    fam_user = db.query(User).options(joinedload(User.role)).filter(User.id == inv.family_user_id).first()
+    if not fam_user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    fam_user.password_hash = hash_password(body.new_password)
+    inv.accepted_at = datetime.now(timezone.utc)
+    db.commit()
+
+    token = create_access_token(fam_user.id, fam_user.role.name, fam_user.token_version)
+    log_audit(
+        db,
+        action="family_invite_accepted",
+        user_id=fam_user.id,
+        resource=f"consent:{consent.id}",
+        details="",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {"id": fam_user.id, "email": fam_user.email, "full_name": fam_user.full_name, "role": fam_user.role.name},
+    }
+
+
+@app.get("/family/patients/{patient_id}/checkins")
+def family_get_patient_checkins(
+    patient_id: int,
+    days: int = 14,
+    user: User = Depends(require_roles("family")),
+    db: Session = Depends(get_db),
+):
+    """Family-only: list patient check-ins if active consent has can_view_checkins."""
+    consent = (
+        db.query(FamilyConsent)
+        .filter(
+            FamilyConsent.patient_id == patient_id,
+            FamilyConsent.family_user_id == user.id,
+            FamilyConsent.is_active.is_(True),
+        )
+        .first()
+    )
+    if not consent:
+        raise HTTPException(status_code=403, detail="Family access has been revoked or not granted")
+    if not consent.can_view_checkins:
+        raise HTTPException(status_code=403, detail="Family member does not have permission to view check-ins")
+    return _list_checkins_for_patient(db, patient_id, days)
+
+
+@app.get("/patient/family/{consent_id}/preview")
+def preview_family_member_access(
+    consent_id: int,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: preview exactly what the given family member can currently see."""
+    patient = _get_patient_for_user(db, user)
+    consent = (
+        db.query(FamilyConsent)
+        .filter(
+            FamilyConsent.id == consent_id,
+            FamilyConsent.patient_id == patient.id,
+            FamilyConsent.is_active.is_(True),
+        )
+        .first()
+    )
+    if not consent:
+        raise HTTPException(status_code=404, detail="Active family consent not found")
+
+    visits_data = None
+    if consent.can_view_visits:
+        vrows = db.query(Visit).filter(Visit.patient_id == patient.id).order_by(Visit.visit_date.asc(), Visit.id.asc()).all()
+        visits_data = [
+            _serialize_visit(db, v, include_pricing=bool(getattr(consent, "can_view_charges", False)))
+            for v in vrows
+        ]
+
+    care_plan_data = None
+    if consent.can_view_care_plan or consent.can_view_plan:
+        plans = (
+            db.query(CarePlan)
+            .filter(CarePlan.patient_id == patient.id, CarePlan.status == "APPROVED")
+            .order_by(CarePlan.id.desc())
+            .all()
+        )
+        care_plan_data = [_serialize_plan(p) for p in plans]
+
+    meds_data = None
+    if consent.can_view_medication_records or consent.can_tick_reminders:
+        rems = db.query(Reminder).filter(Reminder.patient_id == patient.id, Reminder.is_active.is_(True)).all()
+        meds_data = [{"id": r.id, "title": r.title, "slot": r.time_of_day, "last_done_date": r.last_done_date} for r in rems]
+
+    reports_data = None
+    if consent.can_view_reports:
+        rep_rows = (
+            db.query(VisitReport, Visit)
+            .join(Visit, VisitReport.visit_id == Visit.id)
+            .filter(Visit.patient_id == patient.id, Visit.status == "COMPLETED", VisitReport.patient_hidden_at.is_(None))
+            .order_by(Visit.visit_date.desc())
+            .all()
+        )
+        reports_data = [{"report_id": rep.id, "visit_id": v.id, "visit_date": v.visit_date} for rep, v in rep_rows]
+
+    checkins_data = _list_checkins_for_patient(db, patient.id, 14) if consent.can_view_checkins else None
+
+    return {
+        "consent_id": consent.id,
+        "permissions": {
+            "can_view_visits": consent.can_view_visits,
+            "can_view_care_plan": consent.can_view_care_plan or consent.can_view_plan,
+            "can_view_medication_records": consent.can_view_medication_records or consent.can_tick_reminders,
+            "can_view_reports": consent.can_view_reports,
+            "can_view_checkins": consent.can_view_checkins,
+            "can_tick_reminders": consent.can_tick_reminders,
+            "can_view_charges": bool(getattr(consent, "can_view_charges", False)),
+        },
+        "visits": visits_data,
+        "care_plan": care_plan_data,
+        "medication_records": meds_data,
+        "reports": reports_data,
+        "checkins": checkins_data,
+    }
+
+
+@app.post("/patient/privacy/delete-request", status_code=status.HTTP_201_CREATED)
+def create_privacy_delete_request(
+    body: PrivacyDeleteCreateRequest,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: create an account/data deletion request for admin review (does not delete anything)."""
+    patient = _get_patient_for_user(db, user)
+    row = PrivacyDeleteRequest(
+        patient_id=patient.id,
+        user_id=user.id,
+        reason=(body.reason or "").strip(),
+        status="PENDING",
+    )
+    db.add(row)
+    db.flush()
+    _notify_admins(db, f"Privacy delete request #{row.id} submitted by {user.full_name} (patient #{patient.id}).")
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db,
+        action="privacy_delete_requested",
+        user_id=user.id,
+        resource=f"privacy_delete_request:{row.id}",
+        details=f"patient_id={patient.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": row.id,
+        "patient_id": row.patient_id,
+        "status": row.status,
+        "reason": row.reason,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+@app.get("/patient/privacy/delete-request")
+def get_my_privacy_delete_requests(
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: get status of own privacy deletion requests."""
+    patient = _get_patient_for_user(db, user)
+    rows = (
+        db.query(PrivacyDeleteRequest)
+        .filter(PrivacyDeleteRequest.patient_id == patient.id)
+        .order_by(PrivacyDeleteRequest.id.desc())
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "status": r.status,
+            "reason": r.reason,
+            "admin_note": r.admin_note,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+@app.get("/admin/privacy/delete-requests")
+def admin_list_privacy_delete_requests(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: list all patient privacy deletion requests."""
+    rows = db.query(PrivacyDeleteRequest).order_by(PrivacyDeleteRequest.id.desc()).all()
+    return [
+        {
+            "id": r.id,
+            "patient_id": r.patient_id,
+            "user_id": r.user_id,
+            "status": r.status,
+            "reason": r.reason,
+            "admin_note": r.admin_note,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+@app.get("/patient/notification-preferences")
+def get_notification_preferences(
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: read notification preferences (urgent health alerts are always locked ON)."""
+    pref = db.query(NotificationPreference).filter(NotificationPreference.user_id == user.id).first()
+    return {
+        "medicine_reminders": pref.medicine_reminders if pref else True,
+        "visit_updates": pref.visit_updates if pref else True,
+        "alerts": pref.alerts if pref else True,
+        "urgent_health_alerts": True,
+        "urgent_health_alerts_locked": True,
+    }
+
+
+@app.patch("/patient/notification-preferences")
+def update_notification_preferences(
+    body: NotificationPrefsUpdateRequest,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: update notification preferences (urgent health alerts cannot be disabled)."""
+    if body.urgent_health_alerts is False:
+        raise HTTPException(status_code=422, detail="Urgent health alerts are locked and cannot be turned off")
+
+    pref = db.query(NotificationPreference).filter(NotificationPreference.user_id == user.id).first()
+    if not pref:
+        pref = NotificationPreference(user_id=user.id)
+        db.add(pref)
+    if body.medicine_reminders is not None:
+        pref.medicine_reminders = body.medicine_reminders
+    if body.visit_updates is not None:
+        pref.visit_updates = body.visit_updates
+    if body.alerts is not None:
+        pref.alerts = body.alerts
+    db.commit()
+    db.refresh(pref)
+
+    log_audit(
+        db,
+        action="notification_preferences_updated",
+        user_id=user.id,
+        resource=f"user:{user.id}:notification_preferences",
+        details="",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "medicine_reminders": pref.medicine_reminders,
+        "visit_updates": pref.visit_updates,
+        "alerts": pref.alerts,
+        "urgent_health_alerts": True,
+        "urgent_health_alerts_locked": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 18: Arrive/Finish, Overdue Reports, Extra Tests, Extra Items, Handover, Wound Photos & Access End
+# ---------------------------------------------------------------------------
+
+
+class VisitArriveFinishBody(BaseModel):
+    client_time: datetime | None = None
+    offline: bool = False
+
+
+@app.post("/nurse/visits/{visit_id}/arrive")
+def nurse_arrive_visit(
+    visit_id: int,
+    request: Request,
+    body: VisitArriveFinishBody = VisitArriveFinishBody(),
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the current assigned nurse can mark arrival")
+    if visit.status in ("COMPLETED", "CANCELLED"):
+        raise HTTPException(status_code=409, detail=f"Visit is {visit.status}")
+
+    now = datetime.now(timezone.utc)
+    v_start, v_end, _ = compute_visit_window_utc(
+        visit.visit_date, visit.visit_time, getattr(visit, "duration_minutes", 60)
+    )
+    win_start = v_start - timedelta(minutes=settings.arrive_early_minutes)
+    win_end = v_end + timedelta(hours=4)
+    if not (win_start <= now <= win_end):
+        raise HTTPException(
+            status_code=403,
+            detail="Arrival can only be marked from 2 hours before start until 4 hours after visit end",
+        )
+
+    ev = db.query(VisitEvent).filter(VisitEvent.visit_id == visit.id).first()
+    if not ev:
+        ev = VisitEvent(visit_id=visit.id, nurse_id=user.id)
+        db.add(ev)
+    ev.nurse_id = user.id
+    if not ev.arrived_at:
+        ev.arrived_at = now
+    if body.client_time:
+        ev.arrived_client_time = (
+            body.client_time if body.client_time.tzinfo else body.client_time.replace(tzinfo=timezone.utc)
+        )
+    ev.arrived_offline = bool(body.offline)
+    visit.in_progress = True
+    visit.updated_at = now
+
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if patient and patient.patient_user_id:
+        _notify(db, patient.patient_user_id, "Your nurse has arrived")
+    if patient:
+        notify_permitted_family(db, patient.id, "Your nurse has arrived")
+
+    db.commit()
+    db.refresh(ev)
+    log_audit(
+        db,
+        action="visit_arrived",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"offline={ev.arrived_offline}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "visit_id": visit.id,
+        "arrived_at": ev.arrived_at.isoformat(),
+        "arrived_offline": ev.arrived_offline,
+    }
+
+
+@app.post("/nurse/visits/{visit_id}/finish")
+def nurse_finish_visit(
+    visit_id: int,
+    request: Request,
+    body: VisitArriveFinishBody = VisitArriveFinishBody(),
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the current assigned nurse can finish this visit")
+    ev = db.query(VisitEvent).filter(VisitEvent.visit_id == visit.id).first()
+    if not ev or not ev.arrived_at:
+        raise HTTPException(status_code=409, detail="Visit must be marked arrived before finishing")
+
+    now = datetime.now(timezone.utc)
+    if not ev.finished_at:
+        ev.finished_at = now
+    if body.client_time:
+        ev.finished_client_time = (
+            body.client_time if body.client_time.tzinfo else body.client_time.replace(tzinfo=timezone.utc)
+        )
+    visit.in_progress = False
+    visit.updated_at = now
+    db.commit()
+    db.refresh(ev)
+
+    a = ev.arrived_at if ev.arrived_at.tzinfo else ev.arrived_at.replace(tzinfo=timezone.utc)
+    f = ev.finished_at if ev.finished_at.tzinfo else ev.finished_at.replace(tzinfo=timezone.utc)
+    dur_mins = max(0, int((f - a).total_seconds() // 60))
+    log_audit(
+        db,
+        action="visit_finished",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"duration_minutes={dur_mins}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "visit_id": visit.id,
+        "arrived_at": a.isoformat(),
+        "finished_at": f.isoformat(),
+        "actual_duration_minutes": dur_mins,
+    }
+
+
+@app.post("/admin/jobs/check-overdue-reports")
+def admin_run_overdue_report_check(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    return check_overdue_reports(db)
+
+
+class HandoverNoteBody(BaseModel):
+    handover_note: str
+
+
+@app.patch("/nurse/visits/{visit_id}/handover-note")
+def nurse_set_handover_note(
+    visit_id: int,
+    body: HandoverNoteBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse", "admin")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if user.role.name == "nurse" and visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the assigned nurse can update the handover note")
+    visit.handover_note = (body.handover_note or "").strip()
+    visit.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    log_audit(
+        db,
+        action="visit_handover_note_updated",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details="",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"visit_id": visit.id, "handover_note": visit.handover_note}
+
+
+# --- Extra Test Catalog & Extra Tests ---
+
+class ExtraTestCatalogCreateBody(BaseModel):
+    name: str
+    unit: str = ""
+    normal_low: float | None = None
+    normal_high: float | None = None
+    default_price: int | None = None
+    is_active: bool = False
+    needs_clinical_review: bool = True
+
+
+class ExtraTestCatalogPatchBody(BaseModel):
+    unit: str | None = None
+    normal_low: float | None = None
+    normal_high: float | None = None
+    default_price: int | None = None
+    is_active: bool | None = None
+    needs_clinical_review: bool | None = None
+
+
+@app.get("/extra-test-catalog")
+def list_active_extra_test_catalog(
+    _user: User = Depends(require_roles("admin", "doctor", "nurse")),
+    db: Session = Depends(get_db),
+):
+    rows = db.query(ExtraTestCatalog).filter(ExtraTestCatalog.is_active.is_(True)).order_by(ExtraTestCatalog.name.asc()).all()
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "unit": r.unit,
+            "normal_low": r.normal_low,
+            "normal_high": r.normal_high,
+            "default_price": r.default_price,
+            "is_active": r.is_active,
+            "needs_clinical_review": r.needs_clinical_review,
+        }
+        for r in rows
+    ]
+
+
+@app.get("/admin/extra-test-catalog")
+def admin_list_extra_test_catalog(
+    _admin: User = Depends(require_roles("admin", "doctor")),
+    db: Session = Depends(get_db),
+):
+    rows = db.query(ExtraTestCatalog).order_by(ExtraTestCatalog.id.asc()).all()
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "unit": r.unit,
+            "normal_low": r.normal_low,
+            "normal_high": r.normal_high,
+            "default_price": r.default_price,
+            "is_active": r.is_active,
+            "needs_clinical_review": r.needs_clinical_review,
+        }
+        for r in rows
+    ]
+
+
+@app.post("/admin/extra-test-catalog", status_code=status.HTTP_201_CREATED)
+def admin_create_extra_test_catalog(
+    body: ExtraTestCatalogCreateBody,
+    _admin: User = Depends(require_roles("admin", "doctor")),
+    db: Session = Depends(get_db),
+):
+    row = ExtraTestCatalog(
+        name=body.name.strip(),
+        unit=body.unit.strip(),
+        normal_low=body.normal_low,
+        normal_high=body.normal_high,
+        default_price=body.default_price,
+        is_active=body.is_active,
+        needs_clinical_review=body.needs_clinical_review,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {
+        "id": row.id,
+        "name": row.name,
+        "unit": row.unit,
+        "normal_low": row.normal_low,
+        "normal_high": row.normal_high,
+        "default_price": row.default_price,
+        "is_active": row.is_active,
+        "needs_clinical_review": row.needs_clinical_review,
+    }
+
+
+@app.patch("/admin/extra-test-catalog/{item_id}")
+def admin_patch_extra_test_catalog(
+    item_id: int,
+    body: ExtraTestCatalogPatchBody,
+    _admin: User = Depends(require_roles("admin", "doctor")),
+    db: Session = Depends(get_db),
+):
+    row = db.query(ExtraTestCatalog).filter(ExtraTestCatalog.id == item_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Catalog item not found")
+    for field in ("unit", "normal_low", "normal_high", "default_price", "is_active", "needs_clinical_review"):
+        val = getattr(body, field)
+        if val is not None:
+            setattr(row, field, val)
+    db.commit()
+    db.refresh(row)
+    return {
+        "id": row.id,
+        "name": row.name,
+        "unit": row.unit,
+        "normal_low": row.normal_low,
+        "normal_high": row.normal_high,
+        "default_price": row.default_price,
+        "is_active": row.is_active,
+        "needs_clinical_review": row.needs_clinical_review,
+    }
+
+
+class ExtraTestCreateBody(BaseModel):
+    catalog_id: int | None = None
+    test_name: str = ""
+    result_value: float | None = None
+    unit: str = ""
+    result_text: str = ""
+    status: Literal["RESULT_READY", "AWAITING_RESULT"] = "RESULT_READY"
+    source: Literal["DOCTOR_ADVISED", "FAMILY_REQUESTED", "NURSE_JUDGEMENT"] = "NURSE_JUDGEMENT"
+    advised_by_name: str = ""
+    advised_doctor_id: int | None = None
+    source_note: str = ""
+    photos: list[str] = []
+    note: str = ""
+    original_text: str = ""
+    language: str = "en"
+    edit_reason: str = ""
+
+
+def _evaluate_extra_test_flag(cat: ExtraTestCatalog | None, result_value: float | None) -> str:
+    if not cat:
+        return "NOT_INTERPRETED"
+    if cat.normal_low is None and cat.normal_high is None:
+        return "NOT_INTERPRETED"
+    if result_value is None:
+        return "NOT_INTERPRETED"
+    if (cat.normal_low is not None and result_value < cat.normal_low) or (
+        cat.normal_high is not None and result_value > cat.normal_high
+    ):
+        return "NEEDS_REVIEW"
+    return "NORMAL"
+
+
+def _sync_extra_test_to_care(db: Session, visit: Visit | None, patient: Patient, et: ExtraTest) -> None:
+    if et.status != "RESULT_READY":
+        return
+    try:
+        enc_id = visit.care_encounter_id if visit else None
+        if not enc_id:
+            enc = care_client.create_encounter(patient.care_patient_id)
+            enc_id = enc["id"]
+            if visit:
+                visit.care_encounter_id = enc_id
+                db.commit()
+        obs_payload: dict = {
+            "encounter": enc_id,
+            "status": "final",
+            "category": {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory",
+                "display": "Laboratory",
+            },
+            "main_code": {
+                "system": "http://loinc.org",
+                "code": "718-7",
+                "display": et.test_name,
+            },
+            "effective_datetime": et.performed_at.isoformat(),
+        }
+        if et.result_value is not None:
+            obs_payload["value_type"] = "quantity"
+            obs_payload["value"] = {
+                "value": str(et.result_value),
+                "unit": {"system": "http://unitsofmeasure.org", "code": et.unit or "unit", "display": et.unit or "unit"},
+            }
+        else:
+            obs_payload["value_type"] = "string"
+            obs_payload["value"] = {"value": et.result_text or et.test_name}
+        care_client.create_observation(patient.care_patient_id, obs_payload)
+    except Exception:
+        pass
+
+
+def _create_extra_test_record(
+    db: Session,
+    *,
+    visit: Visit | None,
+    patient: Patient,
+    nurse: User,
+    body: ExtraTestCreateBody,
+    ip_address: str,
+) -> ExtraTest:
+    if len(body.photos) > 3:
+        raise HTTPException(status_code=400, detail="Maximum 3 photos allowed per extra test")
+    cat = db.query(ExtraTestCatalog).filter(ExtraTestCatalog.id == body.catalog_id).first() if body.catalog_id else None
+    if body.catalog_id and not cat:
+        raise HTTPException(status_code=404, detail="Extra test catalog item not found")
+    t_name = cat.name if cat else body.test_name.strip()
+    if not t_name:
+        raise HTTPException(status_code=400, detail="test_name is required when catalog_id is omitted")
+    unit = body.unit.strip() or (cat.unit if cat else "")
+    flag = _evaluate_extra_test_flag(cat, body.result_value) if body.status == "RESULT_READY" else "NOT_INTERPRETED"
+
+    advised_doc_id = body.advised_doctor_id
+    if body.source == "DOCTOR_ADVISED" and not advised_doc_id:
+        plan = db.query(CarePlan).filter(CarePlan.patient_id == patient.id, CarePlan.status == "APPROVED").order_by(CarePlan.id.desc()).first()
+        if plan and plan.reviewed_by:
+            advised_doc_id = plan.reviewed_by
+        else:
+            doc_role = db.query(Role).filter(Role.name == "doctor").first()
+            doc = db.query(User).filter(User.role_id == doc_role.id, User.is_active.is_(True)).first() if doc_role else None
+            advised_doc_id = doc.id if doc else None
+
+    doc_conf = "PENDING" if body.source == "DOCTOR_ADVISED" else "NOT_NEEDED"
+    et = ExtraTest(
+        visit_id=visit.id if visit else None,
+        patient_id=patient.id,
+        nurse_id=nurse.id,
+        catalog_id=cat.id if cat else None,
+        test_name=t_name,
+        result_value=body.result_value,
+        unit=unit,
+        result_text=body.result_text.strip(),
+        status=body.status,
+        source=body.source,
+        advised_by_name=body.advised_by_name.strip(),
+        advised_doctor_id=advised_doc_id,
+        source_note=body.source_note.strip(),
+        doctor_confirmation=doc_conf,
+        photos_json=json.dumps(body.photos),
+        note=body.note.strip(),
+        original_text=body.original_text.strip() or body.note.strip(),
+        language=body.language.strip() or "en",
+        flag=flag,
+    )
+    db.add(et)
+    db.commit()
+    db.refresh(et)
+
+    if body.source == "DOCTOR_ADVISED" and advised_doc_id:
+        pat_name, _ = get_patient_meta(patient)
+        _notify(
+            db,
+            advised_doc_id,
+            f"Extra test done on your advice: {et.test_name}, {pat_name}. Confirm",
+        )
+        db.commit()
+
+    _sync_extra_test_to_care(db, visit, patient, et)
+    log_audit(
+        db,
+        action="extra_test_created",
+        user_id=nurse.id,
+        resource=f"extra_test:{et.id}",
+        details=f"visit_id={visit.id if visit else None}, patient_id={patient.id}, source={et.source}",
+        ip_address=ip_address,
+    )
+    return et
+
+
+def _assert_inside_visit_edit_window(db: Session, visit: Visit) -> None:
+    if visit.status != "COMPLETED":
+        return
+    rep = db.query(VisitReport).filter(VisitReport.visit_id == visit.id).first()
+    if not rep:
+        return
+    ca = rep.created_at if rep.created_at.tzinfo else rep.created_at.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) > ca + timedelta(hours=settings.report_edit_window_hours):
+        raise HTTPException(status_code=403, detail="Report edit window has expired")
+
+
+@app.post("/nurse/visits/{visit_id}/extra-tests", status_code=status.HTTP_201_CREATED)
+def nurse_add_visit_extra_test(
+    visit_id: int,
+    body: ExtraTestCreateBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the current nurse of this visit can add extra tests")
+    _assert_inside_visit_edit_window(db, visit)
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    et = _create_extra_test_record(
+        db, visit=visit, patient=patient, nurse=user, body=body, ip_address=request.client.host if request.client else ""
+    )
+    return _serialize_extra_test(et)
+
+
+@app.post("/nurse/patients/{patient_id}/extra-tests", status_code=status.HTTP_201_CREATED)
+def nurse_add_patient_extra_test(
+    patient_id: int,
+    body: ExtraTestCreateBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    if not _nurse_has_active_patient_access(db, user.id, patient_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    et = _create_extra_test_record(
+        db, visit=None, patient=patient, nurse=user, body=body, ip_address=request.client.host if request.client else ""
+    )
+    return _serialize_extra_test(et)
+
+
+@app.put("/nurse/visits/{visit_id}/extra-tests/{test_id}")
+def nurse_update_visit_extra_test(
+    visit_id: int,
+    test_id: int,
+    body: ExtraTestCreateBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    et = db.query(ExtraTest).filter(ExtraTest.id == test_id, ExtraTest.visit_id == visit.id).first()
+    if not et:
+        raise HTTPException(status_code=404, detail="Extra test not found")
+    _assert_inside_visit_edit_window(db, visit)
+    cat = db.query(ExtraTestCatalog).filter(ExtraTestCatalog.id == et.catalog_id).first() if et.catalog_id else None
+    et.result_value = body.result_value
+    et.result_text = body.result_text.strip()
+    if body.unit.strip():
+        et.unit = body.unit.strip()
+    et.status = body.status
+    et.note = body.note.strip() or et.note
+    if len(body.photos) <= 3 and body.photos:
+        et.photos_json = json.dumps(body.photos)
+    et.flag = _evaluate_extra_test_flag(cat, et.result_value) if et.status == "RESULT_READY" else "NOT_INTERPRETED"
+    et.version = (et.version or 1) + 1
+    et.edited_at = datetime.now(timezone.utc)
+    et.edited_by = user.id
+    et.edit_reason = body.edit_reason.strip() or "Updated result"
+    db.commit()
+    db.refresh(et)
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if patient:
+        _sync_extra_test_to_care(db, visit, patient, et)
+    log_audit(
+        db,
+        action="extra_test_updated",
+        user_id=user.id,
+        resource=f"extra_test:{et.id}",
+        details=f"version={et.version}, status={et.status}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_extra_test(et)
+
+
+@app.get("/nurse/extra-tests")
+def nurse_list_extra_tests(
+    status_filter: str = Query("", alias="status"),
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    q = db.query(ExtraTest).filter(ExtraTest.nurse_id == user.id)
+    if status_filter.lower() == "awaiting":
+        q = q.filter(ExtraTest.status == "AWAITING_RESULT")
+    rows = q.order_by(ExtraTest.id.desc()).all()
+    out = []
+    for et in rows:
+        if not _nurse_has_active_patient_access(db, user.id, et.patient_id):
+            continue
+        out.append(_serialize_extra_test(et))
+    return out
+
+
+@app.get("/doctor/extra-tests")
+def doctor_list_extra_tests(
+    confirmation: str = Query(""),
+    _doctor: User = Depends(require_roles("doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    q = db.query(ExtraTest)
+    if confirmation:
+        q = q.filter(ExtraTest.doctor_confirmation == confirmation.upper())
+    return [_serialize_extra_test(et) for et in q.order_by(ExtraTest.id.desc()).all()]
+
+
+class DoctorExtraTestDecisionBody(BaseModel):
+    doctor_confirmation: Literal["CONFIRMED", "DISPUTED"]
+    doctor_note: str = ""
+
+
+@app.patch("/doctor/extra-tests/{test_id}")
+def doctor_decide_extra_test(
+    test_id: int,
+    body: DoctorExtraTestDecisionBody,
+    request: Request,
+    doctor: User = Depends(require_roles("doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    et = db.query(ExtraTest).filter(ExtraTest.id == test_id).first()
+    if not et:
+        raise HTTPException(status_code=404, detail="Extra test not found")
+    et.doctor_confirmation = body.doctor_confirmation
+    et.doctor_note = body.doctor_note.strip()
+    db.commit()
+    db.refresh(et)
+    log_audit(
+        db,
+        action="extra_test_doctor_decided",
+        user_id=doctor.id,
+        resource=f"extra_test:{et.id}",
+        details=f"confirmation={et.doctor_confirmation}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_extra_test(et)
+
+
+# --- Supply Catalog & Visit Extra Items ---
+
+class SupplyCatalogCreateBody(BaseModel):
+    name: str
+    unit: str = "unit"
+    price: int
+    is_active: bool = True
+
+
+@app.get("/supply-catalog")
+def list_active_supply_catalog(
+    _user: User = Depends(require_roles("admin", "nurse")),
+    db: Session = Depends(get_db),
+):
+    rows = db.query(SupplyCatalog).filter(SupplyCatalog.is_active.is_(True)).order_by(SupplyCatalog.name.asc()).all()
+    return [{"id": r.id, "name": r.name, "unit": r.unit, "price": r.price, "is_active": r.is_active} for r in rows]
+
+
+@app.get("/admin/supply-catalog")
+def admin_list_supply_catalog(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    rows = db.query(SupplyCatalog).order_by(SupplyCatalog.id.asc()).all()
+    return [{"id": r.id, "name": r.name, "unit": r.unit, "price": r.price, "is_active": r.is_active} for r in rows]
+
+
+@app.post("/admin/supply-catalog", status_code=status.HTTP_201_CREATED)
+def admin_create_supply_catalog(
+    body: SupplyCatalogCreateBody,
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    row = SupplyCatalog(name=body.name.strip(), unit=body.unit.strip(), price=body.price, is_active=body.is_active)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id, "name": row.name, "unit": row.unit, "price": row.price, "is_active": row.is_active}
+
+
+class ExtraItemCreateBody(BaseModel):
+    catalog_id: int | None = None
+    name: str = ""
+    quantity: float = 1.0
+    unit_price: int | None = None
+    reason: str = ""
+    receipt_photo: str | None = None
+    is_reimbursable: bool = True
+    patient_ack: bool = False
+
+
+@app.post("/nurse/visits/{visit_id}/extra-items", status_code=status.HTTP_201_CREATED)
+def nurse_add_visit_extra_item(
+    visit_id: int,
+    body: ExtraItemCreateBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    if not body.patient_ack:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="patient_ack must be true (patient or family agreed to the extra cost)",
+        )
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the assigned nurse can add extra items")
+    _assert_inside_visit_edit_window(db, visit)
+
+    if body.catalog_id:
+        cat = db.query(SupplyCatalog).filter(SupplyCatalog.id == body.catalog_id, SupplyCatalog.is_active.is_(True)).first()
+        if not cat:
+            raise HTTPException(status_code=404, detail="Supply catalog item not found")
+        name = cat.name
+        unit_price = cat.price  # Catalog price is locked and not editable by nurse
+    else:
+        name = body.name.strip()
+        if not name or body.unit_price is None or body.unit_price < 0:
+            raise HTTPException(status_code=400, detail="Custom item requires name, quantity, and unit_price")
+        unit_price = body.unit_price
+    qty = max(0.1, float(body.quantity))
+    total = int(round(qty * unit_price))
+    if not body.catalog_id and total > settings.custom_item_review_limit and not (body.receipt_photo or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Receipt photo is required for custom items above {settings.custom_item_review_limit}",
+        )
+
+    item = VisitExtraItem(
+        visit_id=visit.id,
+        nurse_id=user.id,
+        catalog_id=body.catalog_id,
+        name=name,
+        quantity=qty,
+        unit_price=unit_price,
+        total=total,
+        original_total=total,
+        reason=body.reason.strip(),
+        receipt_photo=(body.receipt_photo or "").strip() or None,
+        is_reimbursable=body.is_reimbursable,
+        status="PENDING_REVIEW",
+        patient_ack=True,
+        patient_visible=True,
+    )
+    db.add(item)
+    db.flush()
+    notify_admins(db, f"New pending extra item for Visit #{visit.id} (Rs {total}).")
+    _notify_visit_pending_batch(db, visit)
+    db.commit()
+    db.refresh(item)
+    log_audit(
+        db,
+        action="visit_extra_item_created",
+        user_id=user.id,
+        resource=f"visit:{visit.id}:extra_item:{item.id}",
+        details=f"total={item.total}, catalog_id={item.catalog_id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_extra_item(item, include_admin_note=False)
+
+
+@app.put("/nurse/visits/{visit_id}/extra-items/{item_id}")
+def nurse_update_visit_extra_item(
+    visit_id: int,
+    item_id: int,
+    body: ExtraItemCreateBody,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit or visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    _assert_inside_visit_edit_window(db, visit)
+    item = db.query(VisitExtraItem).filter(VisitExtraItem.id == item_id, VisitExtraItem.visit_id == visit.id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Extra item not found")
+    if item.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the nurse who added this item can edit it")
+    if item.status not in EXTRA_PENDING_STATUSES:
+        raise HTTPException(status_code=409, detail="Only pending extra items can be edited")
+    if not body.patient_ack:
+        raise HTTPException(status_code=422, detail="patient_ack must be true")
+    if item.catalog_id:
+        cat = db.query(SupplyCatalog).filter(SupplyCatalog.id == item.catalog_id).first()
+        item.unit_price = cat.price if cat else item.unit_price
+    elif body.unit_price is not None:
+        item.unit_price = body.unit_price
+    if body.name.strip() and not item.catalog_id:
+        item.name = body.name.strip()
+    item.quantity = max(0.1, float(body.quantity))
+    item.total = int(round(item.quantity * item.unit_price))
+    item.original_total = item.total
+    item.reason = body.reason.strip() or item.reason
+    _notify_visit_pending_batch(db, visit)
+    db.commit()
+    db.refresh(item)
+    return _serialize_extra_item(item, include_admin_note=False)
+
+
+@app.delete("/nurse/visits/{visit_id}/extra-items/{item_id}")
+def nurse_delete_visit_extra_item(
+    visit_id: int,
+    item_id: int,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit or visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    _assert_inside_visit_edit_window(db, visit)
+    item = db.query(VisitExtraItem).filter(VisitExtraItem.id == item_id, VisitExtraItem.visit_id == visit.id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Extra item not found")
+    if item.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the nurse who added this item can delete it")
+    if item.status not in EXTRA_PENDING_STATUSES:
+        raise HTTPException(status_code=409, detail="Only pending extra items can be deleted")
+    db.delete(item)
+    db.commit()
+    return {"deleted": True}
+
+
+@app.get("/nurse/visits/{visit_id}/extra-items")
+def nurse_list_visit_extra_items(
+    visit_id: int,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if not _nurse_has_active_patient_access(db, user.id, visit.patient_id):
+        return []
+    items = (
+        db.query(VisitExtraItem)
+        .filter(VisitExtraItem.visit_id == visit.id, VisitExtraItem.nurse_id == user.id)
+        .order_by(VisitExtraItem.id.asc())
+        .all()
+    )
+    return [_serialize_extra_item(it, include_admin_note=False) for it in items]
+
+
+@app.get("/admin/extra-items")
+def admin_list_extra_items(
+    status_filter: str = Query("", alias="status"),
+    grouped: bool = False,
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    q = db.query(VisitExtraItem)
+    if status_filter:
+        sf = status_filter.upper()
+        if sf in ("PENDING", "PENDING_REVIEW"):
+            q = q.filter(VisitExtraItem.status.in_(EXTRA_PENDING_STATUSES))
+        else:
+            q = q.filter(VisitExtraItem.status == sf)
+    items = q.order_by(VisitExtraItem.id.desc()).all()
+    if not grouped:
+        return [_serialize_extra_item(it, include_admin_note=True) for it in items]
+    by_visit: dict[int, list[VisitExtraItem]] = {}
+    for it in items:
+        by_visit.setdefault(it.visit_id, []).append(it)
+    out = []
+    for vid, v_items in by_visit.items():
+        v = db.query(Visit).filter(Visit.id == vid).first()
+        out.append({
+            "visit_id": vid,
+            "visit_date": v.visit_date if v else None,
+            "patient_id": v.patient_id if v else None,
+            "charges_status": (getattr(v, "charges_status", "OPEN") or "OPEN") if v else "OPEN",
+            "pending_total": sum(i.total for i in v_items if i.status in EXTRA_PENDING_STATUSES),
+            "confirmed_total": sum(i.total for i in v_items if i.status in EXTRA_CONFIRMED_STATUSES),
+            "items": [_serialize_extra_item(i, include_admin_note=True) for i in v_items],
+        })
+    return out
+
+
+class AdminExtraItemDecisionBody(BaseModel):
+    status: Literal["CONFIRMED", "ADJUSTED", "APPROVED", "REJECTED", "WITHDRAWN", "SETTLED"]
+    admin_note: str = ""
+    patient_update_note: str = ""
+    adjusted_total: int | None = None
+
+
+def _notify_patient_and_charges_family(db: Session, patient_id: int, text_msg: str) -> None:
+    pat = db.query(Patient).filter(Patient.id == patient_id).first()
+    if pat and pat.patient_user_id:
+        _notify(db, pat.patient_user_id, text_msg)
+    consents = (
+        db.query(FamilyConsent)
+        .filter(
+            FamilyConsent.patient_id == patient_id,
+            FamilyConsent.is_active.is_(True),
+            FamilyConsent.can_view_charges.is_(True),
+        )
+        .all()
+    )
+    for c in consents:
+        _notify(db, c.family_user_id, text_msg)
+
+
+def _notify_visit_pending_batch(db: Session, visit: Visit) -> None:
+    # Notification MUST NOT include item names; send at most once per visit per change batch.
+    msg = f"Extra charges noted for your visit on {visit.visit_date}. VivoQuest will confirm them."
+    pat = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=120)
+    if pat and pat.patient_user_id:
+        recent = (
+            db.query(Notification)
+            .filter(
+                Notification.user_id == pat.patient_user_id,
+                Notification.text == msg,
+                Notification.created_at >= cutoff,
+            )
+            .first()
+        )
+        if recent:
+            return
+    _notify_patient_and_charges_family(db, visit.patient_id, msg)
+
+
+@app.patch("/admin/extra-items/{item_id}")
+def admin_decide_extra_item(
+    item_id: int,
+    body: AdminExtraItemDecisionBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    item = db.query(VisitExtraItem).filter(VisitExtraItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Extra item not found")
+    note_text = body.patient_update_note.strip() or body.admin_note.strip()
+    if body.status == "ADJUSTED":
+        if body.adjusted_total is None or body.adjusted_total < 0:
+            raise HTTPException(status_code=422, detail="adjusted_total is required when adjusting an item")
+        if not note_text:
+            raise HTTPException(status_code=422, detail="A note is required when adjusting an extra item")
+    if body.status == "WITHDRAWN" and not note_text:
+        raise HTTPException(status_code=422, detail="A note is required when withdrawing an extra item")
+
+    prev_status = item.status
+    prev_total = item.total
+    if item.original_total is None:
+        item.original_total = prev_total
+    item.status = body.status
+    item.admin_note = body.admin_note.strip()
+    if body.patient_update_note.strip():
+        item.patient_update_note = body.patient_update_note.strip()
+    item.decided_by = admin.id
+    item.decided_at = datetime.now(timezone.utc)
+    if body.adjusted_total is not None and body.adjusted_total >= 0:
+        item.total = body.adjusted_total
+    item.patient_visible = body.status in ("CONFIRMED", "ADJUSTED", "APPROVED", "WITHDRAWN", "SETTLED")
+
+    was_previously_decided = prev_status not in EXTRA_PENDING_STATUSES
+    if (
+        body.status == "ADJUSTED"
+        or (body.adjusted_total is not None and body.adjusted_total != prev_total)
+        or (was_previously_decided and body.status in ("CONFIRMED", "APPROVED", "WITHDRAWN", "REJECTED"))
+    ):
+        item.updated_by_vivoquest = True
+        if not item.patient_update_note:
+            item.patient_update_note = f"Updated by VivoQuest (Rs {item.total})"
+    elif body.status == "WITHDRAWN" and not item.patient_update_note:
+        item.patient_update_note = "Withdrawn by VivoQuest"
+
+    db.flush()
+    visit = db.query(Visit).filter(Visit.id == item.visit_id).first()
+    if visit:
+        if body.status in ("CONFIRMED", "ADJUSTED", "APPROVED"):
+            confirmed_sum = (
+                db.query(func.coalesce(func.sum(VisitExtraItem.total), 0))
+                .filter(
+                    VisitExtraItem.visit_id == visit.id,
+                    VisitExtraItem.status.in_(EXTRA_CONFIRMED_STATUSES),
+                )
+                .scalar()
+            ) or 0
+            # Notification MUST NOT include item names
+            msg = f"Extra charges for your visit on {visit.visit_date} are confirmed: Rs {int(confirmed_sum)}"
+            if body.status == "ADJUSTED" or item.updated_by_vivoquest:
+                msg += " (Updated by VivoQuest)"
+            _notify_patient_and_charges_family(db, visit.patient_id, msg)
+        elif body.status == "WITHDRAWN":
+            _notify_patient_and_charges_family(
+                db,
+                visit.patient_id,
+                f"An extra charge for your visit on {visit.visit_date} was withdrawn.",
+            )
+
+    db.commit()
+    db.refresh(item)
+    log_audit(
+        db,
+        action="visit_extra_item_decided",
+        user_id=admin.id,
+        resource=f"visit:{item.visit_id}:extra_item:{item.id}",
+        details=f"prev_status={prev_status}, status={item.status}, prev_total={prev_total}, total={item.total}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_extra_item(item, include_admin_note=True)
+
+
+# --- Wound Photo Comparison & Signed Media ---
+
+class WoundPhotoTagBody(BaseModel):
+    care_file_id: str
+    wound_site: str
+    note: str = ""
+
+
+@app.post("/nurse/visits/{visit_id}/wound-photos", status_code=status.HTTP_201_CREATED)
+def nurse_tag_wound_photo(
+    visit_id: int,
+    body: WoundPhotoTagBody,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit or visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    tag = WoundPhotoTag(
+        visit_id=visit.id,
+        patient_id=visit.patient_id,
+        nurse_id=user.id,
+        care_file_id=body.care_file_id.strip(),
+        wound_site=body.wound_site.strip(),
+        note=body.note.strip(),
+    )
+    db.add(tag)
+    db.commit()
+    db.refresh(tag)
+    return {
+        "id": tag.id,
+        "visit_id": tag.visit_id,
+        "patient_id": tag.patient_id,
+        "wound_site": tag.wound_site,
+        "signed_url": f"/media/signed/{_sign_media_token(tag.care_file_id, tag.visit_id, user.id)}",
+    }
+
+
+def _build_wound_photo_comparison(db: Session, patient_id: int, viewer_id: int, limit: int) -> dict:
+    rows = (
+        db.query(WoundPhotoTag)
+        .filter(WoundPhotoTag.patient_id == patient_id)
+        .order_by(WoundPhotoTag.created_at.desc(), WoundPhotoTag.id.desc())
+        .limit(max(1, min(limit, 10)))
+        .all()
+    )
+    items = [
+        {
+            "id": r.id,
+            "visit_id": r.visit_id,
+            "wound_site": r.wound_site,
+            "note": r.note,
+            "created_at": r.created_at.isoformat(),
+            "signed_url": f"/media/signed/{_sign_media_token(r.care_file_id, r.visit_id, viewer_id)}",
+        }
+        for r in rows
+    ]
+    return {
+        "latest": items[0] if len(items) >= 1 else None,
+        "previous": items[1] if len(items) >= 2 else None,
+        "items": items,
+    }
+
+
+@app.get("/nurse/patients/{patient_id}/wound-photos")
+def nurse_get_wound_photos(
+    patient_id: int,
+    limit: int = Query(2, ge=1, le=10),
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    if not _nurse_has_active_patient_access(db, user.id, patient_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+    return _build_wound_photo_comparison(db, patient_id, user.id, limit)
+
+
+@app.get("/doctor/patients/{patient_id}/wound-photos")
+def doctor_get_wound_photos(
+    patient_id: int,
+    limit: int = Query(2, ge=1, le=10),
+    user: User = Depends(require_roles("doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    return _build_wound_photo_comparison(db, patient_id, user.id, limit)
+
+
+@app.get("/patient/wound-photos")
+def patient_get_wound_photos(
+    limit: int = Query(2, ge=1, le=10),
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient record not found")
+    return _build_wound_photo_comparison(db, patient.id, user.id, limit)
+
+
+@app.get("/media/signed/{token}")
+def serve_signed_media(
+    token: str,
+    user: User = Depends(require_roles("admin", "doctor", "nurse", "patient", "family")),
+    db: Session = Depends(get_db),
+):
+    parsed = _verify_media_token(token)
+    if not parsed:
+        raise HTTPException(status_code=403, detail="Media link expired or invalid")
+    care_file_id, visit_id, _owner_id = parsed
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if user.role.name == "nurse" and not _nurse_has_active_patient_access(db, user.id, visit.patient_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+    if user.role.name == "patient":
+        pat = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+        if not pat or pat.patient_user_id != user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+    try:
+        content, mime_type = care_client.download_file_bytes(care_file_id)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Could not download photo: {exc}")
+    return Response(content=content, media_type=mime_type)
+
+
+@app.get("/nurse/wipe-local")
+def nurse_get_wipe_local(
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    return {"wipe_local": _get_nurse_wipe_local_ids(db, user.id)}
+
+
+# ── Nurse Profile Contact Settings & Nurse-to-Nurse Chat ─────────────────────
+
+class NurseSelfProfilePatch(BaseModel):
+    work_phone: str | None = None
+    share_phone_with_colleagues: bool | None = None
+
+
+@app.get("/nurse/me")
+def nurse_get_me(
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == user.id).first()
+    work_phone = prof.work_phone if prof else None
+    return {
+        "id": user.id,
+        "email": user.email,
+        "full_name": user.full_name,
+        "role": user.role.name,
+        "work_phone": work_phone,
+        "profile_complete": bool(work_phone),
+        "phone_shared_consent_at": (
+            prof.phone_shared_consent_at.isoformat() if prof and prof.phone_shared_consent_at else None
+        ),
+    }
+
+
+@app.get("/nurse/profile")
+def nurse_get_own_profile(
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == user.id).first()
+    work_phone = prof.work_phone if prof else None
+    return {
+        "nurse_id": user.id,
+        "full_name": user.full_name,
+        "work_phone": work_phone,
+        "share_phone_with_colleagues": True,
+        "profile_complete": bool(work_phone),
+        "phone_shared_consent_at": (
+            prof.phone_shared_consent_at.isoformat() if prof and prof.phone_shared_consent_at else None
+        ),
+        "organization_id": prof.organization_id if prof else "default",
+        "service_zones": prof.service_zones if prof else [],
+        "city": prof.city if prof else "Mumbai",
+        "skills": prof.skills if prof else [],
+        "languages": prof.languages if prof else [],
+        "max_visits_per_day": prof.max_visits_per_day if prof else 6,
+    }
+
+
+@app.patch("/nurse/profile")
+def nurse_patch_own_profile(
+    body: NurseSelfProfilePatch,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == user.id).first()
+    if not prof:
+        prof = NurseProfile(nurse_id=user.id, share_phone_with_colleagues=True)
+        db.add(prof)
+    old_phone = prof.work_phone
+    if "work_phone" in body.model_fields_set:
+        prof.work_phone = _normalize_india_mobile(body.work_phone, required=True)
+    # Phone is always shared with colleagues in the same organization
+    prof.share_phone_with_colleagues = True
+    phone_changed = old_phone != prof.work_phone
+    if phone_changed:
+        notify_admins(
+            db,
+            f"Nurse {user.full_name} updated their work phone ({_mask_phone(old_phone)} -> {_mask_phone(prof.work_phone)}).",
+        )
+    db.commit()
+    db.refresh(prof)
+    if phone_changed:
+        log_audit(
+            db,
+            action="nurse_phone_changed",
+            user_id=user.id,
+            resource=f"nurse:{user.id}",
+            details=f"old={_mask_phone(old_phone)}, new={_mask_phone(prof.work_phone)}",
+            ip_address=request.client.host if request.client else "",
+        )
+    return {
+        "nurse_id": user.id,
+        "full_name": user.full_name,
+        "work_phone": prof.work_phone,
+        "share_phone_with_colleagues": True,
+        "profile_complete": bool(prof.work_phone),
+        "phone_shared_consent_at": (
+            prof.phone_shared_consent_at.isoformat() if prof.phone_shared_consent_at else None
+        ),
+        "organization_id": prof.organization_id,
+    }
+
+
+@app.post("/nurse/profile/consent")
+def nurse_record_phone_consent(
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Record first-time consent that the nurse's work phone is visible to nurses in their team."""
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == user.id).first()
+    if not prof:
+        prof = NurseProfile(nurse_id=user.id, share_phone_with_colleagues=True)
+        db.add(prof)
+    first_time = prof.phone_shared_consent_at is None
+    if first_time:
+        prof.phone_shared_consent_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(prof)
+        log_audit(
+            db,
+            action="nurse_phone_consent_recorded",
+            user_id=user.id,
+            resource=f"nurse:{user.id}",
+            details="consent_confirmed=true",
+            ip_address=request.client.host if request.client else "",
+        )
+    return {
+        "nurse_id": user.id,
+        "phone_shared_consent_at": prof.phone_shared_consent_at.isoformat(),
+        "already_consented": not first_time,
+    }
+
+
+NURSE_CHAT_RATE_LIMIT_PER_MINUTE = 20
+NURSE_THREAD_CLOSE_AFTER_DAYS = 7
+
+
+def _nurse_org(db: Session, nurse_id: int) -> str:
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse_id).first()
+    return ((prof.organization_id if prof else "default") or "default").strip().lower()
+
+
+def _auto_close_nurse_threads(db: Session, threads: list[NurseThread]) -> None:
+    """Close threads 7 days after their related visit ends."""
+    now = datetime.now(timezone.utc)
+    changed = False
+    for th in threads:
+        if th.closed_at is not None or th.visit_id is None:
+            continue
+        visit = db.query(Visit).filter(Visit.id == th.visit_id).first()
+        if not visit:
+            continue
+        _, end_utc, _ = compute_visit_window_utc(
+            visit.visit_date, visit.visit_time, getattr(visit, "duration_minutes", 60)
+        )
+        ev = db.query(VisitEvent).filter(VisitEvent.visit_id == visit.id).first()
+        ref_end = ev.finished_at if (ev and ev.finished_at) else end_utc
+        if now >= ref_end + timedelta(days=NURSE_THREAD_CLOSE_AFTER_DAYS):
+            th.closed_at = now
+            changed = True
+    if changed:
+        db.commit()
+
+
+class CreateNurseThreadBody(BaseModel):
+    other_nurse_id: int
+    cover_request_id: int | None = None
+    visit_id: int | None = None
+
+
+class CreateNurseMessageBody(BaseModel):
+    text: str
+
+
+@app.post("/nurse/threads")
+def nurse_create_or_get_thread(
+    body: CreateNurseThreadBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    if body.other_nurse_id == user.id:
+        raise HTTPException(status_code=400, detail="Cannot start a thread with yourself")
+
+    other = db.query(User).options(joinedload(User.role)).filter(User.id == body.other_nurse_id).first()
+    if not other or not other.is_active or not other.role or other.role.name != "nurse":
+        raise HTTPException(status_code=403, detail="Can only message an active nurse")
+
+    if _nurse_org(db, user.id) != _nurse_org(db, other.id):
+        raise HTTPException(status_code=403, detail="Cannot message a nurse from another organization")
+
+    visit_id = body.visit_id
+    if body.cover_request_id is not None:
+        cr = db.query(CoverRequest).filter(CoverRequest.id == body.cover_request_id).first()
+        if not cr:
+            raise HTTPException(status_code=404, detail="Cover request not found")
+        if {cr.from_nurse, cr.to_nurse} != {user.id, other.id}:
+            raise HTTPException(status_code=403, detail="Cover request does not match these nurses")
+        if visit_id is None:
+            visit_id = cr.visit_id
+
+    a, b = min(user.id, other.id), max(user.id, other.id)
+    q = db.query(NurseThread).filter(
+        NurseThread.nurse_a == a,
+        NurseThread.nurse_b == b,
+        NurseThread.closed_at.is_(None),
+    )
+    if body.cover_request_id is not None:
+        q = q.filter(NurseThread.cover_request_id == body.cover_request_id)
+    else:
+        q = q.filter(NurseThread.cover_request_id.is_(None))
+    candidates = q.order_by(NurseThread.id.desc()).all()
+    _auto_close_nurse_threads(db, candidates)
+    existing = next((c for c in candidates if c.closed_at is None), None)
+    if existing:
+        return {
+            "id": existing.id,
+            "nurse_a": existing.nurse_a,
+            "nurse_b": existing.nurse_b,
+            "cover_request_id": existing.cover_request_id,
+            "visit_id": existing.visit_id,
+            "created_at": existing.created_at.isoformat(),
+            "closed_at": existing.closed_at.isoformat() if existing.closed_at else None,
+            "reused": True,
+        }
+
+    th = NurseThread(
+        nurse_a=a,
+        nurse_b=b,
+        cover_request_id=body.cover_request_id,
+        visit_id=visit_id,
+    )
+    db.add(th)
+    db.commit()
+    db.refresh(th)
+    log_audit(
+        db,
+        action="nurse_thread_created",
+        user_id=user.id,
+        resource=f"nurse_thread:{th.id}",
+        details=f"other_nurse_id={other.id}, cover_request_id={th.cover_request_id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": th.id,
+        "nurse_a": th.nurse_a,
+        "nurse_b": th.nurse_b,
+        "cover_request_id": th.cover_request_id,
+        "visit_id": th.visit_id,
+        "created_at": th.created_at.isoformat(),
+        "closed_at": None,
+        "reused": False,
+    }
+
+
+@app.get("/nurse/threads")
+def nurse_list_threads(
+    user: User = Depends(require_roles("nurse", "admin")),
+    db: Session = Depends(get_db),
+):
+    q = db.query(NurseThread)
+    if user.role.name == "nurse":
+        q = q.filter(or_(NurseThread.nurse_a == user.id, NurseThread.nurse_b == user.id))
+    threads = q.order_by(NurseThread.id.desc()).all()
+    _auto_close_nurse_threads(db, threads)
+
+    nurse_ids = {t.nurse_a for t in threads} | {t.nurse_b for t in threads}
+    users_by_id = (
+        {u.id: u for u in db.query(User).filter(User.id.in_(nurse_ids)).all()}
+        if nurse_ids
+        else {}
+    )
+    out = []
+    for th in threads:
+        last_msg = (
+            db.query(NurseMessage)
+            .filter(NurseMessage.thread_id == th.id)
+            .order_by(NurseMessage.id.desc())
+            .first()
+        )
+        unread_count = (
+            db.query(NurseMessage)
+            .filter(
+                NurseMessage.thread_id == th.id,
+                NurseMessage.sender_id != user.id,
+                NurseMessage.read_at.is_(None),
+            )
+            .count()
+            if user.role.name == "nurse"
+            else 0
+        )
+        other_id = th.nurse_b if th.nurse_a == user.id else th.nurse_a
+        other_u = users_by_id.get(other_id)
+        out.append({
+            "id": th.id,
+            "nurse_a": th.nurse_a,
+            "nurse_b": th.nurse_b,
+            "other_nurse_id": other_id if user.role.name == "nurse" else None,
+            "other_nurse_name": (other_u.full_name if other_u else "Nurse") if user.role.name == "nurse" else None,
+            "cover_request_id": th.cover_request_id,
+            "visit_id": th.visit_id,
+            "created_at": th.created_at.isoformat(),
+            "closed_at": th.closed_at.isoformat() if th.closed_at else None,
+            "unread_count": unread_count,
+            "last_message": {
+                "id": last_msg.id,
+                "sender_id": last_msg.sender_id,
+                "text": last_msg.text,
+                "created_at": last_msg.created_at.isoformat(),
+            } if last_msg else None,
+        })
+    return out
+
+
+@app.get("/nurse/threads/{thread_id}/messages")
+def nurse_get_thread_messages(
+    thread_id: int,
+    user: User = Depends(require_roles("nurse", "admin")),
+    db: Session = Depends(get_db),
+):
+    th = db.query(NurseThread).filter(NurseThread.id == thread_id).first()
+    if not th:
+        raise HTTPException(status_code=404, detail="Thread not found")
+    if user.role.name == "nurse" and user.id not in (th.nurse_a, th.nurse_b):
+        raise HTTPException(status_code=403, detail="Access denied")
+    _auto_close_nurse_threads(db, [th])
+
+    if user.role.name == "nurse":
+        now = datetime.now(timezone.utc)
+        unread = (
+            db.query(NurseMessage)
+            .filter(
+                NurseMessage.thread_id == th.id,
+                NurseMessage.sender_id != user.id,
+                NurseMessage.read_at.is_(None),
+            )
+            .all()
+        )
+        if unread:
+            for m in unread:
+                m.read_at = now
+            db.commit()
+
+    msgs = (
+        db.query(NurseMessage)
+        .filter(NurseMessage.thread_id == th.id)
+        .order_by(NurseMessage.id.asc())
+        .all()
+    )
+    return {
+        "thread": {
+            "id": th.id,
+            "nurse_a": th.nurse_a,
+            "nurse_b": th.nurse_b,
+            "cover_request_id": th.cover_request_id,
+            "visit_id": th.visit_id,
+            "created_at": th.created_at.isoformat(),
+            "closed_at": th.closed_at.isoformat() if th.closed_at else None,
+        },
+        "messages": [
+            {
+                "id": m.id,
+                "thread_id": m.thread_id,
+                "sender_id": m.sender_id,
+                "text": m.text,
+                "created_at": m.created_at.isoformat(),
+                "read_at": m.read_at.isoformat() if m.read_at else None,
+            }
+            for m in msgs
+        ],
+    }
+
+
+@app.post("/nurse/threads/{thread_id}/messages", status_code=status.HTTP_201_CREATED)
+def nurse_post_thread_message(
+    thread_id: int,
+    body: CreateNurseMessageBody,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    th = db.query(NurseThread).filter(NurseThread.id == thread_id).first()
+    if not th:
+        raise HTTPException(status_code=404, detail="Thread not found")
+    if user.id not in (th.nurse_a, th.nurse_b):
+        raise HTTPException(status_code=403, detail="Access denied")
+    _auto_close_nurse_threads(db, [th])
+    if th.closed_at is not None:
+        raise HTTPException(status_code=409, detail="This thread is closed")
+
+    text_clean = (body.text or "").strip()
+    if not text_clean:
+        raise HTTPException(status_code=400, detail="Message text cannot be empty")
+    if len(text_clean) > 2000:
+        raise HTTPException(status_code=400, detail="Message text is too long (max 2000 characters)")
+
+    since = datetime.now(timezone.utc) - timedelta(minutes=1)
+    recent_count = (
+        db.query(NurseMessage)
+        .filter(NurseMessage.sender_id == user.id, NurseMessage.created_at >= since)
+        .count()
+    )
+    if recent_count >= NURSE_CHAT_RATE_LIMIT_PER_MINUTE:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded. Please wait before sending more messages.",
+        )
+
+    msg = NurseMessage(thread_id=th.id, sender_id=user.id, text=text_clean)
+    db.add(msg)
+    recipient_id = th.nurse_b if user.id == th.nurse_a else th.nurse_a
+    _notify(db, recipient_id, f"New message from {user.full_name} about a cover request.")
+    db.commit()
+    db.refresh(msg)
+    return {
+        "id": msg.id,
+        "thread_id": msg.thread_id,
+        "sender_id": msg.sender_id,
+        "text": msg.text,
+        "created_at": msg.created_at.isoformat(),
+        "read_at": None,
+    }
+
+
+# ── Charges Statement & Patient-to-VivoQuest Support Threads ─────────────────
+
+def _resolve_charges_patient(db: Session, user: User, patient_id: int | None = None) -> Patient:
+    if user.role.name == "patient":
+        pat = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+        if not pat:
+            raise HTTPException(status_code=404, detail="Patient record not found")
+        return pat
+    if user.role.name == "family":
+        q = db.query(FamilyConsent).filter(
+            FamilyConsent.family_user_id == user.id,
+            FamilyConsent.is_active.is_(True),
+        )
+        if patient_id is not None:
+            q = q.filter(FamilyConsent.patient_id == patient_id)
+        consent = q.first()
+        if not consent:
+            raise HTTPException(status_code=403, detail="Access denied")
+        if not getattr(consent, "can_view_charges", False):
+            raise HTTPException(status_code=403, detail="Family member does not have permission to view charges")
+        pat = db.query(Patient).filter(Patient.id == consent.patient_id).first()
+        if not pat:
+            raise HTTPException(status_code=404, detail="Patient not found")
+        return pat
+    raise HTTPException(status_code=403, detail="Access denied")
+
+
+def _build_visit_charge_entry(db: Session, v: Visit) -> dict:
+    nurse = db.query(User).filter(User.id == v.nurse_id).first() if v.nurse_id else None
+    nurse_first_name = (
+        (nurse.full_name or "").strip().split()[0] if (nurse and nurse.full_name) else "Nurse"
+    )
+    visible_statuses = EXTRA_PENDING_STATUSES + EXTRA_CONFIRMED_STATUSES + ("WITHDRAWN",)
+    visible_items = (
+        db.query(VisitExtraItem)
+        .filter(VisitExtraItem.visit_id == v.id, VisitExtraItem.status.in_(visible_statuses))
+        .order_by(VisitExtraItem.id.asc())
+        .all()
+    )
+
+    def _charge_item_dict(it: VisitExtraItem) -> dict:
+        note = getattr(it, "patient_update_note", "") or ""
+        if it.status == "WITHDRAWN" and not note:
+            note = getattr(it, "admin_note", "") or ""
+        return {
+            "id": it.id,
+            "name": it.name,
+            "quantity": it.quantity,
+            "unit_price": it.unit_price,
+            "total": it.total,
+            "original_total": getattr(it, "original_total", None),
+            "status": it.status,
+            "is_pending": it.status in EXTRA_PENDING_STATUSES,
+            "is_withdrawn": it.status == "WITHDRAWN",
+            "updated_by_vivoquest": bool(getattr(it, "updated_by_vivoquest", False)),
+            "patient_update_note": note,
+        }
+
+    confirmed_items = [it for it in visible_items if it.status in EXTRA_CONFIRMED_STATUSES]
+    pending_items = [it for it in visible_items if it.status in EXTRA_PENDING_STATUSES]
+    items_out = [_charge_item_dict(it) for it in visible_items]
+    approved_out = [_charge_item_dict(it) for it in confirmed_items]
+    extras_subtotal = sum(it.total for it in confirmed_items)
+    pending_subtotal = sum(it.total for it in pending_items)
+    fixed_fee = (v.price or 0) if settings.show_fixed_fee_to_patient else None
+    subtotal = extras_subtotal + (fixed_fee or 0)
+    out = {
+        "visit_id": v.id,
+        "visit_date": v.visit_date,
+        "visit_time": v.visit_time,
+        "nurse_first_name": nurse_first_name,
+        "items": items_out,
+        "approved_extra_items": approved_out,
+        "extras_subtotal": extras_subtotal,
+        "pending_subtotal": pending_subtotal,
+        "subtotal": subtotal,
+        "status": getattr(v, "charges_status", "OPEN") or "OPEN",
+        "settled_at": v.charges_settled_at.isoformat() if getattr(v, "charges_settled_at", None) else None,
+        "settled_note": getattr(v, "charges_settled_note", "") or "",
+    }
+    if settings.show_fixed_fee_to_patient:
+        out["fixed_visit_fee"] = fixed_fee
+    return out
+
+
+@app.get("/patient/charges")
+def patient_get_charges_statement(
+    scope: Literal["current", "history"] = "current",
+    patient_id: int | None = None,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    pat = _resolve_charges_patient(db, user, patient_id=patient_id)
+    episodes = (
+        db.query(CareEpisode)
+        .filter(CareEpisode.patient_id == pat.id)
+        .order_by(CareEpisode.id.desc())
+        .all()
+    )
+    ep_by_id = {ep.id: ep for ep in episodes}
+    visits = (
+        db.query(Visit)
+        .filter(Visit.patient_id == pat.id, Visit.status != "CANCELLED")
+        .order_by(Visit.visit_date.desc(), Visit.id.desc())
+        .all()
+    )
+
+    grouped: dict[int, list[dict]] = {}
+    for v in visits:
+        ep_id = v.care_episode_id or 0
+        ep = ep_by_id.get(ep_id)
+        is_closed = bool(ep and ep.closed_at is not None)
+        if scope == "current" and is_closed:
+            continue
+        if scope == "history" and not is_closed:
+            continue
+        entry = _build_visit_charge_entry(db, v)
+        if not entry["items"] and not settings.show_fixed_fee_to_patient:
+            continue
+        grouped.setdefault(ep_id, []).append(entry)
+
+    out_episodes = []
+    for ep_id, v_entries in grouped.items():
+        ep = ep_by_id.get(ep_id)
+        out_episodes.append({
+            "episode_id": ep_id,
+            "started_at": ep.started_at.isoformat() if ep else None,
+            "closed_at": ep.closed_at.isoformat() if (ep and ep.closed_at) else None,
+            "episode_subtotal": sum(e["subtotal"] for e in v_entries),
+            "visits": v_entries,
+        })
+    return {
+        "patient_id": pat.id,
+        "scope": scope,
+        "show_fixed_fee": settings.show_fixed_fee_to_patient,
+        "disclaimer": "VivoQuest does not process payments.",
+        "episodes": out_episodes,
+    }
+
+
+@app.get("/patient/visits/{visit_id}/charges")
+def patient_get_visit_charges(
+    visit_id: int,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    pat = _resolve_charges_patient(db, user, patient_id=visit.patient_id)
+    if visit.patient_id != pat.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    entry = _build_visit_charge_entry(db, visit)
+    entry["disclaimer"] = "VivoQuest does not process payments."
+    return entry
+
+
+class SettleVisitChargesBody(BaseModel):
+    status: Literal["OPEN", "SETTLED"] = "SETTLED"
+    settled_at: str | None = None
+    note: str = ""
+
+
+@app.patch("/admin/visits/{visit_id}/charges/settle")
+def admin_settle_visit_charges(
+    visit_id: int,
+    body: SettleVisitChargesBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    visit.charges_status = body.status
+    if body.status == "SETTLED":
+        if body.settled_at:
+            try:
+                visit.charges_settled_at = datetime.fromisoformat(body.settled_at.replace("Z", "+00:00"))
+            except ValueError:
+                raise HTTPException(status_code=422, detail="Invalid settled_at ISO timestamp")
+        else:
+            visit.charges_settled_at = datetime.now(timezone.utc)
+    else:
+        visit.charges_settled_at = None
+    visit.charges_settled_note = (body.note or "").strip()
+    db.commit()
+    db.refresh(visit)
+    log_audit(
+        db,
+        action="visit_charges_settled",
+        user_id=admin.id,
+        resource=f"visit:{visit.id}",
+        details=f"status={visit.charges_status}, note={visit.charges_settled_note}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "visit_id": visit.id,
+        "charges_status": visit.charges_status,
+        "settled_at": visit.charges_settled_at.isoformat() if visit.charges_settled_at else None,
+        "settled_note": visit.charges_settled_note,
+    }
+
+
+class ChargeQuestionBody(BaseModel):
+    text: str
+
+
+@app.post("/patient/charges/{item_id}/question", status_code=status.HTTP_201_CREATED)
+def patient_ask_charge_question(
+    item_id: int,
+    body: ChargeQuestionBody,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    pat = _resolve_charges_patient(db, user)
+    item = db.query(VisitExtraItem).filter(VisitExtraItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Extra item not found")
+    visit = db.query(Visit).filter(Visit.id == item.visit_id).first()
+    if not visit or visit.patient_id != pat.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    text_clean = (body.text or "").strip()
+    if not text_clean:
+        raise HTTPException(status_code=400, detail="Question text cannot be empty")
+
+    th = (
+        db.query(SupportThread)
+        .filter(
+            SupportThread.patient_id == pat.id,
+            SupportThread.linked_item_id == item.id,
+            SupportThread.status == "OPEN",
+        )
+        .first()
+    )
+    if not th:
+        th = SupportThread(
+            patient_id=pat.id,
+            topic="CHARGE",
+            linked_item_id=item.id,
+            visit_id=visit.id,
+            status="OPEN",
+        )
+        db.add(th)
+        db.flush()
+
+    msg = SupportMessage(
+        thread_id=th.id,
+        sender="PATIENT",
+        sender_user_id=user.id,
+        text=text_clean,
+    )
+    db.add(msg)
+    notify_admins(db, f"New charge question from Patient #{pat.id} (Visit #{visit.id}).")
+    db.commit()
+    db.refresh(th)
+    db.refresh(msg)
+    log_audit(
+        db,
+        action="charge_question_created",
+        user_id=user.id,
+        resource=f"support_thread:{th.id}",
+        details=f"item_id={item.id}, visit_id={visit.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "thread_id": th.id,
+        "topic": th.topic,
+        "linked_item_id": th.linked_item_id,
+        "visit_id": th.visit_id,
+        "message": {
+            "id": msg.id,
+            "sender": msg.sender,
+            "text": msg.text,
+            "created_at": msg.created_at.isoformat(),
+        },
+    }
+
+
+class CreateSupportMessageBody(BaseModel):
+    topic: Literal["GENERAL", "CHARGE", "VISIT", "OTHER"] = "GENERAL"
+    linked_item_id: int | None = None
+    visit_id: int | None = None
+    thread_id: int | None = None
+    text: str
+
+
+@app.post("/patient/support/messages", status_code=status.HTTP_201_CREATED)
+def patient_send_support_message(
+    body: CreateSupportMessageBody,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    pat = _resolve_charges_patient(db, user)
+    text_clean = (body.text or "").strip()
+    if not text_clean:
+        raise HTTPException(status_code=400, detail="Message text cannot be empty")
+    if len(text_clean) > 2000:
+        raise HTTPException(status_code=400, detail="Message text is too long")
+
+    th: SupportThread | None = None
+    if body.thread_id is not None:
+        th = db.query(SupportThread).filter(SupportThread.id == body.thread_id).first()
+        if not th:
+            raise HTTPException(status_code=404, detail="Support thread not found")
+        if th.patient_id != pat.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+        if th.status == "CLOSED":
+            raise HTTPException(status_code=409, detail="This support thread is closed")
+    else:
+        th = SupportThread(
+            patient_id=pat.id,
+            topic=body.topic,
+            linked_item_id=body.linked_item_id,
+            visit_id=body.visit_id,
+            status="OPEN",
+        )
+        db.add(th)
+        db.flush()
+
+    msg = SupportMessage(
+        thread_id=th.id,
+        sender="PATIENT",
+        sender_user_id=user.id,
+        text=text_clean,
+    )
+    db.add(msg)
+    notify_admins(db, f"New support message from Patient #{pat.id} ({th.topic}).")
+    db.commit()
+    db.refresh(th)
+    db.refresh(msg)
+    log_audit(
+        db,
+        action="support_message_created",
+        user_id=user.id,
+        resource=f"support_thread:{th.id}",
+        details=f"topic={th.topic}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "thread_id": th.id,
+        "topic": th.topic,
+        "status": th.status,
+        "message": {
+            "id": msg.id,
+            "sender": msg.sender,
+            "text": msg.text,
+            "created_at": msg.created_at.isoformat(),
+            "read_at": None,
+        },
+    }
+
+
+@app.get("/patient/support/threads")
+def patient_list_support_threads(
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    pat = _resolve_charges_patient(db, user)
+    rows = (
+        db.query(SupportThread)
+        .filter(SupportThread.patient_id == pat.id)
+        .order_by(SupportThread.id.desc())
+        .all()
+    )
+    out = []
+    for th in rows:
+        last_msg = (
+            db.query(SupportMessage)
+            .filter(SupportMessage.thread_id == th.id)
+            .order_by(SupportMessage.id.desc())
+            .first()
+        )
+        unread = (
+            db.query(SupportMessage)
+            .filter(
+                SupportMessage.thread_id == th.id,
+                SupportMessage.sender == "ADMIN",
+                SupportMessage.read_at.is_(None),
+            )
+            .count()
+        )
+        out.append({
+            "id": th.id,
+            "topic": th.topic,
+            "linked_item_id": th.linked_item_id,
+            "visit_id": th.visit_id,
+            "status": th.status,
+            "created_at": th.created_at.isoformat(),
+            "closed_at": th.closed_at.isoformat() if th.closed_at else None,
+            "unread_count": unread,
+            "last_message": {
+                "id": last_msg.id,
+                "sender": last_msg.sender,
+                "text": last_msg.text,
+                "created_at": last_msg.created_at.isoformat(),
+            } if last_msg else None,
+        })
+    return out
+
+
+@app.get("/patient/support/threads/{thread_id}")
+def patient_get_support_thread(
+    thread_id: int,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    pat = _resolve_charges_patient(db, user)
+    th = db.query(SupportThread).filter(SupportThread.id == thread_id).first()
+    if not th:
+        raise HTTPException(status_code=404, detail="Support thread not found")
+    if th.patient_id != pat.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    now = datetime.now(timezone.utc)
+    unread = (
+        db.query(SupportMessage)
+        .filter(
+            SupportMessage.thread_id == th.id,
+            SupportMessage.sender == "ADMIN",
+            SupportMessage.read_at.is_(None),
+        )
+        .all()
+    )
+    if unread:
+        for m in unread:
+            m.read_at = now
+        db.commit()
+    msgs = (
+        db.query(SupportMessage)
+        .filter(SupportMessage.thread_id == th.id)
+        .order_by(SupportMessage.id.asc())
+        .all()
+    )
+    return {
+        "thread": {
+            "id": th.id,
+            "topic": th.topic,
+            "linked_item_id": th.linked_item_id,
+            "visit_id": th.visit_id,
+            "status": th.status,
+            "created_at": th.created_at.isoformat(),
+            "closed_at": th.closed_at.isoformat() if th.closed_at else None,
+        },
+        "messages": [
+            {
+                "id": m.id,
+                "sender": m.sender,
+                "text": m.text,
+                "created_at": m.created_at.isoformat(),
+                "read_at": m.read_at.isoformat() if m.read_at else None,
+            }
+            for m in msgs
+        ],
+    }
+
+
+@app.get("/admin/support/threads")
+def admin_list_support_threads(
+    status_filter: str | None = Query(default=None, alias="status"),
+    topic: str | None = None,
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    q = db.query(SupportThread)
+    if status_filter:
+        q = q.filter(SupportThread.status == status_filter.upper())
+    if topic:
+        q = q.filter(SupportThread.topic == topic.upper())
+    rows = q.order_by(SupportThread.id.desc()).all()
+    out = []
+    for th in rows:
+        item = (
+            db.query(VisitExtraItem).filter(VisitExtraItem.id == th.linked_item_id).first()
+            if th.linked_item_id
+            else None
+        )
+        last_msg = (
+            db.query(SupportMessage)
+            .filter(SupportMessage.thread_id == th.id)
+            .order_by(SupportMessage.id.desc())
+            .first()
+        )
+        out.append({
+            "id": th.id,
+            "patient_id": th.patient_id,
+            "topic": th.topic,
+            "linked_item_id": th.linked_item_id,
+            "linked_item_context": {
+                "id": item.id,
+                "name": item.name,
+                "total": item.total,
+                "status": item.status,
+                "admin_note": item.admin_note,
+            } if item else None,
+            "visit_id": th.visit_id,
+            "status": th.status,
+            "created_at": th.created_at.isoformat(),
+            "closed_at": th.closed_at.isoformat() if th.closed_at else None,
+            "last_message": {
+                "id": last_msg.id,
+                "sender": last_msg.sender,
+                "text": last_msg.text,
+                "created_at": last_msg.created_at.isoformat(),
+            } if last_msg else None,
+        })
+    return out
+
+
+@app.get("/admin/support/threads/{thread_id}")
+def admin_get_support_thread(
+    thread_id: int,
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    th = db.query(SupportThread).filter(SupportThread.id == thread_id).first()
+    if not th:
+        raise HTTPException(status_code=404, detail="Support thread not found")
+    item = (
+        db.query(VisitExtraItem).filter(VisitExtraItem.id == th.linked_item_id).first()
+        if th.linked_item_id
+        else None
+    )
+    msgs = (
+        db.query(SupportMessage)
+        .filter(SupportMessage.thread_id == th.id)
+        .order_by(SupportMessage.id.asc())
+        .all()
+    )
+    return {
+        "thread": {
+            "id": th.id,
+            "patient_id": th.patient_id,
+            "topic": th.topic,
+            "linked_item_id": th.linked_item_id,
+            "linked_item_context": {
+                "id": item.id,
+                "name": item.name,
+                "total": item.total,
+                "status": item.status,
+                "admin_note": item.admin_note,
+            } if item else None,
+            "visit_id": th.visit_id,
+            "status": th.status,
+            "created_at": th.created_at.isoformat(),
+            "closed_at": th.closed_at.isoformat() if th.closed_at else None,
+        },
+        "messages": [
+            {
+                "id": m.id,
+                "sender": m.sender,
+                "text": m.text,
+                "created_at": m.created_at.isoformat(),
+                "read_at": m.read_at.isoformat() if m.read_at else None,
+            }
+            for m in msgs
+        ],
+    }
+
+
+class AdminSupportReplyBody(BaseModel):
+    text: str
+
+
+@app.post("/admin/support/threads/{thread_id}/reply", status_code=status.HTTP_201_CREATED)
+def admin_reply_support_thread(
+    thread_id: int,
+    body: AdminSupportReplyBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    th = db.query(SupportThread).filter(SupportThread.id == thread_id).first()
+    if not th:
+        raise HTTPException(status_code=404, detail="Support thread not found")
+    if th.status == "CLOSED":
+        raise HTTPException(status_code=409, detail="Support thread is closed")
+    text_clean = (body.text or "").strip()
+    if not text_clean:
+        raise HTTPException(status_code=400, detail="Reply text cannot be empty")
+    msg = SupportMessage(
+        thread_id=th.id,
+        sender="ADMIN",
+        sender_user_id=admin.id,
+        text=text_clean,
+    )
+    db.add(msg)
+    pat = db.query(Patient).filter(Patient.id == th.patient_id).first()
+    if pat and pat.patient_user_id:
+        _notify(db, pat.patient_user_id, "New reply from VivoQuest Support.")
+    db.commit()
+    db.refresh(msg)
+    log_audit(
+        db,
+        action="support_reply_sent",
+        user_id=admin.id,
+        resource=f"support_thread:{th.id}",
+        details=f"patient_id={th.patient_id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": msg.id,
+        "thread_id": msg.thread_id,
+        "sender": msg.sender,
+        "text": msg.text,
+        "created_at": msg.created_at.isoformat(),
+    }
+
+
+@app.patch("/admin/support/threads/{thread_id}/close")
+def admin_close_support_thread(
+    thread_id: int,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    th = db.query(SupportThread).filter(SupportThread.id == thread_id).first()
+    if not th:
+        raise HTTPException(status_code=404, detail="Support thread not found")
+    th.status = "CLOSED"
+    th.closed_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(th)
+    log_audit(
+        db,
+        action="support_thread_closed",
+        user_id=admin.id,
+        resource=f"support_thread:{th.id}",
+        details=f"patient_id={th.patient_id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": th.id,
+        "status": th.status,
+        "closed_at": th.closed_at.isoformat(),
+    }
+
+
+class AdminSettingsPatchBody(BaseModel):
+    show_fixed_fee_to_patient: bool
+
+
+@app.get("/admin/settings")
+def admin_get_settings(_admin: User = Depends(require_roles("admin"))):
+    return {
+        "show_fixed_fee_to_patient": bool(settings.show_fixed_fee_to_patient),
+    }
+
+
+@app.patch("/admin/settings")
+def admin_patch_settings(
+    body: AdminSettingsPatchBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    settings.show_fixed_fee_to_patient = bool(body.show_fixed_fee_to_patient)
+    log_audit(
+        db,
+        action="admin_settings_updated",
+        user_id=admin.id,
+        resource="admin:settings",
+        details=f"show_fixed_fee_to_patient={settings.show_fixed_fee_to_patient}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "show_fixed_fee_to_patient": bool(settings.show_fixed_fee_to_patient),
+    }

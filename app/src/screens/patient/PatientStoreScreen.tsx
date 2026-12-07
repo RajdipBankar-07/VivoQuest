@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Image, Linking, RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Image, Linking, RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { ExternalLink, ShoppingBag } from "lucide-react-native";
 import { fetchStoreProducts, StoreProduct, trackStoreProductClick } from "../../api";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
@@ -58,8 +58,8 @@ export default function PatientStoreScreen({
     try {
       const res = await trackStoreProductClick(token, p.id);
       const link = res.buy_link || p.buy_link;
-      if (!link || link === "#") {
-        setInfoMsg(`"${p.name}" is a sample product. Seller link will be added by admin.`);
+      if (!link || link === "#" || !link.startsWith("https://")) {
+        setInfoMsg(`"${p.name}" does not have a valid https:// seller link yet.`);
       } else {
         await Linking.openURL(link);
       }
@@ -78,6 +78,20 @@ export default function PatientStoreScreen({
         contentContainerStyle={{ padding: 16, paddingBottom: 28 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(category, true)} />}
       >
+        <View
+          style={{
+            backgroundColor: theme.colors.primaryTint,
+            borderRadius: theme.radii.md,
+            borderWidth: 1,
+            borderColor: theme.colors.primarySoft,
+            padding: 12,
+            marginBottom: 12,
+          }}
+        >
+          <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.primaryDark, lineHeight: 18 }}>
+            You will go to the seller's website. VivoQuest does not process payments.
+          </Text>
+        </View>
         <View
           style={{
             backgroundColor: theme.colors.infoBg,
@@ -205,9 +219,12 @@ export default function PatientStoreScreen({
                   <TouchableOpacity
                     disabled={busyId === p.id}
                     onPress={() => handleBuy(p)}
+                    accessibilityLabel={`Buy ${p.name}`}
                     style={{
+                      minHeight: 48,
                       flexDirection: "row",
                       alignItems: "center",
+                      justifyContent: "center",
                       gap: 6,
                       backgroundColor: theme.colors.primary,
                       borderRadius: theme.radii.md,
@@ -216,6 +233,9 @@ export default function PatientStoreScreen({
                       opacity: busyId === p.id ? 0.6 : 1,
                     }}
                   >
+                    {busyId === p.id ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : null}
                     <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "700" }}>
                       {busyId === p.id ? "Please wait..." : "Buy"}
                     </Text>

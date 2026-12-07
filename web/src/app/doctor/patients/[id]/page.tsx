@@ -15,6 +15,7 @@ import {
   YAxis,
 } from "recharts";
 import AppShell from "@/components/AppShell";
+import PatientExtrasAndWoundsSection from "@/components/PatientExtrasAndWoundsSection";
 import SectionErrorBoundary from "@/components/SectionErrorBoundary";
 import {
   Badge,
@@ -651,6 +652,8 @@ export default function DoctorPatientDetailPage() {
                 </Card>
               </SectionErrorBoundary>
             )}
+
+            <PatientExtrasAndWoundsSection patientId={Number(patientId)} />
           </>
         )}
       </div>

@@ -17,5 +17,26 @@ class Settings(BaseSettings):
     care_username: str = "vivoquest_admin"
     care_password: str = "TestPassword123!"
 
+    translation_provider: str = "none"
+    translation_api_key: str = ""
+    translation_api_url: str = ""
+    early_tick_minutes: int = 0
+    travel_buffer_minutes: int = 30
+    default_visit_duration_minutes: int = 60
+    report_edit_window_hours: int = 24
+    leave_auto_replace_hours: int = 48
+    decline_window_minutes: int = 30
+    cover_request_minutes: int = 30
+    cover_request_urgent_minutes: int = 10
+    cover_urgent_hours: int = 3
+    reschedule_max_days: int = 2
+    location_retention_hours: int = 24
+    arrive_early_minutes: int = 120
+    report_overdue_hours: int = 2
+    custom_item_review_limit: int = 500
+    sms_provider: str = "none"
+    sms_api_key: str = ""
+    show_fixed_fee_to_patient: bool = False
+
 
 settings = Settings()

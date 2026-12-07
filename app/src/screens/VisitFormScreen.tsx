@@ -1,9 +1,52 @@
-import React, { useEffect, useState } from "react";
-import { Alert, Image, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  ScrollView,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
-import { CareTemplateField, fetchVisitForm, submitVisitReport, Visit } from "../api";
-import { styles } from "../styles";
+import { Camera, CheckCircle2, ChevronLeft, Clock, Edit3, Trash2 } from "lucide-react-native";
+import {
+  CareTemplateField,
+  ClinicalThreshold,
+  editNurseVisitReport,
+  ExtraTestItem,
+  fetchClinicalThresholds,
+  fetchNursePatients,
+  fetchNurseReports,
+  fetchVisitForm,
+  fetchVisitReport,
+  NurseVisit,
+  setVisitHandoverNote,
+  submitVisitReport,
+  VisitExtraItemRecord,
+} from "../api";
+import { ErrorState, LoadingState } from "../components/States";
+import { AddExtraItemModal } from "../components/nurse/AddExtraItemModal";
+import { AddExtraTestModal } from "../components/nurse/AddExtraTestModal";
+import { getInitials, NurseSyncPill } from "../components/nurse/NurseSyncPill";
+import { WoundPhotoComparisonCard } from "../components/nurse/WoundPhotoComparisonCard";
+import {
+  FormValuesMap,
+  TemplateFormRenderer,
+  validateFieldsGroup,
+} from "../components/nurse/TemplateFormRenderer";
+import { AppLang, getNurseStr } from "../i18n";
+import {
+  clearVisitDraft,
+  enqueuePendingReport,
+  loadVisitDraft,
+  saveVisitDraft,
+  useNurseConnectivity,
+} from "../storage/nurseOffline";
+import { getNurseFont, nurseTheme } from "../theme";
+import { formatFriendlyDateTime } from "../utils/dateFormat";
 
 interface PhotoItem {
   uri: string;
@@ -15,46 +58,168 @@ interface PhotoItem {
 export default function VisitFormScreen({
   token,
   visit,
+  lang = "en",
+  initialSuppliesChecked = [],
+  editMode = false,
   onSubmitted,
   onBack,
 }: {
   token: string;
-  visit: Visit;
+  visit: NurseVisit;
+  lang?: AppLang;
+  initialSuppliesChecked?: string[];
+  editMode?: boolean;
   onSubmitted: () => void;
   onBack: () => void;
 }) {
+  const [step, setStep] = useState<2 | 3 | 4 | 5 | 6 | 7>(2); // 2..6 = stepper, 7 = done
   const [fields, setFields] = useState<CareTemplateField[]>([]);
   const [templateNames, setTemplateNames] = useState<string[]>([]);
-  const [loadingForm, setLoadingForm] = useState(true);
+  const [thresholds, setThresholds] = useState<ClinicalThreshold[]>([]);
+  const [lastVitalsText, setLastVitalsText] = useState("");
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [values, setValues] = useState<FormValuesMap>({});
   const [tempUnit, setTempUnit] = useState<"F" | "C">("F");
   const [notes, setNotes] = useState("");
+  const [internalNotes, setInternalNotes] = useState("");
+  const [handoverNote, setHandoverNote] = useState(visit.handover_note || "");
+  const [extraTests, setExtraTests] = useState<ExtraTestItem[]>([]);
+  const [extraItems, setExtraItems] = useState<VisitExtraItemRecord[]>([]);
+  const [showExtraTestModal, setShowExtraTestModal] = useState(false);
+  const [showExtraItemModal, setShowExtraItemModal] = useState(false);
+  const [editReason, setEditReason] = useState("");
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [suppliesChecked, setSuppliesChecked] = useState<string[]>(initialSuppliesChecked);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [draftMsg, setDraftMsg] = useState("");
+  const [queuedOffline, setQueuedOffline] = useState(false);
+  const [resultVersion, setResultVersion] = useState<number>(1);
+  const [canEditAfter, setCanEditAfter] = useState(true);
+  const [editDeadline, setEditDeadline] = useState<string | null>(null);
+  const [isEditingNow, setIsEditingNow] = useState(editMode);
 
-  async function loadForm() {
-    setLoadingForm(true);
+  const { isOnline, refreshPending } = useNurseConnectivity(token);
+
+  const load = useCallback(async () => {
+    setLoading(true);
     setLoadError("");
     try {
-      const cfg = await fetchVisitForm(token, visit.patient_id);
+      const [cfg, thr, patients] = await Promise.all([
+        fetchVisitForm(token, visit.patient_id),
+        fetchClinicalThresholds(token).catch(() => [] as ClinicalThreshold[]),
+        fetchNursePatients(token).catch(() => []),
+      ]);
       setFields(cfg.fields || []);
       setTemplateNames((cfg.templates || []).map((t) => t.name));
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : "Could not load visit form.");
+      setThresholds(thr);
+
+      const pat = patients.find((p) => p.id === visit.patient_id);
+      if (pat?.latest_report?.vitals?.length) {
+        setLastVitalsText(
+          pat.latest_report.vitals
+            .slice(0, 3)
+            .map((v) => `${v.name} ${v.value}${v.unit ? ` ${v.unit}` : ""}`)
+            .join(" · ")
+        );
+      }
+
+      if (editMode) {
+        const rep = await fetchVisitReport(token, visit.id);
+        const initVals: FormValuesMap = {};
+        for (const a of rep.answers || []) {
+          initVals[a.key] = String(a.value);
+        }
+        for (const v of rep.vitals || []) {
+          if (v.name.toLowerCase().includes("blood pressure") && v.value.includes("/")) {
+            const [s, d] = v.value.split("/");
+            initVals.bp_systolic = s.trim();
+            initVals.bp_diastolic = d.replace(/[^\d.]/g, "").trim();
+          } else if (v.name.toLowerCase().includes("pulse")) {
+            initVals.pulse = v.value;
+          } else if (v.name.toLowerCase().includes("spo2")) {
+            initVals.spo2 = v.value;
+          } else if (v.name.toLowerCase().includes("sugar")) {
+            initVals.blood_sugar = v.value;
+          } else if (v.name.toLowerCase().includes("weight")) {
+            initVals.weight = v.value;
+          } else if (v.name.toLowerCase().includes("temperature")) {
+            initVals.temperature = v.value;
+          }
+        }
+        setValues(initVals);
+        setNotes(rep.notes || "");
+        setInternalNotes(rep.internal_notes || "");
+        setResultVersion(rep.version || 1);
+      } else {
+        const draft = await loadVisitDraft(visit.patient_id, visit.id);
+        if (draft) {
+          setValues(draft.values || {});
+          setTempUnit(draft.tempUnit || "F");
+          setNotes(draft.notes || "");
+          setInternalNotes(draft.internalNotes || "");
+          setPhotos(draft.photos || []);
+          setSuppliesChecked(draft.suppliesChecked || initialSuppliesChecked);
+          if (draft.step >= 2 && draft.step <= 6) {
+            setStep(draft.step as 2 | 3 | 4 | 5 | 6);
+          }
+        }
+      }
+    } catch (e: unknown) {
+      setLoadError(e instanceof Error ? e.message : "Could not load visit form");
     } finally {
-      setLoadingForm(false);
+      setLoading(false);
     }
-  }
+  }, [token, visit.id, visit.patient_id, editMode, initialSuppliesChecked]);
 
   useEffect(() => {
-    loadForm();
-  }, [visit.patient_id]);
+    load();
+  }, [load]);
 
-  function setFieldValue(key: string, val: string) {
+  const vitalsFields = useMemo(
+    () => fields.filter((f) => f.type === "number" || f.type === "scale"),
+    [fields]
+  );
+  const checklistFields = useMemo(
+    () => fields.filter((f) => f.type === "checklist" || f.type === "yes_no"),
+    [fields]
+  );
+  const docFields = useMemo(
+    () =>
+      fields.filter(
+        (f) =>
+          f.type !== "number" &&
+          f.type !== "scale" &&
+          f.type !== "checklist" &&
+          f.type !== "yes_no"
+      ),
+    [fields]
+  );
+
+  function setFieldValue(key: string, val: string | string[]) {
     setValues((prev) => ({ ...prev, [key]: val }));
+  }
+
+  async function handleSaveDraft(silent = false) {
+    await saveVisitDraft({
+      visitId: visit.id,
+      patientId: visit.patient_id,
+      step,
+      values,
+      suppliesChecked,
+      tempUnit,
+      notes,
+      internalNotes,
+      photos,
+      updatedAt: new Date().toISOString(),
+    });
+    if (!silent) {
+      setDraftMsg(getNurseStr(lang, "draftSaved"));
+      setTimeout(() => setDraftMsg(""), 2500);
+    }
   }
 
   async function compressAndAdd(assetUri: string) {
@@ -68,12 +233,11 @@ export default function VisitFormScreen({
       { compress: 0.75, format: ImageManipulator.SaveFormat.JPEG, base64: true }
     );
     if (!result.base64) {
-      setError("Could not read photo data. Please try another photo.");
+      setError("Could not read photo data.");
       return;
     }
-    // Base64 is ~4/3 of raw bytes; 5 MB raw ≈ 6.8 MB base64
     if (result.base64.length > 7_000_000) {
-      setError("Photo exceeds 5 MB limit even after compression.");
+      setError("Photo exceeds 5 MB limit after compression.");
       return;
     }
     setPhotos((prev) => [
@@ -87,6 +251,22 @@ export default function VisitFormScreen({
     ]);
   }
 
+  async function handlePickPhoto() {
+    setError("");
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      setError("Photo permission is required.");
+      return;
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      quality: 0.9,
+    });
+    if (!res.canceled && res.assets[0]) {
+      await compressAndAdd(res.assets[0].uri);
+    }
+  }
+
   async function handleTakePhoto() {
     setError("");
     const perm = await ImagePicker.requestCameraPermissionsAsync();
@@ -94,376 +274,1003 @@ export default function VisitFormScreen({
       setError("Camera permission is required.");
       return;
     }
-    const res = await ImagePicker.launchCameraAsync({ quality: 0.8 });
+    const res = await ImagePicker.launchCameraAsync({ quality: 0.9 });
     if (!res.canceled && res.assets[0]) {
       await compressAndAdd(res.assets[0].uri);
     }
   }
 
-  async function handlePickPhoto() {
+  function handleNextStep() {
     setError("");
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      setError("Gallery permission is required.");
+    if (step === 2) {
+      const err = validateFieldsGroup(vitalsFields, values, tempUnit);
+      if (err) {
+        setError(err);
+        return;
+      }
+      setStep(checklistFields.length > 0 ? 3 : docFields.length > 0 ? 4 : 5);
+    } else if (step === 3) {
+      const err = validateFieldsGroup(checklistFields, values, tempUnit);
+      if (err) {
+        setError(err);
+        return;
+      }
+      setStep(4);
+    } else if (step === 4) {
+      const err = validateFieldsGroup(docFields, values, tempUnit);
+      if (err) {
+        setError(err);
+        return;
+      }
+      setStep(5);
+    } else if (step === 5) {
+      if (handoverNote.trim()) {
+        setVisitHandoverNote(token, visit.id, handoverNote.trim()).catch(() => {});
+      }
+      setStep(6);
+    }
+    handleSaveDraft(true).catch(() => {});
+  }
+
+  function handleBackStep() {
+    setError("");
+    if (step === 2) {
+      onBack();
+    } else if (step === 3) {
+      setStep(2);
+    } else if (step === 4) {
+      setStep(checklistFields.length > 0 ? 3 : 2);
+    } else if (step === 5) {
+      setStep(4);
+    } else if (step === 6) {
+      setStep(5);
+    }
+  }
+
+  function buildAnswersPayload(): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const f of fields) {
+      const raw = values[f.key];
+      if (raw === undefined) continue;
+      if (Array.isArray(raw)) {
+        if (raw.length > 0) out[f.key] = raw;
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      out[f.key] = f.type === "number" || f.type === "scale" ? Number(trimmed) : trimmed;
+    }
+    return out;
+  }
+
+  async function executeSubmit() {
+    if (busy) return;
+    if (isEditingNow && !editReason.trim()) {
+      setError("Please enter a short reason for editing this report.");
       return;
     }
-    const res = await ImagePicker.launchImageLibraryAsync({ quality: 0.8 });
-    if (!res.canceled && res.assets[0]) {
-      await compressAndAdd(res.assets[0].uri);
-    }
-  }
-
-  function validateAndBuildAnswers(): Record<string, string | number> | null {
-    const built: Record<string, string | number> = {};
-    for (const f of fields) {
-      const raw = (values[f.key] ?? "").trim();
-      if (f.required && !raw) {
-        setError(`Please fill in: ${f.label}`);
-        return null;
-      }
-      if (!raw) continue;
-      if (f.type === "number" || f.type === "scale") {
-        const num = Number(raw);
-        if (Number.isNaN(num)) {
-          setError(`${f.label} must be a valid number.`);
-          return null;
-        }
-        if (f.key !== "temperature") {
-          if (f.min !== undefined && num < f.min) {
-            setError(`${f.label} must be at least ${f.min}.`);
-            return null;
-          }
-          if (f.max !== undefined && num > f.max) {
-            setError(`${f.label} must be at most ${f.max}.`);
-            return null;
-          }
-        }
-        built[f.key] = num;
-      } else {
-        built[f.key] = raw;
-      }
-    }
-    return built;
-  }
-
-  function confirmSubmit() {
-    if (busy) return;
     setError("");
-    const built = validateAndBuildAnswers();
-    if (!built) return;
-    Alert.alert("Submit Report?", "Once submitted, the visit will be marked COMPLETED.", [
-      { text: "Cancel", style: "cancel" },
-      { text: "Submit", onPress: () => doSubmit(built) },
-    ]);
-  }
-
-  async function doSubmit(answers: Record<string, string | number>) {
-    if (busy) return;
     setBusy(true);
-    setError("");
+
+    const answers = buildAnswersPayload();
+    const payload = {
+      answers,
+      temperature_unit: tempUnit,
+      notes: notes.trim(),
+      internal_notes: internalNotes.trim(),
+      photos: photos.map((p) => ({
+        file_name: p.file_name,
+        content_type: p.content_type,
+        data_base64: p.data_base64,
+      })),
+    };
+
     try {
-      await submitVisitReport(token, visit.id, {
-        answers,
-        temperature_unit: tempUnit,
-        notes: notes.trim(),
-        photos: photos.map((p) => ({
-          file_name: p.file_name,
-          content_type: p.content_type,
-          data_base64: p.data_base64,
-        })),
-      });
-      onSubmitted();
-    } catch (e) {
-      setError(
-        e instanceof Error
-          ? `${e.message} Your entries are still saved — tap Submit Report to retry.`
-          : "Submit failed. Your entries are still saved — tap Submit Report to retry."
-      );
+      if (isEditingNow) {
+        const res = await editNurseVisitReport(token, visit.id, {
+          edit_reason: editReason.trim(),
+          answers,
+          temperature_unit: tempUnit,
+          notes: notes.trim(),
+          internal_notes: internalNotes.trim(),
+        });
+        setResultVersion(res.version);
+        setQueuedOffline(false);
+        setStep(7);
+      } else if (!isOnline) {
+        await enqueuePendingReport({
+          visitId: visit.id,
+          patientId: visit.patient_id,
+          patientName: visit.patient_name,
+          visitDate: visit.visit_date,
+          visitTime: visit.visit_time,
+          payload,
+          queuedAt: new Date().toISOString(),
+        });
+        await clearVisitDraft(visit.patient_id, visit.id);
+        await refreshPending();
+        setQueuedOffline(true);
+        setStep(7);
+      } else {
+        try {
+          await submitVisitReport(token, visit.id, payload as never);
+          await clearVisitDraft(visit.patient_id, visit.id);
+          await refreshPending();
+          const submitted = await fetchNurseReports(token, "submitted").catch(() => []);
+          const meta = submitted.find((s) => s.visit_id === visit.id);
+          setResultVersion(meta?.version || 1);
+          setCanEditAfter(meta?.can_edit ?? true);
+          setEditDeadline(meta?.edit_deadline || null);
+          setQueuedOffline(false);
+          setStep(7);
+        } catch (err: unknown) {
+          // Network failure -> queue offline cleanly
+          if (err instanceof TypeError) {
+            await enqueuePendingReport({
+              visitId: visit.id,
+              patientId: visit.patient_id,
+              patientName: visit.patient_name,
+              visitDate: visit.visit_date,
+              visitTime: visit.visit_time,
+              payload,
+              queuedAt: new Date().toISOString(),
+            });
+            await clearVisitDraft(visit.patient_id, visit.id);
+            await refreshPending();
+            setQueuedOffline(true);
+            setStep(7);
+          } else {
+            throw err;
+          }
+        }
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not submit visit report");
     } finally {
       setBusy(false);
     }
   }
 
-  function renderField(f: CareTemplateField) {
-    const val = values[f.key] ?? "";
+  function confirmSubmit() {
+    Alert.alert(
+      isEditingNow ? "Save report changes?" : "Complete visit?",
+      isEditingNow
+        ? "A new report version will be saved and shared with the care team."
+        : "This will submit the visit report and mark the visit complete.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: isEditingNow ? "Save changes" : "Complete & send", onPress: executeSubmit },
+      ]
+    );
+  }
 
-    if (f.type === "yes_no") {
-      return (
-        <View key={f.key} style={{ marginBottom: 14 }}>
-          <Text style={styles.label}>
-            {f.label}
-            {f.required ? " *" : ""}
-          </Text>
-          <View style={styles.row}>
-            {(["yes", "no"] as const).map((opt) => {
-              const selected = val === opt;
-              return (
-                <TouchableOpacity
-                  key={opt}
-                  style={[
-                    styles.buttonSecondary,
-                    {
-                      flex: 1,
-                      backgroundColor: selected ? "#0F766E" : "#FFFFFF",
-                      borderColor: selected ? "#0F766E" : "#D1D5DB",
-                    },
-                  ]}
-                  onPress={() => setFieldValue(f.key, opt)}
-                >
-                  <Text
-                    style={[
-                      styles.buttonSecondaryText,
-                      { color: selected ? "#FFFFFF" : "#111827" },
-                    ]}
-                  >
-                    {opt === "yes" ? "Yes" : "No"}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+  // Done screen (Prototype 10)
+  if (step === 7) {
+    return (
+      <View
+        style={{
+          flex: 1,
+          backgroundColor: nurseTheme.colors.background,
+          padding: 20,
+          justifyContent: "center",
+        }}
+      >
+        <NurseSyncPill lang={lang} token={token} />
+        <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+          <View
+            style={{
+              width: 84,
+              height: 84,
+              borderRadius: 42,
+              backgroundColor: queuedOffline ? nurseTheme.colors.warnBg : nurseTheme.colors.okBg,
+              alignItems: "center",
+              justifyContent: "center",
+              marginBottom: 18,
+            }}
+          >
+            {queuedOffline ? (
+              <Clock size={38} color={nurseTheme.colors.warnText} />
+            ) : (
+              <CheckCircle2 size={42} color={nurseTheme.colors.okText} />
+            )}
           </View>
-        </View>
-      );
-    }
 
-    if (f.type === "choice") {
-      const choices = f.choices || [];
-      return (
-        <View key={f.key} style={{ marginBottom: 14 }}>
-          <Text style={styles.label}>
-            {f.label}
-            {f.required ? " *" : ""}
+          <Text
+            style={{
+              fontSize: 25,
+              fontFamily: getNurseFont(lang, "extrabold"),
+              fontWeight: "800",
+              color: nurseTheme.colors.ink,
+              textAlign: "center",
+              marginBottom: 8,
+            }}
+          >
+            {isEditingNow
+              ? `Edited · v${resultVersion}`
+              : getNurseStr(lang, "visitCompleted")}
           </Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {choices.map((opt) => {
-              const selected = val === opt;
-              return (
-                <TouchableOpacity
-                  key={opt}
-                  style={[
-                    styles.buttonSecondary,
-                    {
-                      paddingHorizontal: 14,
-                      backgroundColor: selected ? "#0F766E" : "#FFFFFF",
-                      borderColor: selected ? "#0F766E" : "#D1D5DB",
-                    },
-                  ]}
-                  onPress={() => setFieldValue(f.key, opt)}
-                >
-                  <Text
-                    style={[
-                      styles.buttonSecondaryText,
-                      { color: selected ? "#FFFFFF" : "#111827", textTransform: "capitalize" },
-                    ]}
-                  >
-                    {opt}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+
+          <Text
+            style={{
+              fontSize: 16,
+              fontFamily: getNurseFont(lang, "regular"),
+              color: nurseTheme.colors.muted,
+              textAlign: "center",
+              lineHeight: 23,
+              marginBottom: 16,
+              paddingHorizontal: 12,
+            }}
+          >
+            {queuedOffline
+              ? getNurseStr(lang, "savedOfflineQueued")
+              : "The record has been saved and shared with the care team."}
+          </Text>
+
+          <View
+            style={{
+              backgroundColor: queuedOffline ? nurseTheme.colors.warnBg : nurseTheme.colors.okBg,
+              borderRadius: nurseTheme.radii.pill,
+              paddingHorizontal: 14,
+              paddingVertical: 6,
+              marginBottom: 16,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 14,
+                fontWeight: "700",
+                color: queuedOffline ? nurseTheme.colors.warnText : nurseTheme.colors.okText,
+              }}
+            >
+              {queuedOffline ? "Waiting to upload" : `Synced · v${resultVersion}`}
+            </Text>
           </View>
-        </View>
-      );
-    }
 
-    if (f.type === "scale") {
-      const min = f.min ?? 0;
-      const max = f.max ?? 10;
-      const nums: number[] = [];
-      for (let i = min; i <= max; i++) nums.push(i);
-      return (
-        <View key={f.key} style={{ marginBottom: 14 }}>
-          <Text style={styles.label}>
-            {f.label} ({min}–{max})
-            {f.required ? " *" : ""}
+          {!queuedOffline && canEditAfter ? (
+            <TouchableOpacity
+              onPress={() => {
+                setIsEditingNow(true);
+                setStep(6);
+              }}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                backgroundColor: nurseTheme.colors.lavender,
+                borderRadius: nurseTheme.radii.control,
+                paddingHorizontal: 18,
+                minHeight: 48,
+                marginBottom: 10,
+              }}
+            >
+              <Edit3 size={17} color={nurseTheme.colors.primary} />
+              <Text style={{ fontSize: 15.5, fontWeight: "700", color: nurseTheme.colors.primary }}>
+                {getNurseStr(lang, "editReport")}
+                {editDeadline
+                  ? ` (until ${(() => {
+                      const dl = new Date(editDeadline);
+                      const t = dl.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+                      return formatFriendlyDateTime(dl, t, lang);
+                    })()})`
+                  : ""}
+              </Text>
+            </TouchableOpacity>
+          ) : !queuedOffline ? (
+            <Text style={{ fontSize: 15, color: nurseTheme.colors.muted, marginBottom: 12 }}>
+              {getNurseStr(lang, "askAdminToEdit")}
+            </Text>
+          ) : null}
+        </View>
+
+        <TouchableOpacity
+          onPress={onSubmitted}
+          style={{
+            backgroundColor: nurseTheme.colors.primary,
+            borderRadius: nurseTheme.radii.control,
+            minHeight: 52,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <Text style={{ fontSize: 16, fontWeight: "700", color: "#FFFFFF" }}>
+            {getNurseStr(lang, "backToTodaysVisits")}
           </Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {nums.map((n) => {
-              const selected = val === String(n);
-              return (
-                <TouchableOpacity
-                  key={n}
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  const stepTitles: Record<2 | 3 | 4 | 5 | 6, string> = {
+    2: "Vitals and observations",
+    3: "Care checklist",
+    4: "Visit documentation",
+    5: getNurseStr(lang, "extrasStepTitle"),
+    6: "Review and finish",
+  };
+
+  const completedChecklistCount = checklistFields.filter((f) => values[f.key] === "yes").length;
+
+  return (
+    <View style={{ flex: 1, backgroundColor: nurseTheme.colors.background }}>
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
+        <NurseSyncPill lang={lang} token={token} />
+
+        {/* Stepper Header */}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 12 }}>
+          <TouchableOpacity
+            onPress={handleBackStep}
+            accessibilityLabel="Back"
+            style={{
+              width: 48,
+              height: 48,
+              borderRadius: 16,
+              backgroundColor: nurseTheme.colors.surface,
+              borderWidth: 1,
+              borderColor: nurseTheme.colors.line,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <ChevronLeft size={22} color={nurseTheme.colors.ink} />
+          </TouchableOpacity>
+          <Text
+            style={{
+              flex: 1,
+              fontSize: 19,
+              fontFamily: getNurseFont(lang, "extrabold"),
+              fontWeight: "800",
+              color: nurseTheme.colors.ink,
+            }}
+          >
+            {stepTitles[step]}
+          </Text>
+          {!isEditingNow ? (
+            <TouchableOpacity
+              onPress={() => handleSaveDraft(false)}
+              style={{
+                backgroundColor: nurseTheme.colors.lavender,
+                borderRadius: nurseTheme.radii.control,
+                paddingHorizontal: 14,
+                minHeight: 48,
+                justifyContent: "center",
+              }}
+            >
+              <Text style={{ fontSize: 14, fontWeight: "700", color: nurseTheme.colors.primary }}>
+                {getNurseStr(lang, "saveDraft")}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+
+        {/* 6-segment progress bar */}
+        <View style={{ flexDirection: "row", gap: 6, marginBottom: 14 }}>
+          {[1, 2, 3, 4, 5, 6].map((seg) => (
+            <View
+              key={seg}
+              style={{
+                flex: 1,
+                height: 5,
+                borderRadius: 3,
+                backgroundColor:
+                  seg <= step ? nurseTheme.colors.primary : nurseTheme.colors.lavender,
+              }}
+            />
+          ))}
+        </View>
+
+        {draftMsg ? (
+          <View
+            style={{
+              backgroundColor: nurseTheme.colors.okBg,
+              borderRadius: 12,
+              padding: 10,
+              marginBottom: 12,
+            }}
+          >
+            <Text style={{ fontSize: 14, fontWeight: "700", color: nurseTheme.colors.okText }}>
+              {draftMsg}
+            </Text>
+          </View>
+        ) : null}
+
+        {templateNames.length > 0 ? (
+          <Text style={{ fontSize: 13.5, color: nurseTheme.colors.muted, marginBottom: 10 }}>
+            Care templates: {templateNames.join(" + ")}
+          </Text>
+        ) : null}
+
+        {loadError ? <ErrorState message={loadError} onRetry={load} /> : null}
+        {loading ? (
+          <LoadingState count={3} />
+        ) : (
+          <>
+            {step === 2 ? (
+              <>
+                <View
                   style={{
-                    minWidth: 42,
-                    minHeight: 42,
-                    borderRadius: 10,
+                    backgroundColor: nurseTheme.colors.surface,
+                    borderRadius: nurseTheme.radii.card,
                     borderWidth: 1,
-                    borderColor: selected ? "#0F766E" : "#D1D5DB",
-                    backgroundColor: selected ? "#0F766E" : "#FFFFFF",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    paddingHorizontal: 8,
+                    borderColor: nurseTheme.colors.line,
+                    padding: 16,
+                    marginBottom: 12,
+                    ...nurseTheme.shadow.card,
                   }}
-                  onPress={() => setFieldValue(f.key, String(n))}
+                >
+                  <TemplateFormRenderer
+                    fields={vitalsFields}
+                    values={values}
+                    onChangeValue={setFieldValue}
+                    tempUnit={tempUnit}
+                    onChangeTempUnit={setTempUnit}
+                    thresholds={thresholds}
+                    lang={lang}
+                  />
+                </View>
+
+                {lastVitalsText ? (
+                  <Text style={{ fontSize: 14, color: nurseTheme.colors.muted, marginBottom: 6 }}>
+                    Last recorded: {lastVitalsText}
+                  </Text>
+                ) : null}
+                <Text style={{ fontSize: 13.5, color: nurseTheme.colors.muted, marginBottom: 16 }}>
+                  {getNurseStr(lang, "disclaimerNoDiagnose")}
+                </Text>
+              </>
+            ) : null}
+
+            {step === 3 ? (
+              <View
+                style={{
+                  backgroundColor: nurseTheme.colors.surface,
+                  borderRadius: nurseTheme.radii.card,
+                  borderWidth: 1,
+                  borderColor: nurseTheme.colors.line,
+                  paddingHorizontal: 16,
+                  marginBottom: 16,
+                  ...nurseTheme.shadow.card,
+                }}
+              >
+                <TemplateFormRenderer
+                  fields={checklistFields}
+                  values={values}
+                  onChangeValue={setFieldValue}
+                  tempUnit={tempUnit}
+                  thresholds={thresholds}
+                  lang={lang}
+                />
+              </View>
+            ) : null}
+
+            {step === 4 ? (
+              <>
+                {docFields.length > 0 ? (
+                  <View
+                    style={{
+                      backgroundColor: nurseTheme.colors.surface,
+                      borderRadius: nurseTheme.radii.card,
+                      borderWidth: 1,
+                      borderColor: nurseTheme.colors.line,
+                      padding: 16,
+                      marginBottom: 14,
+                      ...nurseTheme.shadow.card,
+                    }}
+                  >
+                    <TemplateFormRenderer
+                      fields={docFields}
+                      values={values}
+                      onChangeValue={setFieldValue}
+                      tempUnit={tempUnit}
+                      thresholds={thresholds}
+                      lang={lang}
+                      photoCount={photos.length}
+                      onPickPhoto={handlePickPhoto}
+                    />
+                  </View>
+                ) : null}
+
+                <View
+                  style={{
+                    backgroundColor: nurseTheme.colors.surface,
+                    borderRadius: nurseTheme.radii.card,
+                    borderWidth: 1,
+                    borderColor: nurseTheme.colors.line,
+                    padding: 16,
+                    marginBottom: 14,
+                    ...nurseTheme.shadow.card,
+                  }}
                 >
                   <Text
                     style={{
                       fontSize: 16,
                       fontWeight: "700",
-                      color: selected ? "#FFFFFF" : "#111827",
+                      color: nurseTheme.colors.ink,
+                      marginBottom: 8,
                     }}
                   >
-                    {n}
+                    Visit notes (shared with care team & patient)
                   </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </View>
-      );
-    }
+                  <TextInput
+                    value={notes}
+                    onChangeText={setNotes}
+                    multiline
+                    numberOfLines={4}
+                    placeholder="Observations during the visit..."
+                    placeholderTextColor={nurseTheme.colors.muted}
+                    style={{
+                      backgroundColor: nurseTheme.colors.background,
+                      borderWidth: 1,
+                      borderColor: nurseTheme.colors.line,
+                      borderRadius: nurseTheme.radii.control,
+                      padding: 12,
+                      fontSize: 16,
+                      minHeight: 100,
+                      textAlignVertical: "top",
+                      color: nurseTheme.colors.ink,
+                      marginBottom: 14,
+                    }}
+                  />
 
-    if (f.key === "temperature") {
-      return (
-        <View key={f.key} style={{ marginBottom: 14 }}>
-          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-            <Text style={[styles.label, { marginBottom: 0 }]}>
-              {f.label} (°{tempUnit})
-              {f.required ? " *" : ""}
-            </Text>
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              {(["F", "C"] as const).map((u) => (
-                <TouchableOpacity
-                  key={u}
-                  style={{
-                    paddingHorizontal: 14,
-                    paddingVertical: 6,
-                    borderRadius: 8,
-                    backgroundColor: tempUnit === u ? "#0F766E" : "#E5E7EB",
-                  }}
-                  onPress={() => setTempUnit(u)}
-                >
-                  <Text style={{ fontWeight: "700", color: tempUnit === u ? "#FFF" : "#111827" }}>
-                    °{u}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          </View>
-          <TextInput
-            style={[styles.input, { marginBottom: 0 }]}
-            keyboardType="decimal-pad"
-            value={val}
-            onChangeText={(t) => setFieldValue(f.key, t)}
-            placeholder={tempUnit === "F" ? "98.6" : "37.0"}
-          />
-        </View>
-      );
-    }
-
-    if (f.type === "number") {
-      return (
-        <View key={f.key} style={{ marginBottom: 14 }}>
-          <Text style={styles.label}>
-            {f.label}
-            {f.unit ? ` (${f.unit})` : ""}
-            {f.required ? " *" : ""}
-          </Text>
-          <TextInput
-            style={[styles.input, { marginBottom: 0 }]}
-            keyboardType="decimal-pad"
-            value={val}
-            onChangeText={(t) => setFieldValue(f.key, t)}
-            placeholder={f.unit ? `Enter ${f.unit}` : "Enter value"}
-          />
-        </View>
-      );
-    }
-
-    // Default: text
-    return (
-      <View key={f.key} style={{ marginBottom: 14 }}>
-        <Text style={styles.label}>
-          {f.label}
-          {f.required ? " *" : ""}
-        </Text>
-        <TextInput
-          style={[styles.input, { marginBottom: 0 }]}
-          value={val}
-          onChangeText={(t) => setFieldValue(f.key, t)}
-          placeholder="Enter details..."
-        />
-      </View>
-    );
-  }
-
-  return (
-    <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
-      <TouchableOpacity onPress={onBack} style={{ marginBottom: 12 }}>
-        <Text style={{ fontSize: 18, color: "#0F766E", fontWeight: "700" }}>← Back</Text>
-      </TouchableOpacity>
-
-      <Text style={styles.title}>Visit Report</Text>
-      <Text style={styles.subtitle}>
-        {visit.patient_name || `Patient #${visit.patient_id}`} • {visit.visit_date}
-      </Text>
-      {templateNames.length > 0 && (
-        <Text style={{ fontSize: 15, color: "#0F766E", fontWeight: "600", marginBottom: 12 }}>
-          Care template{templateNames.length > 1 ? "s" : ""}: {templateNames.join(", ")}
-        </Text>
-      )}
-
-      {loadingForm ? (
-        <View style={styles.card}>
-          <Text style={styles.subtitle}>Loading visit form...</Text>
-        </View>
-      ) : loadError ? (
-        <View style={styles.card}>
-          <Text style={styles.errorText}>{loadError}</Text>
-          <TouchableOpacity style={styles.buttonSecondary} onPress={loadForm}>
-            <Text style={styles.buttonSecondaryText}>Retry</Text>
-          </TouchableOpacity>
-        </View>
-      ) : (
-        <View style={styles.card}>
-          {fields.map(renderField)}
-
-          <Text style={styles.label}>Notes (optional)</Text>
-          <TextInput
-            style={[styles.input, { minHeight: 90, textAlignVertical: "top" }]}
-            multiline
-            value={notes}
-            onChangeText={setNotes}
-            placeholder="Patient observations..."
-          />
-
-          <Text style={styles.label}>Photos ({photos.length}/3)</Text>
-          <View style={styles.row}>
-            <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={handleTakePhoto}>
-              <Text style={styles.buttonSecondaryText}>Camera</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.buttonSecondary, { flex: 1 }]} onPress={handlePickPhoto}>
-              <Text style={styles.buttonSecondaryText}>Gallery</Text>
-            </TouchableOpacity>
-          </View>
-
-          {photos.length > 0 && (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 12 }}>
-              {photos.map((p, idx) => (
-                <View key={p.uri} style={{ alignItems: "center" }}>
-                  <Image source={{ uri: p.uri }} style={{ width: 88, height: 88, borderRadius: 8 }} />
-                  <TouchableOpacity
-                    onPress={() => setPhotos((prev) => prev.filter((_, i) => i !== idx))}
-                    style={{ marginTop: 4 }}
+                  <Text
+                    style={{
+                      fontSize: 16,
+                      fontWeight: "700",
+                      color: nurseTheme.colors.ink,
+                      marginBottom: 8,
+                    }}
                   >
-                    <Text style={{ color: "#B91C1C", fontWeight: "700" }}>Remove</Text>
-                  </TouchableOpacity>
+                    Internal handover note (nurse & doctor only)
+                  </Text>
+                  <TextInput
+                    value={internalNotes}
+                    onChangeText={setInternalNotes}
+                    multiline
+                    numberOfLines={3}
+                    placeholder="Optional internal note (hidden from patient & family)"
+                    placeholderTextColor={nurseTheme.colors.muted}
+                    style={{
+                      backgroundColor: nurseTheme.colors.background,
+                      borderWidth: 1,
+                      borderColor: nurseTheme.colors.line,
+                      borderRadius: nurseTheme.radii.control,
+                      padding: 12,
+                      fontSize: 16,
+                      minHeight: 84,
+                      textAlignVertical: "top",
+                      color: nurseTheme.colors.ink,
+                      marginBottom: 14,
+                    }}
+                  />
+
+                  <Text
+                    style={{
+                      fontSize: 16,
+                      fontWeight: "700",
+                      color: nurseTheme.colors.ink,
+                      marginBottom: 8,
+                    }}
+                  >
+                    Photos ({photos.length}/3)
+                  </Text>
+                  <View style={{ flexDirection: "row", gap: 10, marginBottom: 10 }}>
+                    <TouchableOpacity
+                      onPress={handleTakePhoto}
+                      style={{
+                        flex: 1,
+                        minHeight: 48,
+                        borderRadius: nurseTheme.radii.control,
+                        backgroundColor: nurseTheme.colors.lavender,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <Camera size={18} color={nurseTheme.colors.primary} />
+                      <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.primary }}>
+                        Take photo
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={handlePickPhoto}
+                      style={{
+                        flex: 1,
+                        minHeight: 48,
+                        borderRadius: nurseTheme.radii.control,
+                        borderWidth: 1,
+                        borderColor: nurseTheme.colors.line,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                        Gallery
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {photos.length > 0 ? (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                      {photos.map((p, idx) => (
+                        <View key={p.uri + idx} style={{ position: "relative" }}>
+                          <Image
+                            source={{ uri: p.uri }}
+                            style={{ width: 88, height: 88, borderRadius: 12 }}
+                          />
+                          <TouchableOpacity
+                            onPress={() =>
+                              setPhotos((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            style={{
+                              position: "absolute",
+                              top: -6,
+                              right: -6,
+                              width: 28,
+                              height: 28,
+                              borderRadius: 14,
+                              backgroundColor: nurseTheme.colors.badText,
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            <Trash2 size={14} color="#FFFFFF" />
+                          </TouchableOpacity>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
                 </View>
-              ))}
-            </View>
-          )}
-        </View>
-      )}
+                <WoundPhotoComparisonCard token={token} patientId={visit.patient_id} lang={lang} />
+              </>
+            ) : null}
 
-      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+            {step === 5 ? (
+              <View style={{ gap: 14, marginBottom: 16 }}>
+                <View
+                  style={{
+                    backgroundColor: nurseTheme.colors.surface,
+                    borderRadius: nurseTheme.radii.card,
+                    borderWidth: 1,
+                    borderColor: nurseTheme.colors.line,
+                    padding: 16,
+                    gap: 10,
+                    ...nurseTheme.shadow.card,
+                  }}
+                >
+                  <TouchableOpacity
+                    accessibilityLabel={getNurseStr(lang, "addExtraTest")}
+                    onPress={() => setShowExtraTestModal(true)}
+                    style={{
+                      minHeight: 48,
+                      borderRadius: nurseTheme.radii.control,
+                      backgroundColor: nurseTheme.colors.lavender,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      paddingHorizontal: 14,
+                    }}
+                  >
+                    <Text style={{ fontSize: 16, fontWeight: "700", color: nurseTheme.colors.primary }}>
+                      {getNurseStr(lang, "addExtraTest")}
+                    </Text>
+                  </TouchableOpacity>
+                  {extraTests.map((et) => (
+                    <View
+                      key={et.id}
+                      style={{
+                        borderTopWidth: 1,
+                        borderTopColor: nurseTheme.colors.line,
+                        paddingTop: 8,
+                      }}
+                    >
+                      <Text style={{ fontSize: 16, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                        {et.test_name}{et.result_value !== null ? ` · ${et.result_value} ${et.unit}` : ` · ${et.status}`}
+                      </Text>
+                      <Text style={{ fontSize: 14, color: nurseTheme.colors.muted }}>
+                        {et.interpretation}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
 
-      <TouchableOpacity
-        style={[styles.button, (busy || loadingForm || !!loadError) && { opacity: 0.6 }]}
-        onPress={confirmSubmit}
-        disabled={busy || loadingForm || !!loadError}
-      >
-        <Text style={styles.buttonText}>{busy ? "Please wait..." : "Submit Report"}</Text>
-      </TouchableOpacity>
-    </ScrollView>
+                <View
+                  style={{
+                    backgroundColor: nurseTheme.colors.surface,
+                    borderRadius: nurseTheme.radii.card,
+                    borderWidth: 1,
+                    borderColor: nurseTheme.colors.line,
+                    padding: 16,
+                    gap: 10,
+                    ...nurseTheme.shadow.card,
+                  }}
+                >
+                  <TouchableOpacity
+                    accessibilityLabel={getNurseStr(lang, "addExtraItems")}
+                    onPress={() => setShowExtraItemModal(true)}
+                    style={{
+                      minHeight: 48,
+                      borderRadius: nurseTheme.radii.control,
+                      backgroundColor: nurseTheme.colors.lavender,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      paddingHorizontal: 14,
+                    }}
+                  >
+                    <Text style={{ fontSize: 16, fontWeight: "700", color: nurseTheme.colors.primary }}>
+                      {getNurseStr(lang, "addExtraItems")}
+                    </Text>
+                  </TouchableOpacity>
+                  {extraItems.length > 0 ? (
+                    <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.warnText }}>
+                      {getNurseStr(lang, "extraItemsSummary", {
+                        amount: extraItems.reduce((acc, x) => acc + x.total, 0),
+                      })}
+                    </Text>
+                  ) : null}
+                </View>
+
+                <View
+                  style={{
+                    backgroundColor: nurseTheme.colors.surface,
+                    borderRadius: nurseTheme.radii.card,
+                    borderWidth: 1,
+                    borderColor: nurseTheme.colors.line,
+                    padding: 16,
+                    gap: 8,
+                    ...nurseTheme.shadow.card,
+                  }}
+                >
+                  <Text style={{ fontSize: 16, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                    {getNurseStr(lang, "handoverNoteTitle")}
+                  </Text>
+                  <TextInput
+                    value={handoverNote}
+                    onChangeText={setHandoverNote}
+                    placeholder="Short handover note for the next nurse"
+                    multiline
+                    style={{
+                      minHeight: 72,
+                      borderWidth: 1,
+                      borderColor: nurseTheme.colors.line,
+                      borderRadius: nurseTheme.radii.control,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      fontSize: 16,
+                      color: nurseTheme.colors.ink,
+                      textAlignVertical: "top",
+                    }}
+                  />
+                </View>
+              </View>
+            ) : null}
+
+            {step === 6 ? (
+              <>
+                <View
+                  style={{
+                    backgroundColor: nurseTheme.colors.surface,
+                    borderRadius: nurseTheme.radii.card,
+                    borderWidth: 1,
+                    borderColor: nurseTheme.colors.line,
+                    padding: 18,
+                    marginBottom: 16,
+                    ...nurseTheme.shadow.card,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 14 }}>
+                    <View
+                      style={{
+                        width: 48,
+                        height: 48,
+                        borderRadius: 24,
+                        backgroundColor: nurseTheme.colors.lavender,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Text style={{ fontSize: 16, fontWeight: "800", color: nurseTheme.colors.primary }}>
+                        {getInitials(visit.patient_name)}
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 18, fontWeight: "800", color: nurseTheme.colors.ink }}>
+                        {visit.patient_name}
+                      </Text>
+                      <Text style={{ fontSize: 14.5, color: nurseTheme.colors.muted }}>
+                        {formatFriendlyDateTime(visit.visit_date, visit.visit_time, lang)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                      paddingVertical: 12,
+                      borderTopWidth: 1,
+                      borderTopColor: nurseTheme.colors.line,
+                    }}
+                  >
+                    <Text style={{ fontSize: 15.5, color: nurseTheme.colors.muted }}>BP</Text>
+                    <Text style={{ fontSize: 15.5, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                      {values.bp_systolic && values.bp_diastolic
+                        ? `${values.bp_systolic}/${values.bp_diastolic} mmHg`
+                        : "Recorded in template"}
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                      paddingVertical: 12,
+                      borderTopWidth: 1,
+                      borderTopColor: nurseTheme.colors.line,
+                    }}
+                  >
+                    <Text style={{ fontSize: 15.5, color: nurseTheme.colors.muted }}>Checklist</Text>
+                    <Text style={{ fontSize: 15.5, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                      {completedChecklistCount} of {checklistFields.length} complete
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                      paddingVertical: 12,
+                      borderTopWidth: 1,
+                      borderTopColor: nurseTheme.colors.line,
+                    }}
+                  >
+                    <Text style={{ fontSize: 15.5, color: nurseTheme.colors.muted }}>Notes</Text>
+                    <Text
+                      numberOfLines={1}
+                      style={{ flex: 1, textAlign: "right", marginLeft: 12, fontSize: 15.5, fontWeight: "700", color: nurseTheme.colors.ink }}
+                    >
+                      {notes.trim() || "No notes added"}
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                      paddingVertical: 12,
+                      borderTopWidth: 1,
+                      borderTopColor: nurseTheme.colors.line,
+                    }}
+                  >
+                    <Text style={{ fontSize: 15.5, color: nurseTheme.colors.muted }}>Photos</Text>
+                    <Text style={{ fontSize: 15.5, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                      {photos.length} attached
+                    </Text>
+                  </View>
+                </View>
+
+                {isEditingNow ? (
+                  <View
+                    style={{
+                      backgroundColor: nurseTheme.colors.surface,
+                      borderRadius: nurseTheme.radii.card,
+                      borderWidth: 1,
+                      borderColor: nurseTheme.colors.line,
+                      padding: 16,
+                      marginBottom: 16,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 16,
+                        fontWeight: "700",
+                        color: nurseTheme.colors.ink,
+                        marginBottom: 8,
+                      }}
+                    >
+                      Reason for edit *
+                    </Text>
+                    <TextInput
+                      value={editReason}
+                      onChangeText={setEditReason}
+                      placeholder="e.g. Corrected BP reading"
+                      placeholderTextColor={nurseTheme.colors.muted}
+                      style={{
+                        backgroundColor: nurseTheme.colors.background,
+                        borderWidth: 1,
+                        borderColor: nurseTheme.colors.line,
+                        borderRadius: nurseTheme.radii.control,
+                        paddingHorizontal: 14,
+                        paddingVertical: 12,
+                        fontSize: 16,
+                        minHeight: 48,
+                        color: nurseTheme.colors.ink,
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+
+            {error ? (
+              <View
+                style={{
+                  backgroundColor: nurseTheme.colors.badBg,
+                  borderWidth: 1,
+                  borderColor: nurseTheme.colors.badText,
+                  borderRadius: nurseTheme.radii.control,
+                  padding: 12,
+                  marginBottom: 12,
+                }}
+              >
+                <Text style={{ fontSize: 15, fontWeight: "600", color: nurseTheme.colors.badText }}>
+                  {error}
+                </Text>
+              </View>
+            ) : null}
+
+            {step < 6 ? (
+              <TouchableOpacity
+                onPress={handleNextStep}
+                style={{
+                  backgroundColor: nurseTheme.colors.primary,
+                  borderRadius: nurseTheme.radii.control,
+                  minHeight: 52,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Text style={{ fontSize: 16, fontWeight: "700", color: "#FFFFFF" }}>
+                  {step === 2
+                    ? "Continue to checklist"
+                    : step === 3
+                    ? "Continue to notes"
+                    : step === 4
+                    ? `Continue to ${getNurseStr(lang, "extrasStepTitle").toLowerCase()}`
+                    : "Review and finish"}
+                </Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                disabled={busy}
+                onPress={confirmSubmit}
+                style={{
+                  backgroundColor: nurseTheme.colors.primary,
+                  borderRadius: nurseTheme.radii.control,
+                  minHeight: 52,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                  opacity: busy ? 0.6 : 1,
+                }}
+              >
+                {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
+                <Text style={{ fontSize: 16, fontWeight: "700", color: "#FFFFFF" }}>
+                  {busy
+                    ? "Submitting..."
+                    : isEditingNow
+                    ? "Save edited report"
+                    : getNurseStr(lang, "completeVisit")}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </>
+        )}
+      </ScrollView>
+
+      <AddExtraTestModal
+        visible={showExtraTestModal}
+        token={token}
+        visitId={visit.id}
+        patientId={visit.patient_id}
+        lang={lang}
+        onClose={() => setShowExtraTestModal(false)}
+        onSaved={(item) => setExtraTests((prev) => [...prev, item])}
+      />
+      <AddExtraItemModal
+        visible={showExtraItemModal}
+        token={token}
+        visitId={visit.id}
+        lang={lang}
+        onClose={() => setShowExtraItemModal(false)}
+        onSaved={(item) => setExtraItems((prev) => [...prev, item])}
+      />
+    </View>
   );
 }

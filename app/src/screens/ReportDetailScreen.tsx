@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Image, Modal, RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { Activity, Download, FileText, Share2, TrendingUp } from "lucide-react-native";
-import { fetchVisitReport, VisitReportData } from "../api";
+import { fetchPatientWoundPhotos, fetchVisitReport, VisitReportData, WoundPhotoItem } from "../api";
 import { PatientAppHeader } from "../components/PatientAppHeader";
 import { SectionHeader } from "../components/SectionHeader";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { StatusBadge } from "../components/StatusBadge";
 import { API_BASE_URL } from "../config";
+import { AppLang, getStr } from "../i18n";
 import { downloadAndShareVisitReportPdf } from "../pdfReport";
 import { theme } from "../theme";
 
@@ -14,14 +15,18 @@ export default function ReportDetailScreen({
   token,
   visitId,
   patientName = "Patient",
+  lang = "en",
   onBack,
 }: {
   token: string;
   visitId: number;
   patientName?: string;
+  lang?: AppLang;
   onBack: () => void;
 }) {
   const [report, setReport] = useState<VisitReportData | null>(null);
+  const [woundLatest, setWoundLatest] = useState<WoundPhotoItem | null>(null);
+  const [woundPrevious, setWoundPrevious] = useState<WoundPhotoItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -35,7 +40,13 @@ export default function ReportDetailScreen({
     else setLoading(true);
     setError("");
     try {
-      setReport(await fetchVisitReport(token, visitId));
+      const [rep, wp] = await Promise.all([
+        fetchVisitReport(token, visitId),
+        fetchPatientWoundPhotos(token, 2).catch(() => ({ latest: null, previous: null, items: [] })),
+      ]);
+      setReport(rep);
+      setWoundLatest(wp.latest);
+      setWoundPrevious(wp.previous);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not load visit report");
     } finally {
@@ -69,7 +80,7 @@ export default function ReportDetailScreen({
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
-      <PatientAppHeader title={`Visit #${visitId} Report`} patientName={patientName} onBack={onBack} />
+      <PatientAppHeader title={`Visit ${report?.visit_number ?? visitId} Report`} patientName={patientName} onBack={onBack} />
 
       <ScrollView
         contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
@@ -365,6 +376,106 @@ export default function ReportDetailScreen({
                       </Text>
                     </View>
                   ))}
+                </View>
+              </>
+            ) : null}
+
+            {/* Extra Tests */}
+            {report.extra_tests && report.extra_tests.length > 0 ? (
+              <>
+                <SectionHeader title={getStr(lang, "extraTestsTitle")} />
+                <View
+                  style={{
+                    backgroundColor: theme.colors.card,
+                    borderRadius: theme.radii.lg,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    padding: 14,
+                    gap: 10,
+                    marginBottom: 8,
+                    ...theme.shadow.card,
+                  }}
+                >
+                  {report.extra_tests.map((et) => (
+                    <View
+                      key={et.id}
+                      style={{
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.colors.border,
+                        paddingBottom: 8,
+                      }}
+                    >
+                      <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.textPrimary }}>
+                        {et.test_name}
+                      </Text>
+                      <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 2 }}>
+                        {et.status === "AWAITING_RESULT"
+                          ? getStr(lang, "awaitingResultLabel")
+                          : et.result_value !== null
+                          ? `${et.result_value} ${et.unit}`.trim()
+                          : et.result_text || "—"}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: "700",
+                          color: et.flag === "NEEDS_REVIEW" ? theme.colors.dangerText : theme.colors.textSecondary,
+                          marginTop: 2,
+                        }}
+                      >
+                        {et.flag === "NEEDS_REVIEW"
+                          ? getStr(lang, "needsReviewLabel")
+                          : !et.catalog_id || et.flag === "NOT_INTERPRETED"
+                          ? getStr(lang, "recordedNotInterpreted")
+                          : et.flag}
+                      </Text>
+                    </View>
+                  ))}
+                  <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>
+                    {getStr(lang, "disclaimerNoDiagnose")}
+                  </Text>
+                </View>
+              </>
+            ) : null}
+
+            {/* Wound Photos side-by-side */}
+            {woundPrevious || woundLatest ? (
+              <>
+                <SectionHeader title={getStr(lang, "woundPhotosTitle")} />
+                <View style={{ flexDirection: "row", gap: 10, marginBottom: 8 }}>
+                  {[
+                    { label: getStr(lang, "previousLabel"), item: woundPrevious },
+                    { label: getStr(lang, "latestLabel"), item: woundLatest },
+                  ]
+                    .filter((x) => x.item !== null)
+                    .map(({ label, item }) =>
+                      item ? (
+                        <TouchableOpacity
+                          key={item.id}
+                          onPress={() => setLightboxUrl(`${API_BASE_URL}${item.signed_url}`)}
+                          style={{
+                            flex: 1,
+                            backgroundColor: theme.colors.card,
+                            borderRadius: theme.radii.md,
+                            borderWidth: 1,
+                            borderColor: theme.colors.border,
+                            padding: 8,
+                            gap: 6,
+                          }}
+                        >
+                          <Image
+                            source={{
+                              uri: `${API_BASE_URL}${item.signed_url}`,
+                              headers: { Authorization: `Bearer ${token}` },
+                            }}
+                            style={{ width: "100%", height: 110, borderRadius: 10, backgroundColor: theme.colors.neutralBg }}
+                          />
+                          <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.textPrimary }}>
+                            {label} • {item.wound_site}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null
+                    )}
                 </View>
               </>
             ) : null}

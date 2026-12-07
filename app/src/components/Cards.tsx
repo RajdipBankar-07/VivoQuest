@@ -1,8 +1,8 @@
 import React from "react";
-import { Text, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Text, TouchableOpacity, View } from "react-native";
 import { Check, ChevronRight, Clock, Download, FileText, Share2 } from "lucide-react-native";
 import { ReminderItem, Visit } from "../api";
-import { AppLang } from "../i18n";
+import { AppLang, formatStr, getStr } from "../i18n";
 import { getSlotScheduleInfo } from "../notifications";
 import { theme } from "../theme";
 import { formatFriendlyDate } from "../utils/dateFormat";
@@ -79,6 +79,7 @@ export function VisitCard({
   onAccept,
   onPropose,
   onViewReport,
+  onViewCharges,
 }: {
   visit: Visit;
   lang?: AppLang;
@@ -86,9 +87,22 @@ export function VisitCard({
   onAccept?: () => void;
   onPropose?: () => void;
   onViewReport?: () => void;
+  onViewCharges?: () => void;
 }) {
   const isDone = visit.status === "COMPLETED";
   const isLocked = isDone || visit.status === "CANCELLED" || visit.status === "UNASSIGNED";
+  const isConfirmedWithNurse =
+    visit.status === "CONFIRMED" ||
+    (Boolean(visit.nurse_name?.trim()) &&
+      visit.status === "PATIENT_ACCEPTED" &&
+      !visit.cover_needed &&
+      !visit.needs_nurse);
+  const isArrangingNurse =
+    !isDone &&
+    visit.status !== "CANCELLED" &&
+    (Boolean(visit.needs_nurse) || Boolean(visit.cover_needed));
+  const isNurseReschedule =
+    visit.status === "PROPOSED" && Boolean(visit.nurse_accepted) && !visit.patient_accepted;
 
   return (
     <View
@@ -107,17 +121,106 @@ export function VisitCard({
           <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
             {formatFriendlyDate(visit.visit_date, lang)} • {visit.visit_time}
           </Text>
-          <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 3 }}>
-            Nurse: {visit.nurse_name || "Assigned soon"}
-          </Text>
+          {visit.nurse_name ? (
+            <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 3 }}>
+              {getStr(lang, "yourNurseForVisit").replace("{name}", visit.nurse_name)}
+            </Text>
+          ) : null}
           {isDone && visit.completed_at ? (
             <Text style={{ fontSize: 13, color: theme.colors.successText, marginTop: 3, fontWeight: "600" }}>
               Completed on {formatFriendlyDate(visit.completed_at, lang)}
             </Text>
           ) : null}
+          {visit.arrived_at ? (
+            <Text style={{ fontSize: 12.5, color: theme.colors.primaryDark, marginTop: 3, fontWeight: "600" }}>
+              {getStr(lang, "nurseArrivedAt").replace(
+                "{time}",
+                new Date(visit.arrived_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+              )}
+            </Text>
+          ) : null}
+          {visit.finished_at ? (
+            <Text style={{ fontSize: 12.5, color: theme.colors.successText, marginTop: 2, fontWeight: "600" }}>
+              {getStr(lang, "visitFinishedAt").replace(
+                "{time}",
+                new Date(visit.finished_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+              )}
+            </Text>
+          ) : null}
         </View>
         <StatusBadge status={visit.status} />
       </View>
+
+      {isNurseReschedule ? (
+        <View
+          style={{
+            marginTop: 8,
+            alignSelf: "flex-start",
+            backgroundColor: theme.colors.primaryTint,
+            borderRadius: theme.radii.full,
+            paddingHorizontal: 10,
+            paddingVertical: 4,
+          }}
+        >
+          <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.primaryDark }}>
+            {getStr(lang, "nurseAskedToMove")}
+          </Text>
+        </View>
+      ) : null}
+
+      {((visit.extra_charges_total || 0) > 0 ||
+        visit.has_pending_extra_charges ||
+        (visit.extra_charges_pending_count || 0) > 0) &&
+      onViewCharges ? (
+        <TouchableOpacity
+          onPress={onViewCharges}
+          accessibilityLabel={
+            (visit.extra_charges_total || 0) > 0
+              ? getStr(lang, "extraChargesChip").replace(
+                  "{amount}",
+                  String(visit.extra_charges_total)
+                )
+              : getStr(lang, "extraChargesNotedChip")
+          }
+          style={{
+            marginTop: 10,
+            alignSelf: "flex-start",
+            minHeight: 40,
+            backgroundColor: theme.colors.primaryTint,
+            borderColor: theme.colors.primarySoft,
+            borderWidth: 1,
+            borderRadius: theme.radii.full,
+            paddingHorizontal: 12,
+            paddingVertical: 6,
+            justifyContent: "center",
+          }}
+        >
+          <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.colors.primaryDark }}>
+            {(visit.extra_charges_total || 0) > 0
+              ? `${getStr(lang, "extraChargesNotedChip")} · Rs ${visit.extra_charges_total}`
+              : getStr(lang, "extraChargesNotedChip")}
+          </Text>
+        </TouchableOpacity>
+      ) : null}
+
+      {isArrangingNurse ? (
+        <View
+          style={{
+            marginTop: 10,
+            backgroundColor: theme.colors.infoBg,
+            borderColor: theme.colors.infoBorder,
+            borderWidth: 1,
+            borderRadius: theme.radii.md,
+            padding: 10,
+          }}
+        >
+          <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.infoText, lineHeight: 18 }}>
+            {formatStr(lang, "arrangingNurseBanner", {
+              date: formatFriendlyDate(visit.visit_date, lang),
+            })}
+          </Text>
+        </View>
+      ) : null}
 
       {!isLocked && (onAccept || onPropose) ? (
         <View style={{ flexDirection: "row", gap: 10, marginTop: 14 }}>
@@ -176,7 +279,7 @@ export function VisitCard({
           }}
         >
           <Text style={{ color: theme.colors.primaryDark, fontSize: 14, fontWeight: "700" }}>
-            View Visit Report
+            {getStr(lang, "viewVisitReport")}
           </Text>
         </TouchableOpacity>
       ) : null}
@@ -187,15 +290,20 @@ export function VisitCard({
 export function MedicineCard({
   reminder,
   busy = false,
+  canTick = true,
+  availableFrom = null,
   onMarkDone,
 }: {
   reminder: ReminderItem;
   busy?: boolean;
+  canTick?: boolean;
+  availableFrom?: string | null;
   onMarkDone?: () => void;
 }) {
   const sched = getSlotScheduleInfo(reminder.time_of_day, reminder.timing, reminder.done_today);
   const isDone = sched.doseState === "COMPLETED";
   const isMissed = sched.doseState === "MISSED";
+  const isLockedEarly = !isDone && !isMissed && !canTick;
 
   return (
     <View
@@ -239,6 +347,11 @@ export function MedicineCard({
         <Text style={{ fontSize: 14, color: theme.colors.textSecondary, marginTop: 4 }}>
           {[reminder.dose, reminder.timing, reminder.duration].filter(Boolean).join(" • ")}
         </Text>
+        {isLockedEarly && availableFrom ? (
+          <Text style={{ fontSize: 13, color: theme.colors.textMuted, fontWeight: "600", marginTop: 4 }}>
+            Available from {availableFrom}
+          </Text>
+        ) : null}
       </View>
 
       {isDone ? (
@@ -258,11 +371,21 @@ export function MedicineCard({
           <Check size={13} color={theme.colors.successText} strokeWidth={2.5} />
           <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.successText }}>Done</Text>
         </View>
+      ) : isLockedEarly ? (
+        <StatusBadge status="PENDING" labelOverride="Upcoming" />
       ) : onMarkDone ? (
         <TouchableOpacity
           disabled={busy}
           onPress={onMarkDone}
+          accessibilityRole="button"
+          accessibilityLabel={`Mark ${reminder.title} done`}
           style={{
+            minHeight: 48,
+            minWidth: 96,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 6,
             backgroundColor: theme.colors.primary,
             borderRadius: theme.radii.md,
             paddingHorizontal: 14,
@@ -270,8 +393,9 @@ export function MedicineCard({
             opacity: busy ? 0.6 : 1,
           }}
         >
-          <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>
-            {busy ? "Please wait..." : "Mark Done"}
+          {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
+          <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "700" }}>
+            {busy ? "Saving..." : "Mark Done"}
           </Text>
         </TouchableOpacity>
       ) : (
@@ -324,7 +448,7 @@ export function ReportCard({
         <View style={{ flex: 1 }}>
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
             <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, flex: 1 }}>
-              Visit #{visit.id} Medical Report
+              Visit {visit.visit_number ?? visit.id} Medical Report
             </Text>
             <ChevronRight size={17} color={theme.colors.primary} strokeWidth={2.3} />
           </View>

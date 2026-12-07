@@ -92,24 +92,143 @@ TEMPLATES = [
 ]
 
 
+SKILL_TAG_BY_SLUG = {
+    "general": "general",
+    "diabetes_heart": "diabetes_bp",
+    "cancer_care": "cancer_supportive",
+    "fracture_bone": "mobility_bed_care",
+    "wound_care": "wound_post_op",
+    "bedridden_elderly": "mobility_bed_care",
+    "general_home_check_draft": "general",
+    "diabetes_bp_draft": "diabetes_bp",
+    "cancer_supportive_draft": "cancer_supportive",
+    "mobility_disability_draft": "mobility_bed_care",
+    "wound_postop_draft": "wound_post_op",
+}
+
+
 def seed_care_templates(db: Session) -> None:
-    """Ensure the 6 starting care templates exist."""
+    """Ensure the 6 starting active templates and 5 condition-based DRAFT templates exist."""
     for tpl in TEMPLATES:
-        if not db.query(CareTemplate).filter(CareTemplate.slug == tpl["slug"]).first():
+        existing = db.query(CareTemplate).filter(CareTemplate.slug == tpl["slug"]).first()
+        if not existing:
             db.add(
                 CareTemplate(
                     slug=tpl["slug"],
                     name=tpl["name"],
                     description=tpl["description"],
                     fields_json=json.dumps(tpl["fields"]),
+                    supplies_json=json.dumps(tpl.get("supplies", [])),
+                    skill_tag=SKILL_TAG_BY_SLUG.get(tpl["slug"], "general"),
+                    status="ACTIVE",
+                    clinical_review_note="",
                     is_active=True,
+                )
+            )
+    for dtpl in DRAFT_TEMPLATES:
+        existing = db.query(CareTemplate).filter(CareTemplate.slug == dtpl["slug"]).first()
+        if not existing:
+            db.add(
+                CareTemplate(
+                    slug=dtpl["slug"],
+                    name=dtpl["name"],
+                    description=dtpl["description"],
+                    fields_json=json.dumps(dtpl["fields"]),
+                    supplies_json=json.dumps(dtpl.get("supplies", [])),
+                    skill_tag=SKILL_TAG_BY_SLUG.get(dtpl["slug"], "general"),
+                    status="DRAFT",
+                    clinical_review_note="needs clinical review",
+                    is_active=False,
                 )
             )
     db.commit()
 
 
-def get_combined_fields_for_patient(db: Session, patient: Patient) -> tuple[list[CareTemplate], list[dict]]:
-    """Return (templates, deduplicated_fields) for a patient; defaults to General."""
+DRAFT_TEMPLATES = [
+    {
+        "slug": "general_home_check_draft",
+        "name": "General home check",
+        "description": "Needs clinical review. Standard home observation check (observations only).",
+        "supplies": ["BP cuff", "Pulse oximeter", "Digital thermometer", "Weighing scale"],
+        "fields": [
+            {**_BP_SYS, "section": "Vitals", "visibility": "shared"},
+            {**_BP_DIA, "section": "Vitals", "visibility": "shared"},
+            {**_PULSE, "section": "Vitals", "visibility": "shared"},
+            {**_TEMP, "section": "Vitals", "visibility": "shared"},
+            {**_SPO2, "section": "Vitals", "visibility": "shared"},
+            {**_WEIGHT, "section": "Vitals", "visibility": "shared"},
+            {"key": "general_comfort", "label": "Overall comfort (0-10)", "type": "scale", "min": 0, "max": 10, "required": False, "section": "Observations", "visibility": "shared"},
+            {"key": "visit_summary_note", "label": "Visit observation note", "type": "long_text", "required": False, "section": "Notes", "visibility": "shared"},
+            {"key": "nurse_internal_note", "label": "Nurse internal handover note", "type": "long_text", "required": False, "section": "Internal", "visibility": "internal"},
+        ],
+    },
+    {
+        "slug": "diabetes_bp_draft",
+        "name": "Diabetes and blood pressure",
+        "description": "Needs clinical review. BP, pulse, SpO2, glucose, foot check, medicine adherence.",
+        "supplies": ["BP cuff", "Glucometer & strips", "Alcohol swabs", "Pulse oximeter"],
+        "fields": [
+            {**_BP_SYS, "section": "Vitals", "visibility": "shared"},
+            {**_BP_DIA, "section": "Vitals", "visibility": "shared"},
+            {**_PULSE, "section": "Vitals", "visibility": "shared"},
+            {**_SPO2, "section": "Vitals", "visibility": "shared"},
+            {**_SUGAR, "section": "Glucose", "visibility": "shared"},
+            {"key": "glucose_timing", "label": "Glucose reading timing", "type": "single_select", "choices": ["fasting", "post_meal", "random"], "required": True, "section": "Glucose", "visibility": "shared"},
+            {"key": "foot_skin_check", "label": "Foot skin and sensation check", "type": "checklist", "required": True, "section": "Checks", "visibility": "shared"},
+            {"key": "medicine_adherence", "label": "Medicines taken as scheduled", "type": "yes_no", "required": True, "section": "Adherence", "visibility": "shared"},
+            {"key": "adherence_barrier", "label": "Missed-dose reason observed", "type": "short_text", "required": False, "section": "Adherence", "visibility": "shared", "show_if": {"key": "medicine_adherence", "op": "eq", "value": "no"}},
+        ],
+    },
+    {
+        "slug": "cancer_supportive_draft",
+        "name": "Cancer supportive care",
+        "description": "Needs clinical review. Pain 0-10, nausea, appetite, fatigue, hydration, mouth/skin/port check, adherence, concerns to escalate.",
+        "supplies": ["Thermometer", "Sterile gloves", "Oral care swabs", "Dressing pack"],
+        "fields": [
+            {"key": "pain_score", "label": "Pain level (0-10)", "type": "scale", "min": 0, "max": 10, "required": True, "section": "Symptom observations", "visibility": "shared", "highlight_rule": {"op": "gte", "value": 7}},
+            {"key": "nausea_level", "label": "Nausea or vomiting", "type": "single_select", "choices": ["none", "mild", "moderate", "severe"], "required": True, "section": "Symptom observations", "visibility": "shared"},
+            {"key": "appetite_level", "label": "Appetite", "type": "single_select", "choices": ["normal", "reduced", "minimal"], "required": True, "section": "Symptom observations", "visibility": "shared"},
+            {"key": "fatigue_score", "label": "Fatigue (0-10)", "type": "scale", "min": 0, "max": 10, "required": True, "section": "Symptom observations", "visibility": "shared"},
+            {"key": "hydration_status", "label": "Hydration intake observed", "type": "single_select", "choices": ["adequate", "low", "very_low"], "required": True, "section": "Symptom observations", "visibility": "shared"},
+            {"key": "mouth_skin_check", "label": "Mouth and skin check", "type": "multi_select", "choices": ["clear", "dryness", "mouth_sores", "skin_rash"], "required": True, "section": "Physical checks", "visibility": "shared"},
+            {"key": "port_wound_site", "label": "Port or wound site appearance", "type": "single_select", "choices": ["clean_dry", "redness", "swelling", "discharge", "not_applicable"], "required": True, "section": "Physical checks", "visibility": "shared"},
+            {"key": "medicine_adherence", "label": "Supportive medicines taken as scheduled", "type": "yes_no", "required": True, "section": "Adherence", "visibility": "shared"},
+            {"key": "concerns_to_escalate", "label": "Concerns to escalate to doctor", "type": "long_text", "required": False, "section": "Escalation", "visibility": "shared"},
+        ],
+    },
+    {
+        "slug": "mobility_disability_draft",
+        "name": "Mobility, bed and disability care",
+        "description": "Needs clinical review. Position change, pressure-area skin check, hygiene/catheter care, exercises, fall risk, equipment check.",
+        "supplies": ["Barrier cream", "Clean linen/pads", "Gloves", "Catheter care kit"],
+        "fields": [
+            {"key": "position_change_done", "label": "Position change completed", "type": "checklist", "required": True, "section": "Bed & Skin Care", "visibility": "shared"},
+            {"key": "pressure_area_skin", "label": "Pressure-area skin observation", "type": "single_select", "choices": ["intact", "redness", "broken_skin"], "required": True, "section": "Bed & Skin Care", "visibility": "shared", "highlight_rule": {"op": "eq", "value": "broken_skin"}},
+            {"key": "hygiene_catheter_care", "label": "Hygiene and catheter care completed", "type": "checklist", "required": True, "section": "Hygiene", "visibility": "shared"},
+            {"key": "exercises_done", "label": "Assisted mobility/exercises done", "type": "yes_no", "required": True, "section": "Mobility", "visibility": "shared"},
+            {"key": "fall_risk_observed", "label": "Fall risk hazards observed", "type": "yes_no", "required": True, "section": "Safety", "visibility": "shared"},
+            {"key": "equipment_check", "label": "Assistive equipment check", "type": "multi_select", "choices": ["bed_rails_ok", "wheelchair_ok", "walker_ok", "mattress_pump_ok", "needs_repair"], "required": True, "section": "Safety", "visibility": "shared"},
+        ],
+    },
+    {
+        "slug": "wound_postop_draft",
+        "name": "Wound and post-op care",
+        "description": "Needs clinical review. Dressing, wound appearance, photos (max 3), body temperature.",
+        "supplies": ["Sterile gauze", "Normal saline", "Medical tape", "Sterile gloves"],
+        "fields": [
+            {**_TEMP, "section": "Vitals", "visibility": "shared"},
+            {"key": "dressing_status", "label": "Dressing changed", "type": "yes_no", "required": True, "section": "Wound Care", "visibility": "shared"},
+            {"key": "wound_appearance", "label": "Wound appearance", "type": "single_select", "choices": ["clean_dry", "mild_redness", "swelling", "drainage"], "required": True, "section": "Wound Care", "visibility": "shared"},
+            {"key": "wound_photos", "label": "Wound photos", "type": "photo", "max_photos": 3, "required": False, "section": "Wound Care", "visibility": "shared"},
+        ],
+    },
+]
+
+
+def get_combined_form_for_patient(
+    db: Session, patient: Patient
+) -> tuple[list[CareTemplate], list[dict], list[str]]:
+    """Return (templates, deduplicated_fields_in_section_order, deduplicated_supplies)."""
     ids = json.loads(patient.template_ids_json or "[]")
     templates: list[CareTemplate] = []
     if ids:
@@ -126,11 +245,24 @@ def get_combined_fields_for_patient(db: Session, patient: Patient) -> tuple[list
 
     seen_keys: set[str] = set()
     combined: list[dict] = []
+    supplies: list[str] = []
+    seen_supplies: set[str] = set()
+
     for t in templates:
+        for s in json.loads(getattr(t, "supplies_json", "[]") or "[]"):
+            if s not in seen_supplies:
+                seen_supplies.add(s)
+                supplies.append(s)
         for field in json.loads(t.fields_json):
             if field["key"] not in seen_keys:
                 seen_keys.add(field["key"])
                 combined.append(field)
+    return templates, combined, supplies
+
+
+def get_combined_fields_for_patient(db: Session, patient: Patient) -> tuple[list[CareTemplate], list[dict]]:
+    """Return (templates, deduplicated_fields) for a patient; defaults to General."""
+    templates, combined, _ = get_combined_form_for_patient(db, patient)
     return templates, combined
 
 

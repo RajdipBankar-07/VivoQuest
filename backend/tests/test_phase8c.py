@@ -20,7 +20,7 @@ def _ensure_user(client: TestClient, admin_h: dict, email: str, role: str):
     res = client.post(
         "/admin/users",
         headers=admin_h,
-        json={"email": email, "full_name": role, "password": "User123!", "role": role},
+        json={"email": email, "full_name": role, "password": "User123!", "role": role, **({"work_phone": "+919800000001"} if role == "nurse" else {})},
     )
     h = _login_headers(client, email, "User123!")
     uid = res.json()["id"] if res.status_code == 201 else client.get("/auth/me", headers=h).json()["id"]

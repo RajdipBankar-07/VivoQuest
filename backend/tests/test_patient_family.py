@@ -16,7 +16,7 @@ def _ensure_user(client: TestClient, admin_h: dict, email: str, role: str):
     res = client.post(
         "/admin/users",
         headers=admin_h,
-        json={"email": email, "full_name": role, "password": "User123!", "role": role},
+        json={"email": email, "full_name": role, "password": "User123!", "role": role, **({"work_phone": "+919800000001"} if role == "nurse" else {})},
     )
     uid = (
         res.json()["id"]

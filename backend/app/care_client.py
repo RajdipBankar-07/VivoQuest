@@ -136,6 +136,12 @@ class CareClient:
             res = self._request(client, "GET", f"/api/v1/patient/{care_patient_id}/")
             return res.json()
 
+    def update_patient(self, care_patient_id: str, payload: dict) -> dict:
+        """Update patient demographics in CARE EMR via PATCH."""
+        with httpx.Client(timeout=20.0) as client:
+            res = self._request(client, "PATCH", f"/api/v1/patient/{care_patient_id}/", json=payload)
+            return res.json()
+
     def upload_discharge_summary(
         self, care_patient_id: str, file_name: str, file_bytes: bytes
     ) -> dict:
@@ -287,6 +293,22 @@ class CareClient:
         payload = {
             "name": f"Visit #{visit_id} Notes",
             "original_name": f"visit_{visit_id}_notes.pdf",
+            "file_type": "patient",
+            "file_category": "unspecified",
+            "associating_id": care_patient_id,
+            "file_data": base64.b64encode(pdf_bytes).decode("ascii"),
+        }
+        with httpx.Client(timeout=30.0) as client:
+            res = self._request(client, "POST", "/api/v1/files/upload-file/", json=payload)
+            return res.json()
+
+    def upload_visit_report_pdf(
+        self, care_patient_id: str, visit_id: int, version: int, pdf_bytes: bytes
+    ) -> dict:
+        """Upload a generated visit report PDF (versioned) to CARE linked to the patient."""
+        payload = {
+            "name": f"Visit #{visit_id} Report v{version}",
+            "original_name": f"visit_{visit_id}_report_v{version}.pdf",
             "file_type": "patient",
             "file_category": "unspecified",
             "associating_id": care_patient_id,

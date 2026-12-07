@@ -102,3 +102,11 @@ export async function syncMedicineNotifications(reminders: ReminderItem[]): Prom
     return false;
   }
 }
+
+export async function cancelAllScheduledReminders(): Promise<void> {
+  try {
+    await Notifications.cancelAllScheduledNotificationsAsync();
+  } catch {
+    // ignore in Expo Go / unsupported platforms
+  }
+}

@@ -1,9 +1,9 @@
 import React from "react";
 import { Platform, Text, TouchableOpacity, View } from "react-native";
-import { Calendar, ClipboardList, Home, Menu, Pill } from "lucide-react-native";
+import { Calendar, Home, Menu, Pill } from "lucide-react-native";
 import { theme } from "../theme";
 
-export type PatientTabKey = "home" | "visits" | "reports" | "plan" | "more";
+export type PatientTabKey = "home" | "visits" | "plan" | "more";
 
 const TABS: {
   key: PatientTabKey;
@@ -12,7 +12,6 @@ const TABS: {
 }[] = [
   { key: "home", label: "Home", Icon: Home },
   { key: "visits", label: "Visits", Icon: Calendar },
-  { key: "reports", label: "Reports", Icon: ClipboardList },
   { key: "plan", label: "My Plan", Icon: Pill },
   { key: "more", label: "More", Icon: Menu },
 ];

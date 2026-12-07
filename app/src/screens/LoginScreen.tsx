@@ -1,7 +1,9 @@
 import React, { useState } from "react";
-import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { AuthUser, login } from "../api";
+import { VivoQuestLogo } from "../components/VivoQuestLogo";
 import { styles } from "../styles";
+import { nurseTheme } from "../theme";
 
 export default function LoginScreen({
   onSuccess,
@@ -27,9 +29,14 @@ export default function LoginScreen({
   }
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={[styles.container, { paddingTop: 60 }]}>
-      <Text style={styles.title}>VivoQuest</Text>
-      <Text style={styles.subtitle}>Sign in with your VivoQuest account</Text>
+    <ScrollView
+      style={[styles.screen, { backgroundColor: nurseTheme.colors.background }]}
+      contentContainerStyle={[styles.container, { paddingTop: 64 }]}
+    >
+      <View style={{ marginBottom: 14 }}>
+        <VivoQuestLogo size={42} showWordmark showTagline />
+      </View>
+      <Text style={[styles.subtitle, { marginBottom: 20 }]}>Sign in with your VivoQuest account</Text>
 
       {error ? (
         <View style={styles.errorBox}>
@@ -53,7 +60,12 @@ export default function LoginScreen({
           onChangeText={setPassword}
           secureTextEntry
         />
-        <TouchableOpacity style={styles.button} onPress={handleLogin} disabled={loading}>
+        <TouchableOpacity
+          style={[styles.button, { minHeight: 48, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 8 }]}
+          onPress={handleLogin}
+          disabled={loading}
+        >
+          {loading ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
           <Text style={styles.buttonText}>{loading ? "Signing in..." : "Sign In"}</Text>
         </TouchableOpacity>
       </View>

@@ -9,7 +9,10 @@ export interface AuthUser {
   email: string;
   full_name: string;
   role: string;
+  phone?: string | null;
 }
+
+import type { CanonicalVisitStatus } from "./utils/visitStatus";
 
 export interface Visit {
   id: number;
@@ -19,10 +22,23 @@ export interface Visit {
   visit_date: string;
   visit_time: string;
   status: string;
+  canonical_status?: CanonicalVisitStatus;
+  visit_number?: number;
+  visit_total?: number;
   nurse_accepted: boolean;
   patient_accepted: boolean;
   completed_at?: string | null;
   change_reason: string;
+  needs_nurse?: boolean;
+  cover_needed?: boolean;
+  arrived_at?: string | null;
+  finished_at?: string | null;
+  extra_charges_total?: number;
+  has_pending_extra_charges?: boolean;
+  extra_charges_pending_count?: number;
+  charges_status?: "OPEN" | "SETTLED";
+  charges_settled_at?: string | null;
+  actual_duration_minutes?: number | null;
 }
 
 export interface NotificationItem {
@@ -43,6 +59,8 @@ export interface ReminderItem {
   end_date: string | null;
   advice_text: string;
   done_today: boolean;
+  can_tick?: boolean;
+  available_from?: string | null;
 }
 
 export interface FamilyMemberItem {
@@ -50,8 +68,15 @@ export interface FamilyMemberItem {
   family_user_id: number;
   full_name: string;
   email: string;
+  phone?: string | null;
   can_view_plan: boolean;
   can_tick_reminders: boolean;
+  can_view_visits?: boolean;
+  can_view_care_plan?: boolean;
+  can_view_medication_records?: boolean;
+  can_view_reports?: boolean;
+  can_view_checkins?: boolean;
+  can_view_charges?: boolean;
   created_at: string;
 }
 
@@ -71,12 +96,28 @@ export interface ApprovedPlanItem {
 export interface CareTemplateField {
   key: string;
   label: string;
-  type: "number" | "yes_no" | "choice" | "scale" | "text";
+  type:
+    | "number"
+    | "yes_no"
+    | "choice"
+    | "single_select"
+    | "multi_select"
+    | "scale"
+    | "checklist"
+    | "short_text"
+    | "long_text"
+    | "photo"
+    | "text"
+    | string;
   unit?: string;
   choices?: string[];
   min?: number;
   max?: number;
   required?: boolean;
+  section?: string;
+  visibility?: "shared" | "internal";
+  show_if?: { key: string; op?: string; value: string };
+  max_photos?: number;
   highlight_rule?: {
     op: string;
     value: string | number | boolean;
@@ -85,8 +126,9 @@ export interface CareTemplateField {
 
 export interface VisitFormConfig {
   patient_id: number;
-  templates: { id: number; slug?: string; name: string; description: string }[];
+  templates: { id: number; slug?: string; name: string; description?: string }[];
   fields: CareTemplateField[];
+  supplies?: string[];
 }
 
 export function fetchVisitForm(
@@ -111,6 +153,7 @@ export interface VitalComparisonItem {
 
 export interface VisitReportData {
   visit_id: number;
+  visit_number?: number;
   patient_id: number;
   patient_name?: string;
   patient_age?: number | null;
@@ -125,7 +168,15 @@ export interface VisitReportData {
   comparisons?: VitalComparisonItem[];
   answers?: { key: string; label: string; value: string; highlight?: boolean }[];
   notes: string;
+  internal_notes?: string;
   photo_urls: string[];
+  version?: number;
+  edited_at?: string | null;
+  edit_reason?: string;
+  sync_status?: string;
+  extra_tests?: ExtraTestItem[];
+  approved_extra_items?: VisitExtraItemRecord[];
+  visit_total?: number;
 }
 
 export interface HealthAlertItem {
@@ -169,6 +220,19 @@ export function setUnauthorizedHandler(cb: () => void) {
   onUnauthorized = cb;
 }
 
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  detailObj?: Record<string, unknown>;
+
+  constructor(message: string, status: number, detailObj?: Record<string, unknown>) {
+    super(message);
+    this.status = status;
+    this.detailObj = detailObj;
+    this.code = typeof detailObj?.code === "string" ? detailObj.code : undefined;
+  }
+}
+
 async function apiFetch(path: string, token: string, init: RequestInit = {}) {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
@@ -183,7 +247,14 @@ async function apiFetch(path: string, token: string, init: RequestInit = {}) {
     onUnauthorized?.();
   }
   if (!res.ok) {
-    throw new Error(data.detail || `Request failed (${res.status})`);
+    const det = data?.detail;
+    if (det && typeof det === "object") {
+      throw new ApiError(det.message || `Request failed (${res.status})`, res.status, det);
+    }
+    throw new ApiError(
+      typeof det === "string" ? det : `Request failed (${res.status})`,
+      res.status
+    );
   }
   return data;
 }
@@ -323,6 +394,7 @@ export interface PatientMeInfo {
 export interface TrendPoint {
   visit_id: number;
   visit_date: string;
+  visit_time?: string | null;
   bp: string | null;
   bp_systolic: number | null;
   bp_diastolic: number | null;
@@ -339,11 +411,34 @@ export interface TrendPoint {
   alerts: string[];
 }
 
+export type HealthMetricType = "single" | "range" | "pair" | "scale" | "yesno";
+
+export interface HealthMetricReading {
+  value: number | string | boolean | null;
+  secondaryValue?: number | string | null;
+  date: string;
+}
+
+export interface HealthMetricItem {
+  key: string;
+  label: string;
+  unit: string;
+  type: HealthMetricType;
+  normalMin: number | null;
+  normalMax: number | null;
+  scaleMax?: number | null;
+  pairLabels?: [string, string];
+  needsReview?: boolean;
+  readings: HealthMetricReading[];
+}
+
 export interface PatientTrendsResponse {
   patient_id: number;
   report_count: number;
   points: TrendPoint[];
   comparisons: VitalComparisonItem[];
+  normal_ranges?: Record<string, { min: number | null; max: number | null }>;
+  metrics?: HealthMetricItem[];
   summary_status: "insufficient_data" | "stable" | "attention" | "needs_attention" | string;
   summary_text: string;
 }
@@ -355,6 +450,9 @@ export interface PatientMessageItem {
   recipient_user_id: number;
   is_mine: boolean;
   body: string;
+  message_type?: "TEXT" | "LOCATION";
+  lat?: number | null;
+  lng?: number | null;
   is_read: boolean;
   read_at: string | null;
   created_at: string;
@@ -380,10 +478,22 @@ export function fetchMessages(token: string, patientId?: number): Promise<Messag
   return apiFetch(`/messages${qs}`, token);
 }
 
-export function sendMessage(token: string, body: string, patientId?: number): Promise<PatientMessageItem> {
+export function sendMessage(
+  token: string,
+  body: string,
+  patientId?: number,
+  options?: { message_type?: "TEXT" | "LOCATION"; lat?: number; lng?: number }
+): Promise<PatientMessageItem> {
   return apiFetch("/messages", token, {
     method: "POST",
-    body: JSON.stringify({ body, ...(patientId ? { patient_id: patientId } : {}) }),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      body,
+      ...(patientId ? { patient_id: patientId } : {}),
+      ...(options?.message_type ? { message_type: options.message_type } : {}),
+      ...(options?.lat !== undefined ? { lat: options.lat } : {}),
+      ...(options?.lng !== undefined ? { lng: options.lng } : {}),
+    }),
   });
 }
 
@@ -435,20 +545,32 @@ export function inviteFamilyMember(
   });
 }
 
+export interface FamilyPermissionsPayload {
+  can_view_plan?: boolean;
+  can_tick_reminders?: boolean;
+  can_view_visits?: boolean;
+  can_view_care_plan?: boolean;
+  can_view_medication_records?: boolean;
+  can_view_reports?: boolean;
+  can_view_checkins?: boolean;
+  can_view_charges?: boolean;
+}
+
 export function updateFamilyPermissions(
   token: string,
   patientId: number,
   consentId: number,
-  canViewPlan: boolean,
-  canTickReminders: boolean
+  canViewPlanOrPayload: boolean | FamilyPermissionsPayload,
+  canTickReminders?: boolean
 ) {
+  const payload: FamilyPermissionsPayload =
+    typeof canViewPlanOrPayload === "boolean"
+      ? { can_view_plan: canViewPlanOrPayload, can_tick_reminders: Boolean(canTickReminders) }
+      : canViewPlanOrPayload;
   return apiFetch(`/patients/${patientId}/family/${consentId}`, token, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      can_view_plan: canViewPlan,
-      can_tick_reminders: canTickReminders,
-    }),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -485,4 +607,1152 @@ export function getLocalIsoDate(d: Date = new Date()): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+export type CheckinMood = "GOOD" | "OKAY" | "NOT_WELL";
+export type CheckinInputMethod = "TYPED" | "VOICE";
+export type TextLang = "en" | "mr" | "hi" | "other";
+
+export interface PatientCheckinItem {
+  id: number;
+  patient_id: number;
+  checkin_date: string;
+  mood: CheckinMood;
+  symptoms: string[];
+  note: string;
+  original_text?: string;
+  original_lang?: TextLang;
+  translated_en?: string | null;
+  translation_status?: string;
+  input_method: CheckinInputMethod;
+  alert_level: "NONE" | "ADVISE_DOCTOR" | string;
+  alert_keywords: string[];
+  advice_message: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export function fetchPatientCheckins(token: string, days = 14): Promise<PatientCheckinItem[]> {
+  return apiFetch(`/patient/checkins?days=${days}`, token);
+}
+
+export function upsertPatientCheckin(
+  token: string,
+  payload: {
+    mood: CheckinMood;
+    symptoms: string[];
+    note: string;
+    original_text?: string;
+    original_lang?: TextLang;
+    input_method: CheckinInputMethod;
+    checkin_date?: string;
+  }
+): Promise<PatientCheckinItem> {
+  return apiFetch("/patient/checkins", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export type CareRequestType = "CHECKUP_VISIT" | "FEW_HOURS" | "FULL_DAY" | "BED_CARE" | "OTHER";
+export type CareRequestStatus = "REQUESTED" | "ASSIGNED" | "NOT_AVAILABLE" | "CANCELLED";
+
+export interface CareRequestItem {
+  id: number;
+  patient_id: number;
+  care_type: CareRequestType;
+  start_date: string;
+  duration_text: string;
+  note: string;
+  original_text?: string;
+  original_lang?: TextLang;
+  translated_en?: string | null;
+  translation_status?: string;
+  input_method?: CheckinInputMethod;
+  status: CareRequestStatus;
+  assigned_nurse_id: number | null;
+  assigned_nurse_name: string | null;
+  admin_message: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export function fetchPatientCareRequests(token: string): Promise<CareRequestItem[]> {
+  return apiFetch("/patient/care-requests", token);
+}
+
+export function createPatientCareRequest(
+  token: string,
+  payload: {
+    care_type: CareRequestType;
+    start_date: string;
+    duration_text: string;
+    note: string;
+    original_text?: string;
+    original_lang?: TextLang;
+    input_method?: CheckinInputMethod;
+  }
+): Promise<CareRequestItem> {
+  return apiFetch("/patient/care-requests", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function cancelPatientCareRequest(token: string, requestId: number): Promise<CareRequestItem> {
+  return apiFetch(`/patient/care-requests/${requestId}/cancel`, token, { method: "PATCH" });
+}
+
+export interface MedicineHistoryDose {
+  medicine: string;
+  slot: string;
+  scheduled_time: string | null;
+  taken_at: string | null;
+  status: "TAKEN" | "MISSED" | "UPCOMING" | "NO_DATA" | "AS_NEEDED_TAKEN";
+}
+
+export interface MedicineHistoryDay {
+  date: string;
+  taken: number;
+  expected: number;
+  doses: MedicineHistoryDose[];
+}
+
+export interface MedicineHistoryResponse {
+  from: string;
+  to: string;
+  streak: number;
+  schedule_warnings: string[];
+  days: MedicineHistoryDay[];
+}
+
+export function fetchPatientMedicineHistory(
+  token: string,
+  fromDate: string,
+  toDate: string
+): Promise<MedicineHistoryResponse> {
+  return apiFetch(
+    `/patient/medicine-history?from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}`,
+    token
+  );
+}
+
+export interface VisitSummaryVital {
+  name: string;
+  value: string;
+  unit: string;
+  out_of_range: boolean;
+  needs_review: boolean;
+  status: string;
+}
+
+export interface LatestVisitSummaryResponse {
+  visit: {
+    visit_id: number;
+    visit_date: string;
+    visit_time: string;
+    nurse_name?: string;
+  } | null;
+  vitals: VisitSummaryVital[];
+  answers: Array<{ key: string; label: string; value: string; highlight: boolean }>;
+  disclaimer: string;
+}
+
+export function fetchLatestVisitSummary(token: string): Promise<LatestVisitSummaryResponse> {
+  return apiFetch("/patient/visit-summary/latest", token);
+}
+
+export function fetchPatientCurrentVisits(token: string): Promise<Visit[]> {
+  return apiFetch("/patient/visits?scope=current", token);
+}
+
+export interface PatientReportHistoryEntry {
+  report_id: number;
+  visit_id: number;
+  visit_date: string;
+  visit_time: string;
+  nurse_name: string;
+  created_at: string | null;
+}
+
+export interface PatientReportHistoryEpisode {
+  episode_id: number;
+  started_at: string | null;
+  closed_at: string | null;
+  date_range: { from: string; to: string };
+  visit_count: number;
+  reports: PatientReportHistoryEntry[];
+}
+
+export function fetchPatientReportHistory(token: string): Promise<PatientReportHistoryEpisode[]> {
+  return apiFetch("/patient/reports?scope=history", token);
+}
+
+export function deletePatientReport(token: string, reportId: number): Promise<{ id: number; hidden: boolean }> {
+  return apiFetch(`/patient/reports/${reportId}`, token, { method: "DELETE" });
+}
+
+export interface PatientAddress {
+  line: string;
+  city: string;
+  state: string;
+  pincode: string;
+}
+
+export interface PatientProfile {
+  patient_id: number;
+  full_name: string;
+  email: string;
+  phone: string;
+  role: string;
+  address: PatientAddress;
+  date_of_birth: string;
+  gender: string;
+  emergency_contact_name: string;
+  emergency_contact_phone: string;
+  preferred_language: "en" | "hi" | "mr" | string;
+  pending_changes?: Record<string, string>;
+  verification?: Record<string, { status: string; dev_otp?: string }>;
+}
+
+export function fetchPatientProfile(token: string): Promise<PatientProfile> {
+  return apiFetch("/patient/profile", token);
+}
+
+export function updatePatientProfile(
+  token: string,
+  payload: Partial<{
+    full_name: string;
+    email: string;
+    phone: string;
+    address: PatientAddress;
+    date_of_birth: string;
+    gender: "male" | "female" | "other";
+    emergency_contact_name: string;
+    emergency_contact_phone: string;
+    preferred_language: "en" | "hi" | "mr";
+  }>
+): Promise<PatientProfile> {
+  return apiFetch("/patient/profile", token, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function verifyPatientContact(
+  token: string,
+  changeType: "email" | "phone",
+  otpCode: string
+): Promise<PatientProfile> {
+  return apiFetch("/patient/profile/verify-contact", token, {
+    method: "POST",
+    body: JSON.stringify({ change_type: changeType, otp_code: otpCode }),
+  });
+}
+
+export function inviteFamilyMemberV2(
+  token: string,
+  payload: { full_name: string; email?: string; phone?: string }
+): Promise<FamilyMemberItem & { invite_token: string; otp_code: string }> {
+  return apiFetch("/patient/family/invite", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface FamilyPreviewResponse {
+  consent_id: number;
+  permissions: Record<string, boolean>;
+  visits: Visit[] | null;
+  care_plan: ApprovedPlanItem[] | null;
+  medication_records: Array<{ id: number; title: string; slot: string; last_done_date: string | null }> | null;
+  reports: Array<{ report_id: number; visit_id: number; visit_date: string }> | null;
+  checkins: PatientCheckinItem[] | null;
+}
+
+export function fetchFamilyPreview(token: string, consentId: number): Promise<FamilyPreviewResponse> {
+  return apiFetch(`/patient/family/${consentId}/preview`, token);
+}
+
+export interface PrivacyDeleteRequestItem {
+  id: number;
+  status: string;
+  reason: string;
+  admin_note?: string;
+  created_at: string | null;
+}
+
+export function requestPrivacyDelete(token: string, reason: string): Promise<PrivacyDeleteRequestItem> {
+  return apiFetch("/patient/privacy/delete-request", token, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export function fetchPrivacyDeleteRequests(token: string): Promise<PrivacyDeleteRequestItem[]> {
+  return apiFetch("/patient/privacy/delete-request", token);
+}
+
+export interface NotificationPrefs {
+  medicine_reminders: boolean;
+  visit_updates: boolean;
+  alerts: boolean;
+  urgent_health_alerts: boolean;
+  urgent_health_alerts_locked: boolean;
+}
+
+export function fetchNotificationPrefs(token: string): Promise<NotificationPrefs> {
+  return apiFetch("/patient/notification-preferences", token);
+}
+
+export function updateNotificationPrefs(
+  token: string,
+  payload: Partial<{ medicine_reminders: boolean; visit_updates: boolean; alerts: boolean }>
+): Promise<NotificationPrefs> {
+  return apiFetch("/patient/notification-preferences", token, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface NurseVisit extends Visit {
+  patient_age?: number | null;
+  patient_address?: string;
+  template_names?: string[];
+  assigned_at?: string | null;
+  in_progress?: boolean;
+  is_replacement?: boolean;
+  cover_needed?: boolean;
+  priority?: "NORMAL" | "CRITICAL" | string;
+  first_visit_done?: boolean;
+  covered_by?: string | null;
+  covering_for?: string | null;
+  arrived_at?: string | null;
+  finished_at?: string | null;
+  extra_charges_total?: number;
+  has_pending_extra_charges?: boolean;
+  extra_charges_pending_count?: number;
+  charges_status?: "OPEN" | "SETTLED";
+  charges_settled_at?: string | null;
+  actual_duration_minutes?: number | null;
+  handover_note?: string;
+}
+
+export interface NursePatient {
+  id: number;
+  name: string;
+  age: number | null;
+  sex: string;
+  phone: string;
+  address: string;
+  templates: { id: number; name: string }[];
+  next_visit_date: string | null;
+  next_visit_status: string | null;
+  latest_report: VisitReportData | null;
+  access_ends_at?: string | null;
+  cover_only?: boolean;
+}
+
+export function fetchNurseVisits(token: string): Promise<NurseVisit[]> {
+  return apiFetch("/nurse/visits", token);
+}
+
+export function fetchNursePatients(token: string): Promise<NursePatient[]> {
+  return apiFetch("/nurse/patients", token);
+}
+
+export function fetchNursePatientCheckins(
+  token: string,
+  patientId: number,
+  days = 14
+): Promise<PatientCheckinItem[]> {
+  return apiFetch(`/nurse/patients/${patientId}/checkins?days=${days}`, token);
+}
+
+export interface ScheduleCheckResponse {
+  available: boolean;
+  conflict: {
+    code?: string;
+    conflicting_visit_id?: number;
+    visit_date?: string;
+    visit_time?: string;
+    conflicting_care_request_id?: number;
+    start_date?: string;
+    care_type?: string;
+  } | null;
+  suggested_slots: string[];
+}
+
+export function checkNurseSchedule(
+  token: string,
+  startIso: string,
+  duration = 60
+): Promise<ScheduleCheckResponse> {
+  return apiFetch(
+    `/nurse/schedule-check?start=${encodeURIComponent(startIso)}&duration=${duration}`,
+    token
+  );
+}
+
+export interface NurseReportItem {
+  id?: number;
+  visit_id: number;
+  patient_id: number;
+  patient_name: string;
+  visit_date: string;
+  visit_time: string;
+  visit_status?: string;
+  version?: number;
+  sync_status?: string;
+  can_edit?: boolean;
+  edit_deadline?: string;
+  submitted_at?: string;
+  edited_at?: string | null;
+  overdue?: boolean;
+  extra_tests_count?: number;
+  extra_items_pending?: number;
+  extra_items_approved?: number;
+}
+
+export function fetchNurseReports(
+  token: string,
+  status: "to_fill" | "draft" | "submitted",
+  params?: { q?: string; from?: string; to?: string }
+): Promise<NurseReportItem[]> {
+  const sp = new URLSearchParams({ status });
+  if (params?.q?.trim()) sp.set("q", params.q.trim());
+  if (params?.from?.trim()) sp.set("from", params.from.trim());
+  if (params?.to?.trim()) sp.set("to", params.to.trim());
+  return apiFetch(`/nurse/reports?${sp.toString()}`, token);
+}
+
+export function editNurseVisitReport(
+  token: string,
+  visitId: number,
+  payload: {
+    edit_reason: string;
+    answers?: Record<string, unknown>;
+    temperature_unit?: "F" | "C";
+    notes?: string;
+    internal_notes?: string;
+    bp_systolic?: number;
+    bp_diastolic?: number;
+    pulse?: number;
+    weight?: number;
+    blood_sugar?: number;
+    spo2?: number;
+    temperature?: number;
+  }
+): Promise<{
+  id: number;
+  visit_id: number;
+  status: string;
+  version: number;
+  edited_at: string | null;
+  edit_reason: string;
+  sync_status: string;
+}> {
+  return apiFetch(`/nurse/visits/${visitId}/report`, token, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface ClinicalThreshold {
+  vital_key: string;
+  label: string;
+  unit: string;
+  low_threshold: number | null;
+  high_threshold: number | null;
+}
+
+export function fetchClinicalThresholds(token: string): Promise<ClinicalThreshold[]> {
+  return apiFetch("/clinical-thresholds", token);
+}
+
+export interface ReassignmentResult {
+  reassigned: boolean;
+  visit_id: number;
+  from_nurse_id?: number | null;
+  to_nurse_id?: number | null;
+  to_nurse_name?: string | null;
+  needs_nurse: boolean;
+  decision_log?: string[];
+}
+
+export interface CoverCandidate {
+  nurse_id: number;
+  first_name: string;
+  display_name?: string;
+  phone?: string | null;
+  can_message?: boolean;
+  area: string;
+  distance_km: number | null;
+  skills: string[];
+  todays_load: number;
+  seen_before?: boolean;
+}
+
+export interface VisitCoverOptions {
+  visit_id: number;
+  visit_date: string;
+  visit_time: string;
+  priority: string;
+  cover_needed: boolean;
+  cover_candidates: CoverCandidate[];
+  can_reschedule: boolean;
+  reschedule_block_reason: "CRITICAL_VISIT" | "FIRST_VISIT" | "TOO_FAR" | string | null;
+  can_support: boolean;
+  visits?: VisitCoverOptions[];
+}
+
+export interface CoverRequestItem {
+  id: number;
+  visit_id: number;
+  from_nurse?: number;
+  to_nurse?: number;
+  requester_name?: string;
+  requester_phone?: string | null;
+  requester_can_message?: boolean;
+  area?: string;
+  visit_date?: string;
+  visit_time?: string;
+  duration_minutes?: number;
+  care_type?: string[];
+  status: string;
+  note?: string;
+  expires_at: string;
+}
+
+export function cannotAttendVisit(
+  token: string,
+  visitId: number,
+  reason: string,
+  note: string = "",
+  visitIds?: number[]
+): Promise<VisitCoverOptions> {
+  return apiFetch(`/nurse/visits/${visitId}/cannot-attend`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason, note, ...(visitIds && visitIds.length ? { visit_ids: visitIds } : {}) }),
+  });
+}
+
+export function fetchCoverCandidates(token: string, visitId: number): Promise<CoverCandidate[]> {
+  return apiFetch(`/nurse/visits/${visitId}/cover-candidates`, token);
+}
+
+export function createCoverRequest(
+  token: string,
+  visitId: number,
+  candidateNurseId: number,
+  note: string = ""
+): Promise<CoverRequestItem> {
+  return apiFetch(`/nurse/visits/${visitId}/cover-requests`, token, {
+    method: "POST",
+    body: JSON.stringify({ candidate_nurse_id: candidateNurseId, note }),
+  });
+}
+
+export function fetchIncomingCoverRequests(token: string): Promise<CoverRequestItem[]> {
+  return apiFetch("/nurse/cover-requests/incoming", token);
+}
+
+export function acceptCoverRequest(
+  token: string,
+  reqId: number
+): Promise<{ id: number; status: string; visit_id: number; nurse_id: number }> {
+  return apiFetch(`/nurse/cover-requests/${reqId}/accept`, token, {
+    method: "POST",
+  });
+}
+
+export function declineCoverRequest(
+  token: string,
+  reqId: number,
+  reason: string = ""
+): Promise<{ id: number; status: string; visit_id: number }> {
+  return apiFetch(`/nurse/cover-requests/${reqId}/decline`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export interface NurseSelfProfile {
+  nurse_id: number;
+  full_name: string;
+  work_phone: string | null;
+  share_phone_with_colleagues: boolean;
+  profile_complete?: boolean;
+  phone_shared_consent_at?: string | null;
+  organization_id?: string;
+  service_zones?: string[];
+  city?: string;
+  skills?: string[];
+  languages?: string[];
+  max_visits_per_day?: number;
+}
+
+export interface NurseMeResponse {
+  id: number;
+  email: string;
+  full_name: string;
+  role: string;
+  work_phone: string | null;
+  profile_complete: boolean;
+  phone_shared_consent_at: string | null;
+}
+
+export function fetchNurseMe(token: string): Promise<NurseMeResponse> {
+  return apiFetch("/nurse/me", token);
+}
+
+export function confirmNursePhoneConsent(
+  token: string
+): Promise<{ nurse_id: number; phone_shared_consent_at: string; already_consented: boolean }> {
+  return apiFetch("/nurse/profile/consent", token, { method: "POST" });
+}
+
+export function fetchNurseProfile(token: string): Promise<NurseSelfProfile> {
+  return apiFetch("/nurse/profile", token);
+}
+
+export function patchNurseProfile(
+  token: string,
+  payload: { work_phone?: string | null; share_phone_with_colleagues?: boolean }
+): Promise<NurseSelfProfile> {
+  return apiFetch("/nurse/profile", token, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface NurseThreadItem {
+  id: number;
+  nurse_a: number;
+  nurse_b: number;
+  other_nurse_id: number | null;
+  other_nurse_name: string | null;
+  cover_request_id: number | null;
+  visit_id: number | null;
+  created_at: string;
+  closed_at: string | null;
+  unread_count: number;
+  last_message: {
+    id: number;
+    sender_id: number;
+    text: string;
+    created_at: string;
+  } | null;
+}
+
+export interface NurseMessageItem {
+  id: number;
+  thread_id: number;
+  sender_id: number;
+  text: string;
+  created_at: string;
+  read_at: string | null;
+}
+
+export function createOrGetNurseThread(
+  token: string,
+  payload: { other_nurse_id: number; cover_request_id?: number | null; visit_id?: number | null }
+): Promise<{
+  id: number;
+  nurse_a: number;
+  nurse_b: number;
+  cover_request_id: number | null;
+  visit_id: number | null;
+  created_at: string;
+  closed_at: string | null;
+  reused: boolean;
+}> {
+  return apiFetch("/nurse/threads", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchNurseThreads(token: string): Promise<NurseThreadItem[]> {
+  return apiFetch("/nurse/threads", token);
+}
+
+export function fetchNurseThreadMessages(
+  token: string,
+  threadId: number
+): Promise<{
+  thread: {
+    id: number;
+    nurse_a: number;
+    nurse_b: number;
+    cover_request_id: number | null;
+    visit_id: number | null;
+    created_at: string;
+    closed_at: string | null;
+  };
+  messages: NurseMessageItem[];
+}> {
+  return apiFetch(`/nurse/threads/${threadId}/messages`, token);
+}
+
+export function sendNurseThreadMessage(
+  token: string,
+  threadId: number,
+  text: string
+): Promise<NurseMessageItem> {
+  return apiFetch(`/nurse/threads/${threadId}/messages`, token, {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  });
+}
+
+export function requestVisitReschedule(
+  token: string,
+  visitId: number,
+  payload: { visit_date: string; visit_time: string; reason: string }
+): Promise<Visit> {
+  return apiFetch(`/nurse/visits/${visitId}/reschedule-request`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createSupportRequest(
+  token: string,
+  visitId: number,
+  payload: { type?: string; note: string; visit_ids?: number[] }
+): Promise<{
+  id: number;
+  nurse_id: number;
+  visit_ids: number[];
+  reason: string;
+  note: string;
+  status: string;
+  patient_message: string;
+}> {
+  return apiFetch(`/nurse/visits/${visitId}/support-request`, token, {
+    method: "POST",
+    body: JSON.stringify({ type: payload.type || "NO_COVER", note: payload.note, ...(payload.visit_ids ? { visit_ids: payload.visit_ids } : {}) }),
+  });
+}
+
+export function declineVisitAssignment(
+  token: string,
+  visitId: number,
+  reason: string = "DECLINED"
+): Promise<ReassignmentResult> {
+  return apiFetch(`/nurse/visits/${visitId}/decline-assignment`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export type NurseUnavailabilityType = "SICK" | "EMERGENCY" | "LEAVE" | "OTHER";
+
+export interface NurseUnavailabilityResponse {
+  id: number;
+  status: string;
+  type: NurseUnavailabilityType | string;
+  affected_visits: VisitCoverOptions[];
+}
+
+export function createNurseUnavailability(
+  token: string,
+  payload: {
+    start_at: string;
+    end_at: string;
+    type: NurseUnavailabilityType;
+    reason: string;
+  }
+): Promise<NurseUnavailabilityResponse> {
+  return apiFetch("/nurse/unavailability", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface VisitPatientLocation {
+  visit_id: number;
+  source: "PIN" | "LIVE" | "HOME_PIN";
+  lat: number;
+  lng: number;
+  navigate_url: string;
+}
+
+export function fetchVisitPatientLocation(
+  token: string,
+  visitId: number
+): Promise<VisitPatientLocation> {
+  return apiFetch(`/nurse/visits/${visitId}/patient-location`, token);
+}
+
+export interface HomeLocationResponse {
+  patient_id: number;
+  home_lat: number;
+  home_lng: number;
+  label: string;
+}
+
+export function upsertPatientHomeLocation(
+  token: string,
+  payload: { home_lat: number; home_lng: number; label: string }
+): Promise<HomeLocationResponse> {
+  return apiFetch("/patient/home-location", token, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function shareVisitPinLocation(
+  token: string,
+  visitId: number,
+  payload: { lat: number; lng: number; accuracy?: number | null }
+): Promise<{ visit_id: number; kind: string; expires_at: string }> {
+  return apiFetch(`/patient/visits/${visitId}/share-location`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function shareVisitLiveLocation(
+  token: string,
+  visitId: number,
+  payload: { lat: number; lng: number; accuracy?: number | null }
+): Promise<{ visit_id: number; kind: string; expires_at: string }> {
+  return apiFetch(`/patient/visits/${visitId}/live-location`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function stopVisitLiveLocation(
+  token: string,
+  visitId: number
+): Promise<{ stopped: boolean }> {
+  return apiFetch(`/patient/visits/${visitId}/live-location`, token, {
+    method: "DELETE",
+  });
+}
+
+export function arriveVisit(
+  token: string,
+  visitId: number,
+  payload?: { client_time?: string; offline?: boolean }
+): Promise<{ visit_id: number; arrived_at: string; arrived_offline: boolean }> {
+  return apiFetch(`/nurse/visits/${visitId}/arrive`, token, {
+    method: "POST",
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export function finishVisit(
+  token: string,
+  visitId: number,
+  payload?: { client_time?: string; offline?: boolean }
+): Promise<{ visit_id: number; arrived_at: string; finished_at: string; actual_duration_minutes: number }> {
+  return apiFetch(`/nurse/visits/${visitId}/finish`, token, {
+    method: "POST",
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export function setVisitHandoverNote(
+  token: string,
+  visitId: number,
+  handover_note: string
+): Promise<{ visit_id: number; handover_note: string }> {
+  return apiFetch(`/nurse/visits/${visitId}/handover-note`, token, {
+    method: "PATCH",
+    body: JSON.stringify({ handover_note }),
+  });
+}
+
+export interface ExtraTestCatalogItem {
+  id: number;
+  name: string;
+  unit: string;
+  normal_low: number | null;
+  normal_high: number | null;
+  default_price: number | null;
+  is_active: boolean;
+  needs_clinical_review: boolean;
+}
+
+export function fetchExtraTestCatalog(token: string): Promise<ExtraTestCatalogItem[]> {
+  return apiFetch("/extra-test-catalog", token);
+}
+
+export interface ExtraTestItem {
+  id: number;
+  visit_id: number | null;
+  patient_id: number;
+  nurse_id: number;
+  catalog_id: number | null;
+  test_name: string;
+  result_value: number | null;
+  unit: string;
+  result_text: string;
+  status: "RESULT_READY" | "AWAITING_RESULT";
+  source: "DOCTOR_ADVISED" | "FAMILY_REQUESTED" | "NURSE_JUDGEMENT";
+  advised_by_name: string;
+  source_note: string;
+  doctor_confirmation: string;
+  flag: string;
+  interpretation: string;
+  note: string;
+  version: number;
+  created_at: string;
+}
+
+export function addVisitExtraTest(
+  token: string,
+  visitId: number,
+  payload: Record<string, unknown>
+): Promise<ExtraTestItem> {
+  return apiFetch(`/nurse/visits/${visitId}/extra-tests`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function addPatientExtraTest(
+  token: string,
+  patientId: number,
+  payload: Record<string, unknown>
+): Promise<ExtraTestItem> {
+  return apiFetch(`/nurse/patients/${patientId}/extra-tests`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateVisitExtraTest(
+  token: string,
+  visitId: number,
+  testId: number,
+  payload: Record<string, unknown>
+): Promise<ExtraTestItem> {
+  return apiFetch(`/nurse/visits/${visitId}/extra-tests/${testId}`, token, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchNurseExtraTests(
+  token: string,
+  status?: "awaiting"
+): Promise<ExtraTestItem[]> {
+  const qs = status ? `?status=${status}` : "";
+  return apiFetch(`/nurse/extra-tests${qs}`, token);
+}
+
+export interface SupplyCatalogItem {
+  id: number;
+  name: string;
+  unit: string;
+  price: number;
+  is_active: boolean;
+}
+
+export function fetchSupplyCatalog(token: string): Promise<SupplyCatalogItem[]> {
+  return apiFetch("/supply-catalog", token);
+}
+
+export interface VisitExtraItemRecord {
+  id: number;
+  visit_id: number;
+  catalog_id: number | null;
+  name: string;
+  quantity: number;
+  unit_price: number;
+  total: number;
+  reason: string;
+  receipt_photo: string | null;
+  status: string;
+  patient_ack: boolean;
+}
+
+export function addVisitExtraItem(
+  token: string,
+  visitId: number,
+  payload: Record<string, unknown>
+): Promise<VisitExtraItemRecord> {
+  return apiFetch(`/nurse/visits/${visitId}/extra-items`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface WoundPhotoItem {
+  id: number;
+  visit_id: number;
+  wound_site: string;
+  note: string;
+  created_at: string;
+  signed_url: string;
+}
+
+export function fetchWoundPhotos(
+  token: string,
+  patientId: number,
+  limit = 2
+): Promise<{ latest: WoundPhotoItem | null; previous: WoundPhotoItem | null; items: WoundPhotoItem[] }> {
+  return apiFetch(`/nurse/patients/${patientId}/wound-photos?limit=${limit}`, token);
+}
+
+export function fetchPatientWoundPhotos(
+  token: string,
+  limit = 2
+): Promise<{ latest: WoundPhotoItem | null; previous: WoundPhotoItem | null; items: WoundPhotoItem[] }> {
+  return apiFetch(`/patient/wound-photos?limit=${limit}`, token);
+}
+
+export function fetchNurseWipeLocal(token: string): Promise<{ wipe_local: number[] }> {
+  return apiFetch("/nurse/wipe-local", token);
+}
+
+// ── Patient Charges & Support Threads ───────────────────────────────────────
+
+export interface PatientChargeExtraItem {
+  id: number;
+  name: string;
+  quantity: number;
+  unit_price: number;
+  total: number;
+  status?: "PENDING" | "APPROVED" | "WITHDRAWN" | "REJECTED" | string;
+  updated_by_vivoquest: boolean;
+  patient_update_note: string;
+}
+
+export interface PatientVisitCharges {
+  visit_id: number;
+  visit_date: string;
+  visit_time: string;
+  nurse_first_name: string;
+  approved_extra_items: PatientChargeExtraItem[];
+  extras_subtotal: number;
+  fixed_visit_fee?: number;
+  subtotal: number;
+  status: "OPEN" | "SETTLED";
+  settled_at: string | null;
+  settled_note: string;
+  disclaimer?: string;
+}
+
+export interface PatientChargeEpisode {
+  episode_id: number;
+  started_at: string | null;
+  closed_at: string | null;
+  episode_subtotal: number;
+  visits: PatientVisitCharges[];
+}
+
+export interface PatientChargesStatementResponse {
+  patient_id: number;
+  scope: "current" | "history";
+  show_fixed_fee: boolean;
+  disclaimer: string;
+  episodes: PatientChargeEpisode[];
+}
+
+export function fetchPatientCharges(
+  token: string,
+  scope: "current" | "history" = "current"
+): Promise<PatientChargesStatementResponse> {
+  return apiFetch(`/patient/charges?scope=${scope}`, token);
+}
+
+export function fetchPatientVisitCharges(
+  token: string,
+  visitId: number
+): Promise<PatientVisitCharges> {
+  return apiFetch(`/patient/visits/${visitId}/charges`, token);
+}
+
+export function askAboutCharge(
+  token: string,
+  itemId: number,
+  text: string
+): Promise<{
+  thread_id: number;
+  topic: string;
+  linked_item_id: number | null;
+  visit_id: number | null;
+  message: { id: number; sender: string; text: string; created_at: string };
+}> {
+  return apiFetch(`/patient/charges/${itemId}/question`, token, {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  });
+}
+
+export type SupportTopic = "GENERAL" | "CHARGE" | "VISIT" | "OTHER";
+
+export interface SupportThreadSummary {
+  id: number;
+  topic: SupportTopic;
+  linked_item_id: number | null;
+  visit_id: number | null;
+  status: "OPEN" | "CLOSED";
+  created_at: string;
+  closed_at: string | null;
+  unread_count: number;
+  last_message: {
+    id: number;
+    sender: "PATIENT" | "ADMIN";
+    text: string;
+    created_at: string;
+  } | null;
+}
+
+export interface SupportMessageItem {
+  id: number;
+  sender: "PATIENT" | "ADMIN";
+  text: string;
+  created_at: string;
+  read_at: string | null;
+}
+
+export function fetchSupportThreads(token: string): Promise<SupportThreadSummary[]> {
+  return apiFetch("/patient/support/threads", token);
+}
+
+export function fetchSupportThreadDetail(
+  token: string,
+  threadId: number
+): Promise<{
+  thread: {
+    id: number;
+    topic: SupportTopic;
+    linked_item_id: number | null;
+    visit_id: number | null;
+    status: "OPEN" | "CLOSED";
+    created_at: string;
+    closed_at: string | null;
+  };
+  messages: SupportMessageItem[];
+}> {
+  return apiFetch(`/patient/support/threads/${threadId}`, token);
+}
+
+export function sendSupportMessage(
+  token: string,
+  payload: {
+    topic?: SupportTopic;
+    linked_item_id?: number | null;
+    visit_id?: number | null;
+    thread_id?: number | null;
+    text: string;
+  }
+): Promise<{
+  thread_id: number;
+  topic: SupportTopic;
+  status: string;
+  message: SupportMessageItem;
+}> {
+  return apiFetch("/patient/support/messages", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }

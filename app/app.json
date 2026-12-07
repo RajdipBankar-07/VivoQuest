@@ -5,6 +5,9 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#F7F5FF"
+    },
     "plugins": [
       "expo-secure-store",
       [
@@ -14,7 +17,8 @@
           "photosPermission": "VivoQuest needs photo library access to attach visit photos."
         }
       ],
-      "expo-sharing"
+      "expo-sharing",
+      "expo-font"
     ]
   }
 }

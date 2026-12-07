@@ -7,10 +7,12 @@ export function VivoQuestLogo({
   size = 34,
   showWordmark = true,
   showTagline = false,
+  subtitle,
 }: {
   size?: number;
   showWordmark?: boolean;
   showTagline?: boolean;
+  subtitle?: string;
 }) {
   const { width } = useWindowDimensions();
   const canShowTagline = showTagline && width >= 370;
@@ -55,7 +57,20 @@ export function VivoQuestLogo({
           >
             VivoQuest
           </Text>
-          {canShowTagline ? (
+          {subtitle ? (
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 13,
+                fontWeight: "500",
+                color: theme.colors.textSecondary,
+                lineHeight: 17,
+                marginTop: 1,
+              }}
+            >
+              {subtitle}
+            </Text>
+          ) : canShowTagline ? (
             <Text
               style={{
                 fontSize: 12,

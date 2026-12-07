@@ -27,7 +27,22 @@ interface VisitRow {
   visit_date: string;
   visit_time: string;
   status: string;
+  priority?: string;
+  arrived_at?: string | null;
+  finished_at?: string | null;
+  actual_duration_minutes?: number | null;
+  visit_total?: number;
   completed_at?: string | null;
+}
+
+interface AssignmentHistItem {
+  id: number;
+  visit_id: number;
+  from_nurse: number | null;
+  to_nurse: number | null;
+  reason: string;
+  at: string;
+  kind: string;
 }
 
 interface NurseOption {
@@ -42,7 +57,7 @@ export default function AdminVisitsPage() {
   const [visits, setVisits] = useState<VisitRow[]>([]);
   const [nurses, setNurses] = useState<NurseOption[]>([]);
   const [loading, setLoading] = useState(true);
-  const [viewMode, setViewMode] = useState<"table" | "calendar">("table");
+  const [viewMode, setViewMode] = useState<"table" | "calendar" | "overdue">("table");
 
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [nurseFilter, setNurseFilter] = useState("ALL");
@@ -53,8 +68,20 @@ export default function AdminVisitsPage() {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [assignNurseId, setAssignNurseId] = useState("");
   const [assignBusy, setAssignBusy] = useState(false);
+  const [historyByVisit, setHistoryByVisit] = useState<Record<number, AssignmentHistItem[]>>({});
+  const [historyVisit, setHistoryVisit] = useState<VisitRow | null>(null);
+  const [timelineVisit, setTimelineVisit] = useState<VisitRow | null>(null);
+  const [overdueBusy, setOverdueBusy] = useState(false);
+  const [prioBusyId, setPrioBusyId] = useState<number | null>(null);
+  const [conflictInfo, setConflictInfo] = useState<{
+    message: string;
+    patientName?: string;
+    conflictingDate?: string;
+    conflictingTime?: string;
+    suggestedSlots: string[];
+  } | null>(null);
   const [reportVisitId, setReportVisitId] = useState<number | null>(null);
-  const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
+  const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" | "info" }>({
     open: false,
     msg: "",
     tone: "success",
@@ -118,24 +145,33 @@ export default function AdminVisitsPage() {
 
   async function handleBulkAssign() {
     if (assignBusy || selectedIds.length === 0 || !assignNurseId) return;
-    if (selectedPatientIds.length > 1) {
-      setToast({ open: true, msg: "Please select unassigned visits for one patient at a time.", tone: "error" });
-      return;
-    }
     const sess = getAdminSession();
     if (!sess) return;
     setAssignBusy(true);
+    setConflictInfo(null);
     try {
-      const pid = selectedPatientIds[0];
-      const res = await fetch(`${API_URL}/admin/patients/${pid}/assign-nurse`, {
+      const res = await fetch(`${API_URL}/admin/visits/bulk-assign`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
-        body: JSON.stringify({ nurse_id: Number(assignNurseId) }),
+        body: JSON.stringify({ nurse_id: Number(assignNurseId), visit_ids: selectedIds }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Assignment failed");
+      if (!res.ok) {
+        const det = data?.detail;
+        if (det && typeof det === "object") {
+          setConflictInfo({
+            message: det.message || "Schedule conflict detected.",
+            patientName: det.patient_name,
+            conflictingDate: det.conflicting_date,
+            conflictingTime: det.conflicting_time,
+            suggestedSlots: Array.isArray(det.suggested_slots) ? det.suggested_slots : [],
+          });
+          throw new Error(det.message || "Schedule conflict detected.");
+        }
+        throw new Error(typeof det === "string" ? det : "Assignment failed");
+      }
       setSelectedIds([]);
-      setToast({ open: true, msg: `Assigned nurse to ${data.updated_count ?? selectedIds.length} visit(s).`, tone: "success" });
+      setToast({ open: true, msg: `Assigned nurse to ${data.assigned_count ?? selectedIds.length} visit(s).`, tone: "success" });
       await loadData(sess.token);
     } catch (e: unknown) {
       setToast({ open: true, msg: e instanceof Error ? e.message : "Assignment failed", tone: "error" });
@@ -184,7 +220,7 @@ export default function AdminVisitsPage() {
               </div>
               <Button
                 variant="primary"
-                disabled={selectedIds.length === 0 || !assignNurseId}
+                disabled={selectedIds.length === 0 || !assignNurseId || assignBusy}
                 loading={assignBusy}
                 loadingText="Please wait..."
                 onClick={handleBulkAssign}
@@ -194,6 +230,41 @@ export default function AdminVisitsPage() {
               </Button>
             </div>
           )}
+          {conflictInfo ? (
+            <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">
+              <p className="font-semibold">{conflictInfo.message}</p>
+              {conflictInfo.patientName || conflictInfo.conflictingTime ? (
+                <p className="mt-1 text-rose-800">
+                  Conflict: {conflictInfo.patientName || "Existing patient"}
+                  {conflictInfo.conflictingDate ? ` · ${conflictInfo.conflictingDate}` : ""}
+                  {conflictInfo.conflictingTime ? ` at ${conflictInfo.conflictingTime}` : ""}
+                </p>
+              ) : null}
+              {conflictInfo.suggestedSlots.length > 0 ? (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-rose-700">
+                    Suggested free slots:
+                  </span>
+                  {conflictInfo.suggestedSlots.map((slot) => (
+                    <button
+                      key={slot}
+                      type="button"
+                      onClick={() =>
+                        setToast({
+                          open: true,
+                          msg: `Free slot ${slot} selected — reschedule the visit to ${slot} before assigning.`,
+                          tone: "info",
+                        })
+                      }
+                      className="rounded-full border border-rose-300 bg-white px-3 py-1 text-xs font-semibold text-rose-900 hover:bg-rose-100"
+                    >
+                      {slot}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </Card>
 
         {/* Filters & View Switch */}
@@ -216,6 +287,13 @@ export default function AdminVisitsPage() {
               >
                 <Calendar className="h-4 w-4" />
                 Week Calendar
+              </Button>
+              <Button
+                variant={viewMode === "overdue" ? "primary" : "secondary"}
+                size="sm"
+                onClick={() => setViewMode("overdue")}
+              >
+                Overdue Reports
               </Button>
             </div>
           }
@@ -280,6 +358,7 @@ export default function AdminVisitsPage() {
                     <th className="px-4 py-3">Date &amp; Time</th>
                     <th className="px-4 py-3">Nurse</th>
                     <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Priority &amp; History</th>
                     <th className="px-4 py-3">Report</th>
                   </tr>
                 </thead>
@@ -306,12 +385,132 @@ export default function AdminVisitsPage() {
                       </td>
                       <td className="px-4 py-3 text-slate-700">{v.nurse_name || "Unassigned"}</td>
                       <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant={v.priority === "CRITICAL" ? "primary" : "secondary"}
+                            disabled={prioBusyId !== null}
+                            onClick={async () => {
+                              const sess = getAdminSession();
+                              if (!sess || prioBusyId !== null) return;
+                              const nextPrio = v.priority === "CRITICAL" ? "NORMAL" : "CRITICAL";
+                              setPrioBusyId(v.id);
+                              try {
+                                const res = await fetch(`${API_URL}/visits/${v.id}/priority`, {
+                                  method: "PATCH",
+                                  headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
+                                  body: JSON.stringify({ priority: nextPrio }),
+                                });
+                                if (res.ok) {
+                                  const updated = await res.json();
+                                  setVisits((prev) => prev.map((x) => (x.id === v.id ? { ...x, priority: updated.priority } : x)));
+                                  setToast({ open: true, msg: `Visit #${v.id} set to ${updated.priority}`, tone: "success" });
+                                }
+                              } finally {
+                                setPrioBusyId(null);
+                              }
+                            }}
+                          >
+                            {v.priority === "CRITICAL" ? "CRITICAL" : "Normal"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setTimelineVisit(v)}
+                          >
+                            Timeline
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={async () => {
+                              const sess = getAdminSession();
+                              if (!sess) return;
+                              setHistoryVisit(v);
+                              const res = await fetch(`${API_URL}/admin/replacements`, {
+                                headers: { Authorization: `Bearer ${sess.token}` },
+                              });
+                              if (res.ok) {
+                                const d = await res.json();
+                                const items: AssignmentHistItem[] = [
+                                  ...(d.covered || []).map((x: Omit<AssignmentHistItem, "kind">) => ({ ...x, kind: "Covered" })),
+                                  ...(d.manually_reassigned || []).map((x: Omit<AssignmentHistItem, "kind">) => ({ ...x, kind: "Admin" })),
+                                ].filter((x) => x.visit_id === v.id);
+                                setHistoryByVisit((prev) => ({ ...prev, [v.id]: items }));
+                              }
+                            }}
+                          >
+                            History
+                          </Button>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
                         <StatusChip status={v.status} />
                         {v.status === "COMPLETED" && v.completed_at && (
                           <span className="ml-2 text-xs text-slate-500">
                             {new Date(v.completed_at).toLocaleDateString()}
                           </span>
                         )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant={v.priority === "CRITICAL" ? "primary" : "secondary"}
+                            disabled={prioBusyId !== null}
+                            onClick={async () => {
+                              const sess = getAdminSession();
+                              if (!sess || prioBusyId !== null) return;
+                              const nextPrio = v.priority === "CRITICAL" ? "NORMAL" : "CRITICAL";
+                              setPrioBusyId(v.id);
+                              try {
+                                const res = await fetch(`${API_URL}/visits/${v.id}/priority`, {
+                                  method: "PATCH",
+                                  headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
+                                  body: JSON.stringify({ priority: nextPrio }),
+                                });
+                                if (res.ok) {
+                                  const updated = await res.json();
+                                  setVisits((prev) => prev.map((x) => (x.id === v.id ? { ...x, priority: updated.priority } : x)));
+                                  setToast({ open: true, msg: `Visit #${v.id} set to ${updated.priority}`, tone: "success" });
+                                }
+                              } finally {
+                                setPrioBusyId(null);
+                              }
+                            }}
+                          >
+                            {v.priority === "CRITICAL" ? "CRITICAL" : "Normal"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setTimelineVisit(v)}
+                          >
+                            Timeline
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={async () => {
+                              const sess = getAdminSession();
+                              if (!sess) return;
+                              setHistoryVisit(v);
+                              const res = await fetch(`${API_URL}/admin/replacements`, {
+                                headers: { Authorization: `Bearer ${sess.token}` },
+                              });
+                              if (res.ok) {
+                                const d = await res.json();
+                                const items: AssignmentHistItem[] = [
+                                  ...(d.covered || []).map((x: Omit<AssignmentHistItem, "kind">) => ({ ...x, kind: "Covered" })),
+                                  ...(d.manually_reassigned || []).map((x: Omit<AssignmentHistItem, "kind">) => ({ ...x, kind: "Admin" })),
+                                ].filter((x) => x.visit_id === v.id);
+                                setHistoryByVisit((prev) => ({ ...prev, [v.id]: items }));
+                              }
+                            }}
+                          >
+                            History
+                          </Button>
+                        </div>
                       </td>
                       <td className="px-4 py-3">
                         {v.status === "COMPLETED" ? (
@@ -327,7 +526,7 @@ export default function AdminVisitsPage() {
                 </tbody>
               </table>
             </div>
-          ) : (
+          ) : viewMode === "calendar" ? (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-7">
               {weekDays.map((day) => {
                 const dayVisits = filtered.filter((v) => v.visit_date === day);
@@ -353,6 +552,59 @@ export default function AdminVisitsPage() {
                 );
               })}
             </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-sm text-slate-600">
+                  Visits past scheduled end or finish without a submitted report.
+                </p>
+                <Button
+                  size="sm"
+                  disabled={overdueBusy}
+                  onClick={async () => {
+                    const sess = getAdminSession();
+                    if (!sess || overdueBusy) return;
+                    setOverdueBusy(true);
+                    try {
+                      const r = await fetch(`${API_URL}/admin/jobs/check-overdue-reports`, {
+                        method: "POST",
+                        headers: { Authorization: `Bearer ${sess.token}` },
+                      });
+                      if (r.ok) {
+                        const d = await r.json();
+                        setToast({
+                          open: true,
+                          msg: `Checked overdue reports: ${d.nurse_reminders} nurse reminder(s), ${d.admin_alerts} admin alert(s).`,
+                          tone: "success",
+                        });
+                      }
+                    } finally {
+                      setOverdueBusy(false);
+                    }
+                  }}
+                >
+                  {overdueBusy ? "Checking..." : "Send Overdue Reminders"}
+                </Button>
+              </div>
+              {visits
+                .filter((v) => v.status !== "COMPLETED" && v.status !== "CANCELLED" && v.visit_date <= new Date().toISOString().slice(0, 10))
+                .map((ov) => (
+                  <div key={ov.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-sm">
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        Visit #{ov.id} · {ov.patient_name} ({ov.visit_date} {ov.visit_time})
+                      </div>
+                      <div className="text-xs text-slate-600">
+                        Nurse: {ov.nurse_name || "Unassigned"} · Status: {ov.status}
+                        {ov.finished_at ? ` · Finished ${new Date(ov.finished_at).toLocaleTimeString()}` : ""}
+                      </div>
+                    </div>
+                    <Button size="sm" variant="secondary" onClick={() => setTimelineVisit(ov)}>
+                      Timeline
+                    </Button>
+                  </div>
+                ))}
+            </div>
           )}
         </Card>
       </div>
@@ -361,6 +613,44 @@ export default function AdminVisitsPage() {
         {reportVisitId !== null && (
           <VisitReportCard visitId={reportVisitId} onClose={() => setReportVisitId(null)} />
         )}
+      </Modal>
+
+      <Modal
+        open={timelineVisit !== null}
+        onClose={() => setTimelineVisit(null)}
+        title={timelineVisit ? `Visit #${timelineVisit.id} Timeline` : "Timeline"}
+      >
+        {timelineVisit ? (
+          <div className="space-y-2 text-sm text-slate-700">
+            <div><span className="font-semibold">Scheduled:</span> {timelineVisit.visit_date} at {timelineVisit.visit_time}</div>
+            <div><span className="font-semibold">Arrived:</span> {timelineVisit.arrived_at ? new Date(timelineVisit.arrived_at).toLocaleString() : "Not recorded"}</div>
+            <div><span className="font-semibold">Finished:</span> {timelineVisit.finished_at ? new Date(timelineVisit.finished_at).toLocaleString() : "Not recorded"}</div>
+            <div><span className="font-semibold">Actual Duration:</span> {timelineVisit.actual_duration_minutes !== null && timelineVisit.actual_duration_minutes !== undefined ? `${timelineVisit.actual_duration_minutes} min` : "—"}</div>
+            <div><span className="font-semibold">Report / Completed:</span> {timelineVisit.completed_at ? new Date(timelineVisit.completed_at).toLocaleString() : "Pending"}</div>
+            <div><span className="font-semibold">Visit Total (fixed + approved extras):</span> ₹{timelineVisit.visit_total ?? 0}</div>
+          </div>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={historyVisit !== null}
+        onClose={() => setHistoryVisit(null)}
+        title={historyVisit ? `Assignment History · Visit #${historyVisit.id}` : "Assignment History"}
+      >
+        <div className="space-y-2 text-sm">
+          {historyVisit && (historyByVisit[historyVisit.id] || []).length === 0 ? (
+            <p className="text-slate-500">No cover or reassignment history recorded for this visit.</p>
+          ) : historyVisit ? (
+            (historyByVisit[historyVisit.id] || []).map((h) => (
+              <div key={h.id} className="rounded-lg border border-slate-200 p-3">
+                <div className="font-semibold text-slate-900">
+                  {h.kind}: {h.from_nurse ? nurses.find((n) => n.id === h.from_nurse)?.full_name || `Nurse #${h.from_nurse}` : "—"} → {h.to_nurse ? nurses.find((n) => n.id === h.to_nurse)?.full_name || `Nurse #${h.to_nurse}` : "—"}
+                </div>
+                <div className="text-xs text-slate-500 mt-0.5">{h.reason} · {new Date(h.at).toLocaleString()}</div>
+              </div>
+            ))
+          ) : null}
+        </div>
       </Modal>
 
       <Toast open={toast.open} tone={toast.tone} message={toast.msg} onClose={() => setToast((t) => ({ ...t, open: false }))} />

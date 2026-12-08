@@ -1,13 +1,12 @@
 """Single source of truth for vital-sign safe ranges (visual doctor alerts only; never diagnoses)."""
 
 VITALS_SAFE_RANGES: dict[str, dict] = {
-    "bp_systolic": {"label": "BP Systolic", "min": 90, "max": 160, "unit": "mmHg"},
-    "bp_diastolic": {"label": "BP Diastolic", "min": 60, "max": 100, "unit": "mmHg"},
-    "pulse": {"label": "Pulse", "min": 50, "max": 110, "unit": "bpm"},
-    "spo2": {"label": "Oxygen level (SpO2)", "min": 92, "max": 100, "unit": "%"},
-    "blood_sugar": {"label": "Blood sugar", "min": 70, "max": 250, "unit": "mg/dL"},
-    "temperature_f": {"label": "Body temperature", "min": 95.0, "max": 100.4, "unit": "°F"},
-    "temperature_c": {"label": "Body temperature", "min": 35.0, "max": 38.0, "unit": "°C"},
+    "bp_systolic": {"label": "BP Systolic", "min": 90, "max": 120, "unit": "mmHg"},
+    "bp_diastolic": {"label": "BP Diastolic", "min": 60, "max": 80, "unit": "mmHg"},
+    "pulse": {"label": "Pulse", "min": 60, "max": 100, "unit": "bpm"},
+    "spo2": {"label": "Oxygen level (SpO2)", "min": 95, "max": 100, "unit": "%"},
+    "temperature_f": {"label": "Body temperature", "min": 97.0, "max": 99.0, "unit": "°F"},
+    "temperature_c": {"label": "Body temperature", "min": 36.1, "max": 37.2, "unit": "°C"},
 }
 
 

@@ -4,7 +4,7 @@ import json
 
 from sqlalchemy.orm import Session
 
-from app.models import CareTemplate, Patient
+from app.models import CarePlan, CareTemplate, Patient
 
 DRAFT_NOTE = "Draft, to be reviewed by the clinical team."
 
@@ -257,6 +257,53 @@ def get_combined_form_for_patient(
             if field["key"] not in seen_keys:
                 seen_keys.add(field["key"])
                 combined.append(field)
+
+    # Also include any tests added by the doctor in the patient's latest APPROVED care plan
+    plan = (
+        db.query(CarePlan)
+        .filter(CarePlan.patient_id == patient.id, CarePlan.status == "APPROVED")
+        .order_by(CarePlan.id.desc())
+        .first()
+    )
+    if plan and plan.plan_json:
+        try:
+            pdata = json.loads(plan.plan_json)
+        except json.JSONDecodeError:
+            pdata = {}
+        plan_tests = pdata.get("tests") or []
+        if isinstance(plan_tests, list):
+            for idx, pt in enumerate(sorted(
+                [x for x in plan_tests if isinstance(x, dict)],
+                key=lambda x: (x.get("order", 999), str(x.get("key", ""))),
+            )):
+                tkey = str(pt.get("key") or "").strip()
+                if not tkey:
+                    continue
+                if tkey == "bp":
+                    for sub_field in (_BP_SYS, _BP_DIA):
+                        if sub_field["key"] not in seen_keys:
+                            seen_keys.add(sub_field["key"])
+                            combined.append({**sub_field, "section": "Care Plan Tests", "visibility": "shared"})
+                    continue
+                if tkey in seen_keys:
+                    continue
+                seen_keys.add(tkey)
+                ttype = str(pt.get("type") or "single").strip().lower()
+                ftype = "yes_no" if ttype == "yesno" else ("scale" if ttype == "scale" else "number")
+                field_obj: dict = {
+                    "key": tkey,
+                    "label": str(pt.get("label") or tkey).strip(),
+                    "type": ftype,
+                    "unit": str(pt.get("unit") or "").strip(),
+                    "required": False,
+                    "section": "Care Plan Tests",
+                    "visibility": "shared",
+                }
+                if ftype == "scale":
+                    field_obj["min"] = 0
+                    field_obj["max"] = int(pt.get("scaleMax") or 10)
+                combined.append(field_obj)
+
     return templates, combined, supplies
 
 

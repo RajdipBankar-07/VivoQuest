@@ -25,15 +25,21 @@ class TranslatorInterface(Protocol):
     def translate_to_english(self, text: str, source_lang: str) -> TranslationResult:
         ...
 
+    def translate_text(self, text: str, source_lang: str, target_lang: str = "en") -> TranslationResult:
+        ...
+
 
 class NoOpTranslator:
     """Fallback translator when no provider/key is configured."""
 
     def translate_to_english(self, text: str, source_lang: str) -> TranslationResult:
+        return self.translate_text(text, source_lang, "en")
+
+    def translate_text(self, text: str, source_lang: str, target_lang: str = "en") -> TranslationResult:
         clean = (text or "").strip()
         if not clean:
             return TranslationResult(translated_en=None, status="NONE")
-        if source_lang == "en":
+        if source_lang == target_lang:
             return TranslationResult(translated_en=clean, status="DONE")
         return TranslationResult(translated_en=None, status="NONE")
 
@@ -46,14 +52,17 @@ class GoogleTranslateProvider:
         self.api_url = api_url or "https://translation.googleapis.com/language/translate/v2"
 
     def translate_to_english(self, text: str, source_lang: str) -> TranslationResult:
+        return self.translate_text(text, source_lang, "en")
+
+    def translate_text(self, text: str, source_lang: str, target_lang: str = "en") -> TranslationResult:
         clean = (text or "").strip()
         if not clean:
             return TranslationResult(translated_en=None, status="NONE")
-        if source_lang == "en":
+        if source_lang == target_lang:
             return TranslationResult(translated_en=clean, status="DONE")
         try:
-            payload: dict[str, str] = {"q": clean, "target": "en", "format": "text"}
-            if source_lang in ("mr", "hi"):
+            payload: dict[str, str] = {"q": clean, "target": target_lang or "en", "format": "text"}
+            if source_lang and source_lang not in ("auto", "other"):
                 payload["source"] = source_lang
             resp = httpx.post(
                 self.api_url,

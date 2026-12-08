@@ -120,7 +120,7 @@ def find_nurse_conflict(
 
     cq = db.query(CareRequest).filter(
         CareRequest.assigned_nurse_id == nurse_id,
-        CareRequest.status == "ASSIGNED",
+        CareRequest.status.in_(["ASSIGNED", "confirmed"]),
     )
     if exclude_care_request_id is not None:
         cq = cq.filter(CareRequest.id != exclude_care_request_id)

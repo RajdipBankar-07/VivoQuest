@@ -12,7 +12,7 @@ from typing import Literal
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
@@ -47,6 +47,7 @@ from app.models import (
     CarePlan,
     CareRequest,
     CareTemplate,
+    CheckinEscalationConfig,
     ClinicalThresholdConfig,
     CoverRequest,
     DoctorNote,
@@ -216,6 +217,19 @@ def _ensure_patient_columns() -> None:
         ("visit_extra_items", "patient_update_note", "ALTER TABLE visit_extra_items ADD COLUMN IF NOT EXISTS patient_update_note TEXT NOT NULL DEFAULT ''"),
         ("visit_extra_items", "original_total", "ALTER TABLE visit_extra_items ADD COLUMN IF NOT EXISTS original_total INTEGER"),
         ("family_consents", "can_view_charges", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_charges BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("care_requests", "duration_value", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS duration_value INTEGER NOT NULL DEFAULT 2"),
+        ("care_requests", "duration_unit", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS duration_unit VARCHAR(16) NOT NULL DEFAULT 'hours'"),
+        ("care_requests", "hours_per_day", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS hours_per_day INTEGER"),
+        ("care_requests", "price_total", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS price_total INTEGER"),
+        ("care_requests", "price_per_day", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS price_per_day INTEGER"),
+        ("care_requests", "price_offered_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS price_offered_at TIMESTAMPTZ"),
+        ("care_requests", "price_reminder_sent_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS price_reminder_sent_at TIMESTAMPTZ"),
+        ("care_requests", "responded_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS responded_at TIMESTAMPTZ"),
+        ("care_requests", "decline_reason", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS decline_reason TEXT"),
+        ("care_requests", "confirmed_visit_ids_json", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS confirmed_visit_ids_json TEXT NOT NULL DEFAULT '[]'"),
+        ("patient_checkins", "translations_cache_json", "ALTER TABLE patient_checkins ADD COLUMN IF NOT EXISTS translations_cache_json TEXT NOT NULL DEFAULT '{}'"),
+        ("notification_preferences", "daily_checkin_reminder", "ALTER TABLE notification_preferences ADD COLUMN IF NOT EXISTS daily_checkin_reminder BOOLEAN NOT NULL DEFAULT TRUE"),
+        ("notification_preferences", "daily_checkin_reminder_time", "ALTER TABLE notification_preferences ADD COLUMN IF NOT EXISTS daily_checkin_reminder_time VARCHAR(8) NOT NULL DEFAULT '09:00'"),
     ]
     with engine.begin() as conn:
         existing_cols = {
@@ -984,6 +998,7 @@ class PlanContentRequest(BaseModel):
     medicines: list[dict]
     nutrition_advice: list[str]
     follow_up: dict
+    tests: list[dict] = Field(default_factory=list)
 
 
 class RejectPlanRequest(BaseModel):
@@ -3719,7 +3734,9 @@ def get_visit_report(
         care_pat = {}
 
     prev_payload = _get_previous_report_for_visit(db, visit, patient)
-    comparisons = build_vital_comparisons(db, payload, prev_payload)
+    comparisons = build_vital_comparisons(db, payload, prev_payload, patient=patient)
+    from app.metrics_service import build_visit_metrics
+    metrics = build_visit_metrics(db, patient, payload, prev_payload)
     submitter = db.query(User).filter(User.id == report.submitted_by).first() if report.submitted_by else None
     if submitter:
         payload["nurse_name"] = submitter.full_name
@@ -3768,6 +3785,7 @@ def get_visit_report(
             "extra_tests": extra_tests,
             "follow_up_date": fu_date,
             "comparisons": comparisons,
+            "metrics": metrics,
         },
         user.role.name,
     )
@@ -3835,7 +3853,9 @@ def get_visit_report_pdf(
         care_pat = {}
 
     prev_payload = _get_previous_report_for_visit(db, visit, patient)
-    comparisons = build_vital_comparisons(db, payload, prev_payload)
+    comparisons = build_vital_comparisons(db, payload, prev_payload, patient=patient)
+    from app.metrics_service import build_visit_metrics
+    metrics = build_visit_metrics(db, patient, payload, prev_payload)
     submitter = db.query(User).filter(User.id == report.submitted_by).first() if report.submitted_by else None
     if submitter:
         payload["nurse_name"] = submitter.full_name
@@ -3883,6 +3903,7 @@ def get_visit_report_pdf(
         photo_count=len(payload.get("photo_urls", [])),
         photo_blobs=photo_blobs,
         extra_tests=extra_tests,
+        metrics=metrics,
     )
 
     log_audit(
@@ -4055,9 +4076,11 @@ def get_patient_trends(
                 "unit": cfg.unit,
             }
 
+    from app.metrics_service import build_trends_metrics
     curr_rep = completed_reports[-1] if completed_reports else None
     prev_rep = completed_reports[-2] if len(completed_reports) >= 2 else None
-    comparisons = build_vital_comparisons(db, curr_rep, prev_rep) if curr_rep else []
+    comparisons = build_vital_comparisons(db, curr_rep, prev_rep, patient=patient) if curr_rep else []
+    trends_metrics = build_trends_metrics(db, patient, completed_reports)
     active_alerts = (
         db.query(HealthAlert)
         .filter(HealthAlert.patient_id == patient.id, HealthAlert.is_dismissed.is_(False))
@@ -4070,6 +4093,7 @@ def get_patient_trends(
         "points": points,
         "normal_ranges": normal_ranges,
         "comparisons": comparisons,
+        "metrics": trends_metrics,
         "summary_status": summary_status,
         "summary_text": summary_text,
     }
@@ -7177,7 +7201,7 @@ class PatientCheckinRequest(BaseModel):
     symptoms: list[str] = []
     note: str = ""
     original_text: str | None = None
-    original_lang: Literal["en", "mr", "hi", "other"] = "en"
+    original_lang: str = "en"
     input_method: Literal["TYPED", "VOICE"] = "TYPED"
     checkin_date: str | None = None
 
@@ -7185,11 +7209,29 @@ class PatientCheckinRequest(BaseModel):
 class CareRequestCreate(BaseModel):
     care_type: Literal["CHECKUP_VISIT", "FEW_HOURS", "FULL_DAY", "BED_CARE", "OTHER"]
     start_date: str
-    duration_text: str
+    duration_text: str = ""
+    duration_value: int | None = None
+    duration_unit: Literal["hours", "days"] | None = None
+    hours_per_day: int | None = None
     note: str = ""
     original_text: str | None = None
-    original_lang: Literal["en", "mr", "hi", "other"] = "en"
+    original_lang: str = "en"
     input_method: Literal["TYPED", "VOICE"] = "TYPED"
+
+
+class AdminOfferPriceRequest(BaseModel):
+    price_total: int
+    price_per_day: int | None = None
+    admin_message: str | None = None
+
+
+class AdminDeclineCareRequest(BaseModel):
+    reason: str
+
+
+class AdminAssignCareRequest(BaseModel):
+    assigned_nurse_id: int
+    admin_message: str | None = None
 
 
 class AdminCareRequestUpdate(BaseModel):
@@ -7205,13 +7247,76 @@ def _get_patient_for_user(db: Session, user: User) -> Patient:
     return patient
 
 
-def _serialize_checkin(row: PatientCheckin) -> dict:
+DEFAULT_ESCALATION_SYMPTOMS = [
+    {"symptom_key": "breathless", "label": "Breathless"},
+    {"symptom_key": "dizzy", "label": "Dizzy"},
+    {"symptom_key": "pain", "label": "Pain"},
+]
+
+
+def ensure_checkin_escalation_config(db: Session) -> list[CheckinEscalationConfig]:
+    existing = {r.symptom_key: r for r in db.query(CheckinEscalationConfig).all()}
+    created = False
+    for item in DEFAULT_ESCALATION_SYMPTOMS:
+        if item["symptom_key"] not in existing:
+            row = CheckinEscalationConfig(symptom_key=item["symptom_key"], label=item["label"], is_active=True)
+            db.add(row)
+            existing[item["symptom_key"]] = row
+            created = True
+    if created:
+        db.commit()
+    return [r for r in existing.values() if r.is_active]
+
+
+def _get_or_cache_translation(
+    db: Session | None,
+    row: PatientCheckin,
+    target_lang: str,
+) -> tuple[str | None, str]:
+    orig = (row.original_text or row.note or "").strip()
+    orig_lang = (row.original_lang or "en").strip().lower()
+    tlang = (target_lang or "en").strip().lower()
+    if not orig:
+        return None, "NONE"
+    if tlang == orig_lang:
+        return orig, "DONE"
+    try:
+        cache: dict[str, str] = json.loads(row.translations_cache_json or "{}")
+    except json.JSONDecodeError:
+        cache = {}
+    if tlang == "en" and row.translated_en:
+        cache["en"] = row.translated_en
+    if tlang in cache and cache[tlang]:
+        return cache[tlang], "DONE"
+    tr = get_translator().translate_text(orig, orig_lang, tlang)
+    if tr.translated_en and db is not None:
+        cache[tlang] = tr.translated_en
+        row.translations_cache_json = json.dumps(cache)
+        if tlang == "en":
+            row.translated_en = tr.translated_en
+        db.commit()
+    return tr.translated_en, tr.status
+
+
+def _serialize_checkin(
+    row: PatientCheckin,
+    *,
+    target_lang: str | None = None,
+    db: Session | None = None,
+) -> dict:
     advice_msg = (
-        "Please contact your doctor for medical advice. VivoQuest does not diagnose conditions."
+        "Your nurse has been notified. If this is an emergency, contact your hospital or local emergency services."
         if row.alert_level == "ADVISE_DOCTOR"
         else None
     )
     orig = row.original_text or row.note
+    orig_lang = row.original_lang or "en"
+    tlang = (target_lang or "en").strip().lower()
+    translated_text = row.translated_en
+    t_status = row.translation_status or "NONE"
+    if target_lang:
+        translated_text, t_status = _get_or_cache_translation(db, row, tlang)
+
     return {
         "id": row.id,
         "patient_id": row.patient_id,
@@ -7220,11 +7325,14 @@ def _serialize_checkin(row: PatientCheckin) -> dict:
         "symptoms": list(row.symptoms or []),
         "note": row.note,
         "original_text": orig,
-        "original_lang": row.original_lang or "en",
+        "original_lang": orig_lang,
         "translated_en": row.translated_en,
-        "translation_status": row.translation_status or "NONE",
+        "translated_text": translated_text,
+        "translated_lang": tlang,
+        "translation_status": t_status,
         "input_method": row.input_method,
         "alert_level": row.alert_level,
+        "escalated": row.alert_level == "ADVISE_DOCTOR",
         "alert_keywords": list(row.alert_keywords or []),
         "advice_message": advice_msg,
         "created_at": row.created_at.isoformat() if row.created_at else None,
@@ -7232,7 +7340,13 @@ def _serialize_checkin(row: PatientCheckin) -> dict:
     }
 
 
-def _list_checkins_for_patient(db: Session, patient_id: int, days: int) -> list[dict]:
+def _list_checkins_for_patient(
+    db: Session,
+    patient_id: int,
+    days: int,
+    *,
+    target_lang: str | None = None,
+) -> list[dict]:
     clamped_days = max(1, min(days, 90))
     cutoff_date = (datetime.now(timezone.utc).date() - timedelta(days=clamped_days - 1)).isoformat()
     rows = (
@@ -7241,18 +7355,110 @@ def _list_checkins_for_patient(db: Session, patient_id: int, days: int) -> list[
         .order_by(PatientCheckin.checkin_date.desc(), PatientCheckin.id.desc())
         .all()
     )
-    return [_serialize_checkin(r) for r in rows]
+    return [_serialize_checkin(r, target_lang=target_lang, db=db) for r in rows]
 
 
-def _serialize_care_request(db: Session, row: CareRequest) -> dict:
+_PRICE_VISIBLE_STATUSES = {
+    "price_offered",
+    "patient_agreed",
+    "confirmed",
+    "patient_declined",
+    "expired",
+    "ASSIGNED",
+}
+
+
+def _detect_lang_from_text(text: str, hint: str = "en") -> str:
+    clean = (text or "").strip()
+    h = (hint or "").strip().lower()
+    if h and h not in ("auto", "other"):
+        return h[:16]
+    if any("\u0900" <= ch <= "\u097f" for ch in clean):
+        return "mr"
+    if any("\u0980" <= ch <= "\u09ff" for ch in clean):
+        return "bn"
+    if any("\u0a80" <= ch <= "\u0aff" for ch in clean):
+        return "gu"
+    if any("\u0b80" <= ch <= "\u0bff" for ch in clean):
+        return "ta"
+    if any("\u0c00" <= ch <= "\u0c7f" for ch in clean):
+        return "te"
+    if any("\u0c80" <= ch <= "\u0cff" for ch in clean):
+        return "kn"
+    if any("\u0d00" <= ch <= "\u0d7f" for ch in clean):
+        return "ml"
+    return "en"
+
+
+def _notify_patient_and_family_care_request(db: Session, patient_id: int, text_msg: str) -> None:
+    pat = db.query(Patient).filter(Patient.id == patient_id).first()
+    if pat and pat.patient_user_id:
+        _notify(db, pat.patient_user_id, text_msg)
+    consents = (
+        db.query(FamilyConsent)
+        .filter(FamilyConsent.patient_id == patient_id, FamilyConsent.is_active.is_(True))
+        .all()
+    )
+    for c in consents:
+        _notify(db, c.family_user_id, text_msg)
+
+
+def _sync_care_request_reminders_and_expiry(db: Session, now: datetime | None = None) -> None:
+    """Send 24h reminder once and mark 48h unanswered price offers as expired."""
+    cur_now = now or datetime.now(timezone.utc)
+    rows = db.query(CareRequest).filter(CareRequest.status == "price_offered").all()
+    changed = False
+    for row in rows:
+        offered_at = row.price_offered_at
+        if not offered_at:
+            continue
+        if offered_at.tzinfo is None:
+            offered_at = offered_at.replace(tzinfo=timezone.utc)
+        expire_at = offered_at + timedelta(hours=settings.care_request_expire_hours)
+        remind_at = offered_at + timedelta(hours=settings.care_request_reminder_hours)
+        if cur_now >= expire_at:
+            row.status = "expired"
+            row.updated_at = cur_now
+            _notify_patient_and_family_care_request(
+                db,
+                row.patient_id,
+                f"Your extra care request #{row.id} has expired because no reply was received within {settings.care_request_expire_hours} hours.",
+            )
+            _notify_admins(db, f"Extra care request #{row.id} expired after {settings.care_request_expire_hours}h with no patient reply.")
+            changed = True
+        elif cur_now >= remind_at and row.price_reminder_sent_at is None:
+            row.price_reminder_sent_at = cur_now
+            row.updated_at = cur_now
+            _notify_patient_and_family_care_request(
+                db,
+                row.patient_id,
+                "Your extra care price is ready. Tap to review.",
+            )
+            changed = True
+    if changed:
+        db.commit()
+
+
+def _serialize_care_request(db: Session, row: CareRequest, *, include_price: bool = True, can_act: bool = True) -> dict:
     nurse = db.query(User).filter(User.id == row.assigned_nurse_id).first() if row.assigned_nurse_id else None
+    pat = db.query(Patient).filter(Patient.id == row.patient_id).first()
+    pat_user = db.query(User).filter(User.id == pat.patient_user_id).first() if pat and pat.patient_user_id else None
     orig = row.original_text or row.note
+    show_price = include_price and (row.status in _PRICE_VISIBLE_STATUSES)
+    try:
+        visit_ids = json.loads(row.confirmed_visit_ids_json or "[]")
+    except json.JSONDecodeError:
+        visit_ids = []
     return {
         "id": row.id,
         "patient_id": row.patient_id,
+        "patient_name": pat_user.full_name if pat_user else f"Patient #{row.patient_id}",
         "care_type": row.care_type,
         "start_date": row.start_date,
         "duration_text": row.duration_text,
+        "duration_value": row.duration_value,
+        "duration_unit": row.duration_unit,
+        "hours_per_day": row.hours_per_day,
         "note": row.note,
         "original_text": orig,
         "original_lang": row.original_lang or "en",
@@ -7260,9 +7466,16 @@ def _serialize_care_request(db: Session, row: CareRequest) -> dict:
         "translation_status": row.translation_status or "NONE",
         "input_method": row.input_method or "TYPED",
         "status": row.status,
+        "price_total": row.price_total if show_price else None,
+        "price_per_day": row.price_per_day if show_price else None,
+        "price_offered_at": row.price_offered_at.isoformat() if (show_price and row.price_offered_at) else None,
+        "responded_at": row.responded_at.isoformat() if row.responded_at else None,
+        "decline_reason": row.decline_reason,
+        "confirmed_visit_ids": visit_ids,
         "assigned_nurse_id": row.assigned_nurse_id,
         "assigned_nurse_name": nurse.full_name if nurse else None,
         "admin_message": row.admin_message,
+        "can_act": can_act,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
@@ -7279,6 +7492,92 @@ def _notify_admins(db: Session, text_msg: str) -> None:
         _notify(db, adm.id, text_msg)
 
 
+@app.get("/checkin-escalation-config")
+def get_checkin_escalation_config(
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return active check-in escalation symptom keys."""
+    rows = ensure_checkin_escalation_config(db)
+    return [{"symptom_key": r.symptom_key, "label": r.label, "is_active": r.is_active} for r in rows]
+
+
+class EscalationConfigUpdateBody(BaseModel):
+    symptoms: list[dict]
+
+
+@app.put("/checkin-escalation-config")
+def update_checkin_escalation_config(
+    body: EscalationConfigUpdateBody,
+    user: User = Depends(require_roles("doctor", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Doctor/admin: configure which check-in symptoms trigger immediate escalation."""
+    ensure_checkin_escalation_config(db)
+    for item in body.symptoms:
+        skey = str(item.get("symptom_key") or "").strip().lower()
+        if not skey:
+            continue
+        row = db.query(CheckinEscalationConfig).filter(CheckinEscalationConfig.symptom_key == skey).first()
+        if row:
+            if "label" in item and item["label"]:
+                row.label = str(item["label"]).strip()
+            if "is_active" in item:
+                row.is_active = bool(item["is_active"])
+            row.updated_by = user.id
+        else:
+            db.add(
+                CheckinEscalationConfig(
+                    symptom_key=skey,
+                    label=str(item.get("label") or skey).strip(),
+                    is_active=bool(item.get("is_active", True)),
+                    updated_by=user.id,
+                )
+            )
+    db.commit()
+    rows = db.query(CheckinEscalationConfig).filter(CheckinEscalationConfig.is_active.is_(True)).all()
+    return [{"symptom_key": r.symptom_key, "label": r.label, "is_active": r.is_active} for r in rows]
+
+
+def sync_daily_checkin_reminder(db: Session, patient: Patient, user: User, now_local: datetime | None = None) -> bool:
+    """Send at most one daily 9:00 AM check-in reminder if enabled and patient has not checked in today."""
+    now = now_local or datetime.now(CLINIC_TZ)
+    pref = db.query(NotificationPreference).filter(NotificationPreference.user_id == user.id).first()
+    if pref and not pref.daily_checkin_reminder:
+        return False
+    rem_time = (pref.daily_checkin_reminder_time if pref else "09:00") or "09:00"
+    try:
+        hh, mm = [int(x) for x in rem_time.split(":", 1)]
+    except ValueError:
+        hh, mm = 9, 0
+    if (now.hour, now.minute) < (hh, mm):
+        return False
+    today_str = now.date().isoformat()
+    already_checked_in = (
+        db.query(PatientCheckin.id)
+        .filter(PatientCheckin.patient_id == patient.id, PatientCheckin.checkin_date == today_str)
+        .first()
+    )
+    if already_checked_in:
+        return False
+    msg = "Good morning! How are you feeling today? Tap to check in."
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    already_sent = (
+        db.query(Notification.id)
+        .filter(
+            Notification.user_id == user.id,
+            Notification.text == msg,
+            Notification.created_at >= day_start,
+        )
+        .first()
+    )
+    if already_sent:
+        return False
+    _notify(db, user.id, msg)
+    db.commit()
+    return True
+
+
 @app.post("/patient/checkins")
 def upsert_patient_checkin(
     body: PatientCheckinRequest,
@@ -7286,7 +7585,7 @@ def upsert_patient_checkin(
     user: User = Depends(require_roles("patient")),
     db: Session = Depends(get_db),
 ):
-    """Patient-only: create or update today's daily check-in with keyword triage."""
+    """Patient-only: create or update today's daily check-in with configurable escalation & translation."""
     patient = _get_patient_for_user(db, user)
     if body.checkin_date:
         try:
@@ -7295,16 +7594,26 @@ def upsert_patient_checkin(
             raise HTTPException(status_code=400, detail="checkin_date must be YYYY-MM-DD")
         target_date = body.checkin_date
     else:
-        target_date = datetime.now(timezone.utc).date().isoformat()
+        target_date = datetime.now(CLINIC_TZ).date().isoformat()
 
     clean_symptoms = [s.strip() for s in body.symptoms if s and s.strip()]
     clean_orig = (body.original_text if body.original_text is not None else body.note or "").strip()
     clean_note = (body.note or clean_orig).strip()
+    detected_lang = _detect_lang_from_text(clean_orig, body.original_lang)
 
-    tr = get_translator().translate_to_english(clean_orig, body.original_lang)
+    tr = get_translator().translate_to_english(clean_orig, detected_lang)
     combined_for_keywords = " ".join(p for p in [clean_orig, tr.translated_en or ""] if p)
     matched = detect_checkin_keywords(combined_for_keywords, clean_symptoms)
-    alert_level = "ADVISE_DOCTOR" if matched else "NONE"
+
+    escalation_rows = ensure_checkin_escalation_config(db)
+    escalation_keys = {r.symptom_key.lower() for r in escalation_rows}
+    symptom_escalated = any(s.strip().lower() in escalation_keys for s in clean_symptoms)
+    is_escalated = body.mood == "NOT_WELL" or symptom_escalated or bool(matched)
+    alert_level = "ADVISE_DOCTOR" if is_escalated else "NONE"
+
+    cache_init: dict[str, str] = {}
+    if tr.translated_en:
+        cache_init["en"] = tr.translated_en
 
     row = (
         db.query(PatientCheckin)
@@ -7317,8 +7626,9 @@ def upsert_patient_checkin(
         row.note = clean_note
         row.input_method = body.input_method
         row.original_text = clean_orig
-        row.original_lang = body.original_lang
+        row.original_lang = detected_lang
         row.translated_en = tr.translated_en
+        row.translations_cache_json = json.dumps(cache_init)
         row.translation_status = tr.status
         row.alert_level = alert_level
         row.alert_keywords = matched
@@ -7332,8 +7642,9 @@ def upsert_patient_checkin(
             note=clean_note,
             input_method=body.input_method,
             original_text=clean_orig,
-            original_lang=body.original_lang,
+            original_lang=detected_lang,
             translated_en=tr.translated_en,
+            translations_cache_json=json.dumps(cache_init),
             translation_status=tr.status,
             alert_level=alert_level,
             alert_keywords=matched,
@@ -7342,10 +7653,54 @@ def upsert_patient_checkin(
 
     db.flush()
 
-    if alert_level == "ADVISE_DOCTOR" and patient.assigned_nurse_id:
-        reported_items = clean_symptoms if clean_symptoms else matched
-        summary = ", ".join(reported_items[:5]) if reported_items else ", ".join(matched)
-        _notify(db, patient.assigned_nurse_id, f"Patient reported: {summary}")
+    if is_escalated:
+        mood_label = "Not well" if body.mood == "NOT_WELL" else ("Okay" if body.mood == "OKAY" else "Good")
+        parts = [mood_label] + [s for s in clean_symptoms if s]
+        summary_str = " · ".join(parts)
+        time_str = datetime.now(CLINIC_TZ).strftime("%H:%M")
+
+        # Notify assigned nurse (translated to nurse's app language)
+        if patient.assigned_nurse_id:
+            nurse_user = db.query(User).filter(User.id == patient.assigned_nurse_id).first()
+            n_lang = (nurse_user.preferred_language if nurse_user else None) or "en"
+            n_text, _ = _get_or_cache_translation(db, row, n_lang)
+            note_part = f" — {n_text or clean_orig}" if (n_text or clean_orig) else ""
+            _notify(db, patient.assigned_nurse_id, f"Patient reported: {summary_str} ({time_str}){note_part}")
+
+        # Notify doctor(s) linked to patient's care plan or notes
+        doc_ids: set[int] = set()
+        for cp in db.query(CarePlan).filter(CarePlan.patient_id == patient.id, CarePlan.reviewed_by.isnot(None)).all():
+            if cp.reviewed_by:
+                doc_ids.add(cp.reviewed_by)
+        for dn in db.query(DoctorNote).filter(DoctorNote.patient_id == patient.id).all():
+            doc_ids.add(dn.doctor_id)
+        for did in doc_ids:
+            doc_user = db.query(User).filter(User.id == did).first()
+            d_lang = (doc_user.preferred_language if doc_user else None) or "en"
+            d_text, _ = _get_or_cache_translation(db, row, d_lang)
+            note_part = f" — {d_text or clean_orig}" if (d_text or clean_orig) else ""
+            _notify(db, did, f"Patient reported: {summary_str} ({time_str}){note_part}")
+
+        # Also create HealthAlert
+        existing_ha = (
+            db.query(HealthAlert)
+            .filter(HealthAlert.patient_id == patient.id, HealthAlert.source_ref == f"checkin:{row.id}")
+            .first()
+        )
+        if not existing_ha:
+            db.add(
+                HealthAlert(
+                    patient_id=patient.id,
+                    alert_type="checkin_escalation",
+                    category="health",
+                    priority="urgent",
+                    title=f"Patient reported: {summary_str}",
+                    message=tr.translated_en or clean_orig or f"Patient reported {summary_str}.",
+                    details_json=json.dumps({"checkin_id": row.id, "mood": body.mood, "symptoms": clean_symptoms}),
+                    source_ref=f"checkin:{row.id}",
+                    is_critical=True,
+                )
+            )
 
     db.commit()
     db.refresh(row)
@@ -7358,7 +7713,7 @@ def upsert_patient_checkin(
         details=f"date={target_date}, mood={body.mood}, alert_level={alert_level}",
         ip_address=request.client.host if request.client else "",
     )
-    return _serialize_checkin(row)
+    return _serialize_checkin(row, target_lang=user.preferred_language or "en", db=db)
 
 
 @app.get("/patient/checkins")
@@ -7369,33 +7724,36 @@ def get_my_checkins(
 ):
     """Patient-only: list own daily check-ins for the last N days."""
     patient = _get_patient_for_user(db, user)
-    return _list_checkins_for_patient(db, patient.id, days)
+    sync_daily_checkin_reminder(db, patient, user)
+    return _list_checkins_for_patient(db, patient.id, days, target_lang=user.preferred_language or "en")
 
 
 @app.get("/nurse/patients/{patient_id}/checkins")
 def nurse_get_patient_checkins(
     patient_id: int,
     days: int = 14,
+    target_lang: str | None = None,
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
-    """Nurse-only (assigned nurse): list daily check-ins for an assigned patient."""
+    """Nurse-only (assigned nurse): list daily check-ins translated to nurse's language."""
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
     if not _nurse_has_active_patient_access(db, user.id, patient.id):
         raise HTTPException(status_code=403, detail="Access denied")
-    return _list_checkins_for_patient(db, patient.id, days)
+    return _list_checkins_for_patient(db, patient.id, days, target_lang=target_lang or user.preferred_language or "en")
 
 
 @app.get("/doctor/patients/{patient_id}/checkins")
 def doctor_get_patient_checkins(
     patient_id: int,
     days: int = 14,
+    target_lang: str | None = None,
     user: User = Depends(require_roles("doctor")),
     db: Session = Depends(get_db),
 ):
-    """Doctor-only (assigned doctor): list daily check-ins for an assigned patient."""
+    """Doctor-only (assigned doctor): list daily check-ins translated to doctor's language."""
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -7413,7 +7771,28 @@ def doctor_get_patient_checkins(
     )
     if not is_plan_reviewer and not has_doc_note:
         raise HTTPException(status_code=403, detail="Access denied")
-    return _list_checkins_for_patient(db, patient.id, days)
+    return _list_checkins_for_patient(db, patient.id, days, target_lang=target_lang or user.preferred_language or "en")
+
+
+def _create_visits_for_care_request(db: Session, row: CareRequest, nurse: User) -> list[int]:
+    """Create normal Visit row(s) in the Visits tab when an extra care request is confirmed."""
+    start_d = date.fromisoformat(row.start_date)
+    num_days = row.duration_value if row.duration_unit == "days" and row.duration_value >= 1 else 1
+    visit_time = "09:00 AM" if row.duration_unit == "days" else "10:00 AM"
+    visit_ids: list[int] = []
+    for offset in range(num_days):
+        vdate = (start_d + timedelta(days=offset)).isoformat()
+        v = Visit(
+            patient_id=row.patient_id,
+            nurse_id=nurse.id,
+            visit_date=vdate,
+            visit_time=visit_time,
+            status="CONFIRMED",
+        )
+        db.add(v)
+        db.flush()
+        visit_ids.append(v.id)
+    return visit_ids
 
 
 @app.post("/patient/care-requests", status_code=status.HTTP_201_CREATED)
@@ -7433,35 +7812,64 @@ def create_care_request(
     if parsed_start < tomorrow_local:
         raise HTTPException(
             status_code=422,
-            detail=f"start_date must be tomorrow ({tomorrow_local.isoformat()}) or a future date",
+            detail="Requests need at least 1 day's notice. Care cannot start today.",
         )
-    duration_clean = (body.duration_text or "").strip()
-    if not duration_clean:
-        raise HTTPException(status_code=422, detail="duration_text is required")
+
+    if body.duration_value is not None and body.duration_unit is not None:
+        if body.duration_value < 1:
+            raise HTTPException(status_code=422, detail="duration_value must be at least 1")
+        dur_val = body.duration_value
+        dur_unit = body.duration_unit
+        hpd = body.hours_per_day
+        if dur_unit == "days":
+            if hpd is not None and hpd not in (4, 8, 12, 24):
+                raise HTTPException(status_code=422, detail="hours_per_day must be 4, 8, 12, or 24")
+            hpd = hpd or 8
+            unit_lbl = "day" if dur_val == 1 else "days"
+            duration_clean = f"{dur_val} {unit_lbl} · {hpd} hrs/day"
+        else:
+            hpd = None
+            unit_lbl = "hour" if dur_val == 1 else "hours"
+            duration_clean = f"{dur_val} {unit_lbl}"
+    else:
+        duration_clean = (body.duration_text or "").strip()
+        if not duration_clean:
+            raise HTTPException(status_code=422, detail="Duration is required")
+        parts = duration_clean.lower().split()
+        dur_val = int(parts[0]) if parts and parts[0].isdigit() else 2
+        dur_unit = "days" if "day" in duration_clean.lower() else "hours"
+        hpd = 8 if dur_unit == "days" else None
 
     clean_orig = (body.original_text if body.original_text is not None else body.note or "").strip()
     clean_note = (body.note or clean_orig).strip()
-    tr = get_translator().translate_to_english(clean_orig, body.original_lang)
+    if len(clean_note) < 10:
+        raise HTTPException(status_code=422, detail="Please describe what help is needed (minimum 10 characters).")
+
+    detected_lang = _detect_lang_from_text(clean_orig, body.original_lang)
+    tr = get_translator().translate_to_english(clean_orig, detected_lang)
 
     row = CareRequest(
         patient_id=patient.id,
         care_type=body.care_type,
         start_date=body.start_date,
         duration_text=duration_clean,
+        duration_value=dur_val,
+        duration_unit=dur_unit,
+        hours_per_day=hpd,
         note=clean_note,
         input_method=body.input_method,
         original_text=clean_orig,
-        original_lang=body.original_lang,
+        original_lang=detected_lang,
         translated_en=tr.translated_en,
         translation_status=tr.status,
-        status="REQUESTED",
+        status="sent",
     )
     db.add(row)
     db.flush()
 
     _notify_admins(
         db,
-        f"New extra care request #{row.id} ({row.care_type}, start {row.start_date}) from {user.full_name}.",
+        f"New extra care request #{row.id} ({row.care_type}, start {row.start_date}, {row.duration_text}) from {user.full_name}.",
     )
     db.commit()
     db.refresh(row)
@@ -7479,18 +7887,112 @@ def create_care_request(
 
 @app.get("/patient/care-requests")
 def list_my_care_requests(
-    user: User = Depends(require_roles("patient")),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Patient-only: list own extra care requests."""
-    patient = _get_patient_for_user(db, user)
+    """Patient or permitted family (read-only): list extra care requests."""
+    _sync_care_request_reminders_and_expiry(db)
+    if user.role.name == "patient":
+        patient = _get_patient_for_user(db, user)
+        can_act = True
+    else:
+        consent = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .first()
+        )
+        if not consent:
+            raise HTTPException(status_code=403, detail="Family access has been revoked or not granted")
+        patient = db.query(Patient).filter(Patient.id == consent.patient_id).first()
+        if not patient:
+            raise HTTPException(status_code=404, detail="Patient not found")
+        can_act = False
+
     rows = (
         db.query(CareRequest)
         .filter(CareRequest.patient_id == patient.id)
         .order_by(CareRequest.id.desc())
         .all()
     )
-    return [_serialize_care_request(db, r) for r in rows]
+    return [_serialize_care_request(db, r, can_act=can_act) for r in rows]
+
+
+@app.post("/patient/care-requests/{request_id}/agree")
+def patient_agree_care_request(
+    request_id: int,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: agree to the admin's offered price."""
+    patient = _get_patient_for_user(db, user)
+    row = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    if row.patient_id != patient.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    if row.status != "price_offered":
+        raise HTTPException(status_code=400, detail="Only price_offered requests can be agreed to")
+
+    now = datetime.now(timezone.utc)
+    row.status = "patient_agreed"
+    row.responded_at = now
+    row.updated_at = now
+    _notify_admins(
+        db,
+        f"Patient {user.full_name} agreed to ₹{row.price_total} for extra care request #{row.id}. Please assign a care provider.",
+    )
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db,
+        action="care_request_agreed",
+        user_id=user.id,
+        resource=f"care_request:{row.id}",
+        details=f"patient_id={patient.id}, price_total={row.price_total}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_care_request(db, row)
+
+
+@app.post("/patient/care-requests/{request_id}/decline")
+def patient_decline_care_request(
+    request_id: int,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: decline the admin's offered price."""
+    patient = _get_patient_for_user(db, user)
+    row = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    if row.patient_id != patient.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    if row.status != "price_offered":
+        raise HTTPException(status_code=400, detail="Only price_offered requests can be declined")
+
+    now = datetime.now(timezone.utc)
+    row.status = "patient_declined"
+    row.responded_at = now
+    row.updated_at = now
+    _notify_admins(
+        db,
+        f"Patient {user.full_name} declined the price for extra care request #{row.id}.",
+    )
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db,
+        action="care_request_declined",
+        user_id=user.id,
+        resource=f"care_request:{row.id}",
+        details=f"patient_id={patient.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_care_request(db, row)
 
 
 @app.patch("/patient/care-requests/{request_id}/cancel")
@@ -7500,17 +8002,17 @@ def cancel_my_care_request(
     user: User = Depends(require_roles("patient")),
     db: Session = Depends(get_db),
 ):
-    """Patient-only: cancel own care request while status is REQUESTED."""
+    """Patient-only: cancel own care request before confirmation."""
     patient = _get_patient_for_user(db, user)
     row = db.query(CareRequest).filter(CareRequest.id == request_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Care request not found")
     if row.patient_id != patient.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if row.status != "REQUESTED":
-        raise HTTPException(status_code=400, detail="Only REQUESTED care requests can be cancelled")
+    if row.status not in ("sent", "admin_reviewing", "price_offered", "REQUESTED"):
+        raise HTTPException(status_code=400, detail="This care request cannot be cancelled")
 
-    row.status = "CANCELLED"
+    row.status = "cancelled"
     row.updated_at = datetime.now(timezone.utc)
     _notify_admins(db, f"Care request #{row.id} was cancelled by {user.full_name}.")
     db.commit()
@@ -7533,8 +8035,190 @@ def admin_list_care_requests(
     db: Session = Depends(get_db),
 ):
     """Admin-only: list all extra care requests."""
+    _sync_care_request_reminders_and_expiry(db)
     rows = db.query(CareRequest).order_by(CareRequest.id.desc()).all()
     return [_serialize_care_request(db, r) for r in rows]
+
+
+@app.post("/admin/care-requests/{request_id}/review")
+def admin_mark_care_request_reviewing(
+    request_id: int,
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    row = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    if row.status in ("sent", "REQUESTED"):
+        row.status = "admin_reviewing"
+        row.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(row)
+    return _serialize_care_request(db, row)
+
+
+@app.post("/admin/care-requests/{request_id}/offer-price")
+def admin_offer_care_request_price(
+    request_id: int,
+    body: AdminOfferPriceRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: send a price offer to the patient (before any provider is assigned)."""
+    row = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    if row.status not in ("sent", "admin_reviewing", "REQUESTED"):
+        raise HTTPException(status_code=400, detail=f"Cannot offer price for request in status {row.status}")
+    if body.price_total <= 0:
+        raise HTTPException(status_code=422, detail="price_total must be greater than 0")
+
+    now = datetime.now(timezone.utc)
+    row.price_total = body.price_total
+    row.price_per_day = body.price_per_day
+    row.admin_message = (body.admin_message or "").strip() or None
+    row.price_offered_at = now
+    row.price_reminder_sent_at = None
+    row.status = "price_offered"
+    row.assigned_nurse_id = None
+    row.updated_at = now
+
+    _notify_patient_and_family_care_request(
+        db,
+        row.patient_id,
+        "Your extra care price is ready. Tap to review.",
+    )
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db,
+        action="care_request_price_offered",
+        user_id=admin.id,
+        resource=f"care_request:{row.id}",
+        details=f"price_total={body.price_total}, price_per_day={body.price_per_day}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_care_request(db, row)
+
+
+@app.post("/admin/care-requests/{request_id}/decline")
+def admin_decline_care_request(
+    request_id: int,
+    body: AdminDeclineCareRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: decline a care request with a reason."""
+    row = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    if row.status in ("confirmed", "cancelled", "patient_declined", "admin_declined"):
+        raise HTTPException(status_code=400, detail=f"Cannot decline request in status {row.status}")
+    reason = (body.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=422, detail="Decline reason is required")
+
+    now = datetime.now(timezone.utc)
+    row.status = "admin_declined"
+    row.decline_reason = reason
+    row.admin_message = reason
+    row.assigned_nurse_id = None
+    row.updated_at = now
+
+    _notify_patient_and_family_care_request(
+        db,
+        row.patient_id,
+        f"Update on your extra care request #{row.id}: {reason}",
+    )
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db,
+        action="care_request_admin_declined",
+        user_id=admin.id,
+        resource=f"care_request:{row.id}",
+        details=f"reason={reason}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_care_request(db, row)
+
+
+@app.post("/admin/care-requests/{request_id}/assign")
+def admin_assign_care_request(
+    request_id: int,
+    body: AdminAssignCareRequest,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: assign care provider ONLY after patient has agreed to the price, and schedule Visit(s)."""
+    row = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    if row.status != "patient_agreed":
+        raise HTTPException(
+            status_code=400,
+            detail="Care provider can only be assigned after the patient agrees to the price",
+        )
+
+    nurse = (
+        db.query(User)
+        .options(joinedload(User.role))
+        .filter(User.id == body.assigned_nurse_id, User.is_active.is_(True))
+        .first()
+    )
+    if not nurse or nurse.role.name != "nurse":
+        raise HTTPException(status_code=400, detail="assigned_nurse_id must be an active nurse")
+
+    acquire_nurse_lock(db, nurse.id)
+    r_start, r_end_buf = compute_care_request_window_utc(row)
+    cv, cr = find_nurse_conflict(db, nurse.id, r_start, r_end_buf, exclude_care_request_id=row.id)
+    if cv or cr:
+        raise_nurse_conflict_409(
+            db,
+            "admin",
+            nurse.id,
+            row.start_date,
+            conflict_visit=cv,
+            conflict_care_req=cr,
+        )
+    raise_if_nurse_unavailable(db, nurse.id, r_start, r_end_buf, "admin", row.start_date)
+
+    now = datetime.now(timezone.utc)
+    visit_ids = _create_visits_for_care_request(db, row, nurse)
+    row.status = "confirmed"
+    row.assigned_nurse_id = nurse.id
+    if body.admin_message:
+        row.admin_message = body.admin_message.strip()
+    row.confirmed_visit_ids_json = json.dumps(visit_ids)
+    row.updated_at = now
+
+    _notify_patient_and_family_care_request(
+        db,
+        row.patient_id,
+        f"Your extra care request #{row.id} is confirmed with Nurse {nurse.full_name} starting {row.start_date}.",
+    )
+    _notify(
+        db,
+        nurse.id,
+        f"You have been assigned to extra care request #{row.id} starting {row.start_date} ({row.duration_text}).",
+    )
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db,
+        action="care_request_confirmed",
+        user_id=admin.id,
+        resource=f"care_request:{row.id}",
+        details=f"nurse_id={nurse.id}, visit_ids={visit_ids}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_care_request(db, row)
 
 
 @app.patch("/admin/care-requests/{request_id}")
@@ -7545,75 +8229,24 @@ def admin_update_care_request(
     admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    """Admin-only: assign a nurse (ASSIGNED) or mark NOT_AVAILABLE with message."""
-    row = db.query(CareRequest).filter(CareRequest.id == request_id).first()
-    if not row:
-        raise HTTPException(status_code=404, detail="Care request not found")
-    if row.status == "CANCELLED":
-        raise HTTPException(status_code=400, detail="Cancelled care requests cannot be updated")
-
-    patient = db.query(Patient).filter(Patient.id == row.patient_id).first()
-    if body.status == "ASSIGNED":
-        if not body.assigned_nurse_id:
-            raise HTTPException(status_code=400, detail="assigned_nurse_id is required when assigning")
-        nurse = (
-            db.query(User)
-            .options(joinedload(User.role))
-            .filter(User.id == body.assigned_nurse_id, User.is_active.is_(True))
-            .first()
+    """Legacy Admin endpoint: delegates to decline or assign (assign requires patient_agreed)."""
+    if body.status == "NOT_AVAILABLE":
+        return admin_decline_care_request(
+            request_id=request_id,
+            body=AdminDeclineCareRequest(reason=body.admin_message or "Not available"),
+            request=request,
+            admin=admin,
+            db=db,
         )
-        if not nurse or nurse.role.name != "nurse":
-            raise HTTPException(status_code=400, detail="assigned_nurse_id must be an active nurse")
-        acquire_nurse_lock(db, nurse.id)
-        temp_req = CareRequest(
-            id=row.id,
-            patient_id=row.patient_id,
-            care_type=row.care_type,
-            start_date=row.start_date,
-            duration_text=row.duration_text,
-        )
-        r_start, r_end_buf = compute_care_request_window_utc(temp_req)
-        cv, cr = find_nurse_conflict(
-            db, nurse.id, r_start, r_end_buf, exclude_care_request_id=row.id
-        )
-        if cv or cr:
-            raise_nurse_conflict_409(
-                db,
-                "admin",
-                nurse.id,
-                row.start_date,
-                conflict_visit=cv,
-                conflict_care_req=cr,
-            )
-        raise_if_nurse_unavailable(db, nurse.id, r_start, r_end_buf, "admin", row.start_date)
-        row.status = "ASSIGNED"
-        row.assigned_nurse_id = nurse.id
-        row.admin_message = (body.admin_message or "").strip() or None
-        patient_msg = f"Your extra care request #{row.id} has been assigned to Nurse {nurse.full_name}."
-    else:
-        msg_clean = (body.admin_message or "").strip()
-        if not msg_clean:
-            raise HTTPException(status_code=400, detail="admin_message is required when marking NOT_AVAILABLE")
-        row.status = "NOT_AVAILABLE"
-        row.assigned_nurse_id = None
-        row.admin_message = msg_clean
-        patient_msg = f"Update on your extra care request #{row.id}: {msg_clean}"
-
-    row.updated_at = datetime.now(timezone.utc)
-    if patient and patient.patient_user_id:
-        _notify(db, patient.patient_user_id, patient_msg)
-    db.commit()
-    db.refresh(row)
-
-    log_audit(
-        db,
-        action="care_request_updated",
-        user_id=admin.id,
-        resource=f"care_request:{row.id}",
-        details=f"status={row.status}, assigned_nurse_id={row.assigned_nurse_id}",
-        ip_address=request.client.host if request.client else "",
+    if not body.assigned_nurse_id:
+        raise HTTPException(status_code=400, detail="assigned_nurse_id is required when assigning")
+    return admin_assign_care_request(
+        request_id=request_id,
+        body=AdminAssignCareRequest(assigned_nurse_id=body.assigned_nurse_id, admin_message=body.admin_message),
+        request=request,
+        admin=admin,
+        db=db,
     )
-    return _serialize_care_request(db, row)
 
 
 @app.get("/patient/visit-summary/latest")
@@ -7634,6 +8267,7 @@ def get_patient_latest_visit_summary(
         return {
             "visit": None,
             "vitals": [],
+            "metrics": [],
             "answers": [],
             "disclaimer": "VivoQuest does not diagnose conditions.",
         }
@@ -7647,6 +8281,7 @@ def get_patient_latest_visit_summary(
                 "visit_time": visit.visit_time,
             },
             "vitals": [],
+            "metrics": [],
             "answers": [],
             "disclaimer": "VivoQuest does not diagnose conditions.",
         }
@@ -7659,32 +8294,25 @@ def get_patient_latest_visit_summary(
             detail="The visit summary could not be retrieved right now. Please try again shortly.",
         )
 
-    comparisons = build_vital_comparisons(db, payload, None)
-    cmp_by_label: dict[str, dict] = {}
-    for c in comparisons:
-        lbl = str(c.get("label") or "").strip().lower()
-        if lbl:
-            cmp_by_label[lbl] = c
+    from app.metrics_service import build_visit_metrics
+    prev_payload = _get_previous_report_for_visit(db, visit, patient)
+    metrics = build_visit_metrics(db, patient, payload, prev_payload)
+    v_num, v_tot = ensure_visit_report_numbering(db, visit, report)
 
     vitals_out = []
-    for v in payload.get("vitals", []):
-        name_l = str(v.get("name") or "").strip().lower()
-        cmp_match = cmp_by_label.get(name_l)
-        if not cmp_match and "spo2" in name_l:
-            cmp_match = cmp_by_label.get("spo2")
-        if cmp_match:
-            t_status = str(cmp_match.get("status") or "normal")
-            out_of_range = t_status in ("review", "urgent")
-        else:
-            out_of_range = bool(v.get("highlight"))
-            t_status = "review" if out_of_range else "normal"
+    for m in metrics:
+        if not m.get("measured_this_visit"):
+            continue
+        out_of_range = bool(m.get("out_of_range"))
         vitals_out.append({
-            "name": v.get("name", ""),
-            "value": v.get("value", ""),
-            "unit": v.get("unit", ""),
+            "key": m["key"],
+            "name": m["label"],
+            "value": m["current_value"] or "",
+            "unit": m["unit"],
             "out_of_range": out_of_range,
             "needs_review": out_of_range,
-            "status": t_status,
+            "status": m["status"],
+            "status_label": m["status_label"],
         })
 
     log_audit(
@@ -7701,8 +8329,12 @@ def get_patient_latest_visit_summary(
             "visit_date": visit.visit_date,
             "visit_time": visit.visit_time,
             "nurse_name": payload.get("nurse_name", ""),
+            "visit_number": v_num,
+            "visit_total": v_tot,
+            "previous_visit_date": prev_payload["visit_date"] if prev_payload else None,
         },
         "vitals": vitals_out,
+        "metrics": metrics,
         "answers": payload.get("answers", []),
         "disclaimer": "VivoQuest does not diagnose conditions.",
     }
@@ -8151,6 +8783,8 @@ class NotificationPrefsUpdateRequest(BaseModel):
     visit_updates: bool | None = None
     alerts: bool | None = None
     urgent_health_alerts: bool | None = None
+    daily_checkin_reminder: bool | None = None
+    daily_checkin_reminder_time: str | None = None
 
 
 def _parse_care_address(raw_addr: str, pincode_val: object) -> dict:
@@ -8580,6 +9214,7 @@ def accept_family_invite(
 def family_get_patient_checkins(
     patient_id: int,
     days: int = 14,
+    target_lang: str | None = None,
     user: User = Depends(require_roles("family")),
     db: Session = Depends(get_db),
 ):
@@ -8597,7 +9232,7 @@ def family_get_patient_checkins(
         raise HTTPException(status_code=403, detail="Family access has been revoked or not granted")
     if not consent.can_view_checkins:
         raise HTTPException(status_code=403, detail="Family member does not have permission to view check-ins")
-    return _list_checkins_for_patient(db, patient_id, days)
+    return _list_checkins_for_patient(db, patient_id, days, target_lang=target_lang or user.preferred_language or "en")
 
 
 @app.get("/patient/family/{consent_id}/preview")
@@ -8770,6 +9405,8 @@ def get_notification_preferences(
         "medicine_reminders": pref.medicine_reminders if pref else True,
         "visit_updates": pref.visit_updates if pref else True,
         "alerts": pref.alerts if pref else True,
+        "daily_checkin_reminder": pref.daily_checkin_reminder if pref else True,
+        "daily_checkin_reminder_time": pref.daily_checkin_reminder_time if pref else "09:00",
         "urgent_health_alerts": True,
         "urgent_health_alerts_locked": True,
     }
@@ -8796,6 +9433,10 @@ def update_notification_preferences(
         pref.visit_updates = body.visit_updates
     if body.alerts is not None:
         pref.alerts = body.alerts
+    if body.daily_checkin_reminder is not None:
+        pref.daily_checkin_reminder = body.daily_checkin_reminder
+    if body.daily_checkin_reminder_time is not None:
+        pref.daily_checkin_reminder_time = body.daily_checkin_reminder_time
     db.commit()
     db.refresh(pref)
 
@@ -8811,6 +9452,8 @@ def update_notification_preferences(
         "medicine_reminders": pref.medicine_reminders,
         "visit_updates": pref.visit_updates,
         "alerts": pref.alerts,
+        "daily_checkin_reminder": pref.daily_checkin_reminder,
+        "daily_checkin_reminder_time": pref.daily_checkin_reminder_time,
         "urgent_health_alerts": True,
         "urgent_health_alerts_locked": True,
     }

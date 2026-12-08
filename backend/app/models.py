@@ -401,6 +401,7 @@ class PatientCheckin(Base):
     original_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
     original_lang: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
     translated_en: Mapped[str | None] = mapped_column(Text, nullable=True)
+    translations_cache_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     translation_status: Mapped[str] = mapped_column(String(16), default="NONE", nullable=False)
     alert_level: Mapped[str] = mapped_column(String(24), default="NONE", nullable=False)
     alert_keywords: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, nullable=False)
@@ -418,13 +419,24 @@ class CareRequest(Base):
     care_type: Mapped[str] = mapped_column(String(24), nullable=False)
     start_date: Mapped[str] = mapped_column(String(16), nullable=False)
     duration_text: Mapped[str] = mapped_column(String(128), nullable=False)
+    duration_value: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    duration_unit: Mapped[str] = mapped_column(String(16), default="hours", nullable=False)
+    hours_per_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
     note: Mapped[str] = mapped_column(Text, default="", nullable=False)
     input_method: Mapped[str] = mapped_column(String(16), default="TYPED", nullable=False)
     original_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
     original_lang: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
     translated_en: Mapped[str | None] = mapped_column(Text, nullable=True)
+    translations_cache_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     translation_status: Mapped[str] = mapped_column(String(16), default="NONE", nullable=False)
-    status: Mapped[str] = mapped_column(String(24), default="REQUESTED", nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(24), default="sent", nullable=False, index=True)
+    price_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    price_per_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    price_offered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    price_reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decline_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    confirmed_visit_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     assigned_nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     admin_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -512,6 +524,21 @@ class NotificationPreference(Base):
     medicine_reminders: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     visit_updates: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     alerts: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    daily_checkin_reminder: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    daily_checkin_reminder_time: Mapped[str] = mapped_column(String(8), default="09:00", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class CheckinEscalationConfig(Base):
+    """Doctor/admin-configurable symptom keys that trigger immediate check-in escalation."""
+
+    __tablename__ = "checkin_escalation_configs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    symptom_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(128), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 

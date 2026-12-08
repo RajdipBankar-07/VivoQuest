@@ -18,7 +18,7 @@ import { AppLang, getNurseStr } from "../i18n";
 import { nurseTheme, theme } from "../theme";
 import { formatFriendlyDate, formatFriendlyDateTime } from "../utils/dateFormat";
 
-type NotifTarget = "visits" | "reports" | "plan" | "charges";
+type NotifTarget = "visits" | "reports" | "plan" | "charges" | "extra_care";
 
 type GroupedNotif = {
   groupKey: string;
@@ -45,6 +45,9 @@ function inferTarget(
   text: string
 ): { target: NotifTarget; label: string; visitId?: number; visitDate?: string } | null {
   const low = text.toLowerCase();
+  if (low.includes("extra care")) {
+    return { target: "extra_care", label: "Review Request" };
+  }
   if (low.includes("charge")) {
     const idMatch = text.match(/visit\s*#?(\d+)/i);
     const dateMatch = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);

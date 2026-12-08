@@ -53,16 +53,6 @@ DEFAULT_CLINICAL_THRESHOLDS: list[dict] = [
         "delta_alert_threshold": 3.0,
     },
     {
-        "vital_key": "blood_sugar",
-        "label": "Blood Sugar",
-        "unit": "mg/dL",
-        "min_value": VITALS_SAFE_RANGES["blood_sugar"]["min"],
-        "max_value": VITALS_SAFE_RANGES["blood_sugar"]["max"],
-        "urgent_min": 55.0,
-        "urgent_max": 350.0,
-        "delta_alert_threshold": 40.0,
-    },
-    {
         "vital_key": "temperature_f",
         "label": "Body Temperature",
         "unit": "°F",
@@ -161,14 +151,80 @@ def build_vital_comparisons(
     db: Session,
     current_report: dict,
     previous_report: dict | None,
+    patient=None,
 ) -> list[dict]:
-    """Compare current vitals against previous visit vitals and clinician thresholds."""
+    """Compare current vitals/tests against previous visit and unified care-plan/default ranges."""
+    from app.metrics_service import build_visit_metrics
+    from app.models import Patient
+
     thresholds = ensure_default_thresholds(db)
-    curr_map = _extract_numeric_vitals(current_report.get("vitals", []))
-    prev_map = _extract_numeric_vitals(previous_report.get("vitals", [])) if previous_report else {}
     prev_date = previous_report.get("visit_date") if previous_report else None
 
-    rows: list[dict] = []
+    if patient is None and current_report and current_report.get("patient_id"):
+        patient = db.query(Patient).filter(Patient.id == current_report["patient_id"]).first()
+
+    if patient is not None:
+        metrics = build_visit_metrics(db, patient, current_report, previous_report)
+        rows: list[dict] = []
+        for m in metrics:
+            items = m["sub_metrics"] if m.get("type") == "pair" and m.get("sub_metrics") else [m]
+            for item in items:
+                if not item.get("measured_this_visit"):
+                    continue
+                vkey = item["key"]
+                cfg = thresholds.get(vkey)
+                if vkey == "temperature":
+                    u_low = str(item.get("unit") or "").lower()
+                    cfg = thresholds.get("temperature_c" if ("c" in u_low and "f" not in u_low) else "temperature_f")
+                curr_num = item.get("current_num")
+                delta = item.get("delta")
+
+                # Unified out-of-range status (from care plan range or default table)
+                if item.get("out_of_range"):
+                    if cfg and curr_num is not None and (
+                        (cfg.urgent_min is not None and curr_num < cfg.urgent_min)
+                        or (cfg.urgent_max is not None and curr_num > cfg.urgent_max)
+                    ):
+                        status = "urgent"
+                    else:
+                        status = "review"
+                elif delta is not None and cfg and cfg.delta_alert_threshold is not None and abs(delta) >= cfg.delta_alert_threshold:
+                    status = "attention"
+                else:
+                    status = "normal"
+
+                # Friendly label for BP sub-metrics
+                lbl = item["label"]
+                if vkey == "bp_systolic":
+                    lbl = "Blood Pressure (Systolic)"
+                elif vkey == "bp_diastolic":
+                    lbl = "Blood Pressure (Diastolic)"
+
+                rows.append(
+                    {
+                        "vital_key": vkey,
+                        "label": lbl,
+                        "current_value": item["current_value"],
+                        "unit": item["unit"],
+                        "previous_value": item["previous_value"],
+                        "previous_date": prev_date,
+                        "delta": delta,
+                        "direction": item["direction"],
+                        "change_text": item["change_text"],
+                        "status": status,
+                        "range_status": item["status"],
+                        "status_label": item["status_label"],
+                        "normalMin": item["normalMin"],
+                        "normalMax": item["normalMax"],
+                        "has_range": item["has_range"],
+                    }
+                )
+        return rows
+
+    curr_map = _extract_numeric_vitals(current_report.get("vitals", []))
+    prev_map = _extract_numeric_vitals(previous_report.get("vitals", [])) if previous_report else {}
+
+    rows = []
     for vkey, cdata in curr_map.items():
         pdata = prev_map.get(vkey)
         cfg = thresholds.get(vkey)
@@ -176,7 +232,7 @@ def build_vital_comparisons(
         delta = round(cdata["value"] - prev_val, 2) if prev_val is not None else None
         if delta is None:
             direction = "no_previous"
-            change_text = "No previous reading available"
+            change_text = "First reading"
         elif delta > 0:
             direction = "increasing"
             change_text = f"+{delta:g} {cdata['unit']} (increased)"
@@ -285,7 +341,11 @@ def evaluate_visit_report_alerts(
                         **cmp_row,
                         "visit_id": visit.id,
                         "visit_date": visit.visit_date,
-                        "configured_range": f"{cfg.min_value:g}–{cfg.max_value:g} {cfg.unit}" if cfg else "",
+                        "configured_range": (
+                            f"{cmp_row['normalMin']:g}–{cmp_row['normalMax']:g} {cmp_row.get('unit', '')}".strip()
+                            if cmp_row.get("normalMin") is not None and cmp_row.get("normalMax") is not None
+                            else (f"{cfg.min_value:g}–{cfg.max_value:g} {cfg.unit}" if cfg else "")
+                        ),
                         "recommendation": "Please contact your doctor or hospital immediately for advice.",
                     },
                     source_ref=f"visit:{visit.id}:vital:{vkey}",
@@ -309,7 +369,11 @@ def evaluate_visit_report_alerts(
                         **cmp_row,
                         "visit_id": visit.id,
                         "visit_date": visit.visit_date,
-                        "configured_range": f"{cfg.min_value:g}–{cfg.max_value:g} {cfg.unit}" if cfg else "",
+                        "configured_range": (
+                            f"{cmp_row['normalMin']:g}–{cmp_row['normalMax']:g} {cmp_row.get('unit', '')}".strip()
+                            if cmp_row.get("normalMin") is not None and cmp_row.get("normalMax") is not None
+                            else (f"{cfg.min_value:g}–{cfg.max_value:g} {cfg.unit}" if cfg else "")
+                        ),
                         "recommendation": "Please contact your doctor or hospital for advice.",
                     },
                     source_ref=f"visit:{visit.id}:vital:{vkey}",

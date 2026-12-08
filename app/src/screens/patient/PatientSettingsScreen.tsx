@@ -219,7 +219,7 @@ export default function PatientSettingsScreen({
   }
 
   async function handleToggleNotifPref(
-    key: "medicine_reminders" | "visit_updates" | "alerts",
+    key: "medicine_reminders" | "visit_updates" | "alerts" | "daily_checkin_reminder",
     val: boolean
   ) {
     if (!notifPrefs || savingPrefKey) return;
@@ -589,6 +589,7 @@ export default function PatientSettingsScreen({
                         { key: "medicine_reminders", label: "Medicine reminders" },
                         { key: "visit_updates", label: "Visit updates" },
                         { key: "alerts", label: "Health alerts" },
+                        { key: "daily_checkin_reminder", label: "Daily check-in reminder" },
                       ] as const
                     ).map((item) => (
                       <View
@@ -606,7 +607,7 @@ export default function PatientSettingsScreen({
                         <Switch
                           accessibilityLabel={item.label}
                           disabled={savingPrefKey === item.key}
-                          value={notifPrefs[item.key]}
+                          value={notifPrefs[item.key] ?? true}
                           onValueChange={(v) => handleToggleNotifPref(item.key, v)}
                           trackColor={{ false: COLORS.border, true: COLORS.heroEnd }}
                         />

@@ -15,6 +15,7 @@ import {
   YAxis,
 } from "recharts";
 import AppShell from "@/components/AppShell";
+import CheckinHistoryStripWeb, { CheckinHistoryItem } from "@/components/CheckinHistoryStripWeb";
 import PatientExtrasAndWoundsSection from "@/components/PatientExtrasAndWoundsSection";
 import SectionErrorBoundary from "@/components/SectionErrorBoundary";
 import {
@@ -119,6 +120,7 @@ export default function DoctorPatientDetailPage() {
   const [userName, setUserName] = useState("Doctor");
   const [activeTab, setActiveTab] = useState("summary");
   const [data, setData] = useState<DoctorPatientDetail | null>(null);
+  const [checkins, setCheckins] = useState<CheckinHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [noteText, setNoteText] = useState("");
@@ -136,9 +138,14 @@ export default function DoctorPatientDetailPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch(`${API_URL}/doctor/patients/${patientId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const [res, cRes] = await Promise.all([
+        fetch(`${API_URL}/doctor/patients/${patientId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`${API_URL}/doctor/patients/${patientId}/checkins?days=14`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => null),
+      ]);
       if (res.status === 401 || res.status === 403) {
         clearSessionAndRedirect(router);
         return;
@@ -149,6 +156,9 @@ export default function DoctorPatientDetailPage() {
       }
       const json: DoctorPatientDetail = await res.json();
       setData(json);
+      if (cRes && cRes.ok) {
+        setCheckins(await cRes.json());
+      }
       const firstRep = json.completed_reports?.[0];
       if (firstRep) setOpenReportId(firstRep.visit_id);
     } catch {
@@ -344,6 +354,12 @@ export default function DoctorPatientDetailPage() {
                         ))}
                       </ul>
                     )}
+                  </Card>
+                </div>
+
+                <div className="mt-6">
+                  <Card title="Daily Check-ins (How are you feeling?)">
+                    <CheckinHistoryStripWeb checkins={checkins} />
                   </Card>
                 </div>
               </SectionErrorBoundary>

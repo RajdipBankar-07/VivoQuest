@@ -20,12 +20,14 @@ import {
   ChevronRight,
   ClipboardList,
   Download,
+  Frown,
   Headphones,
-  Heart,
+  Meh,
   MessageCircle,
   MoreVertical,
   Pill,
   ShoppingBag,
+  Smile,
   Stethoscope,
 } from "lucide-react-native";
 import {
@@ -33,6 +35,7 @@ import {
   ApiError,
   ApprovedPlanItem,
   CareRequestItem,
+  CheckinMood,
   fetchApprovedPlans,
   fetchHealthAlerts,
   fetchLatestVisitSummary,
@@ -52,6 +55,7 @@ import {
   PatientMeInfo,
   PatientTrendsResponse,
   ReminderItem,
+  upsertPatientCheckin,
   Visit,
 } from "../../api";
 import { downloadAndShareVisitReportPdf } from "../../pdfReport";
@@ -133,6 +137,9 @@ function hasNewerInRangeReading(a: HealthAlertItem, trendsData: PatientTrendsRes
   const sortedPoints = [...trendsData.points].sort((p1, p2) => (p2.visit_date || "").localeCompare(p1.visit_date || ""));
   const latestPoint = sortedPoints[0];
   if (!latestPoint || !latestPoint.visit_date) return false;
+  if (trendsData.metrics && trendsData.metrics.length > 0 && latestPoint.visit_date > alertDate) {
+    return trendsData.metrics.every((m) => !m.needsReview);
+  }
   return Boolean(alertDate && latestPoint.visit_date > alertDate && (!latestPoint.alerts || latestPoint.alerts.length === 0));
 }
 
@@ -260,6 +267,7 @@ export default function PatientTodayScreen({
   const [refreshing, setRefreshing] = useState(false);
   const [busyDoseId, setBusyDoseId] = useState<number | null>(null);
   const [busyVisitId, setBusyVisitId] = useState<number | null>(null);
+  const [savingMood, setSavingMood] = useState<CheckinMood | null>(null);
   const [error, setError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [showTip, setShowTip] = useState(false);
@@ -403,14 +411,43 @@ export default function PatientTodayScreen({
   const assignedNurseName = patientMe?.assigned_nurse_name || heroVisit?.nurse_name || "";
   const doctorName = patientMe?.treating_doctor_name || latestPlan?.approved_by_name || "";
 
-  const lastVisitHasReview = Boolean(latestSummary?.vitals?.some((vt) => vt.out_of_range));
+  const lastVisitHasReview = Boolean(
+    latestSummary?.metrics?.some((m) => m.out_of_range) ??
+      latestSummary?.vitals?.some((vt) => vt.out_of_range)
+  );
   const lastVisitHighlight = latestSummary?.visit?.visit_date
     ? formatFriendlyDate(latestSummary.visit.visit_date, lang)
     : latestCompleted
       ? formatFriendlyDate(latestCompleted.visit_date, lang)
       : "No visits";
 
-  const feelingDoneToday = recentCheckins.some((c) => c.checkin_date === todayStr);
+  async function handleQuickCheckin(selectedMood: CheckinMood) {
+    if (savingMood) return;
+    setSavingMood(selectedMood);
+    setError("");
+    try {
+      const saved = await upsertPatientCheckin(token, {
+        mood: selectedMood,
+        symptoms: [],
+        note: "",
+        original_text: "",
+        original_lang: lang,
+        input_method: "TYPED",
+        checkin_date: todayStr,
+      });
+      setRecentCheckins((prev) => [saved, ...prev.filter((c) => c.checkin_date !== todayStr)]);
+      if (selectedMood === "NOT_WELL") {
+        onOpenFeeling();
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not save check-in");
+    } finally {
+      setSavingMood(null);
+    }
+  }
+
+  const todayCheckin = recentCheckins.find((c) => c.checkin_date === todayStr) || null;
+  const feelingDoneToday = Boolean(todayCheckin);
   const openCareReq = careRequests.find((cr) => cr.status === "REQUESTED" || cr.status === "ASSIGNED") || null;
 
   const visitsNeedingNurse = visits.filter((v) => isVisitNeedingNurseArrangement(getCanonicalVisitStatus(v)));
@@ -883,6 +920,103 @@ export default function PatientTodayScreen({
             <LoadingState count={4} />
           ) : (
             <>
+              {/* Quick Check-In Card or Compact Today Status */}
+              {!todayCheckin ? (
+                <View
+                  style={{
+                    backgroundColor: COLORS.cardBg,
+                    borderRadius: 24,
+                    padding: 16,
+                    gap: 12,
+                    ...CARD_SHADOW,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontFamily: FONT_FAMILY,
+                      fontSize: 16,
+                      fontWeight: "700",
+                      color: COLORS.text,
+                    }}
+                  >
+                    How are you feeling today?
+                  </Text>
+                  <View style={{ flexDirection: "row", gap: 8 }}>
+                    {(
+                      [
+                        { key: "GOOD", label: t.moodGood, Icon: Smile },
+                        { key: "OKAY", label: t.moodOkay, Icon: Meh },
+                        { key: "NOT_WELL", label: t.moodNotWell, Icon: Frown },
+                      ] as const
+                    ).map(({ key, label, Icon: IconComp }) => {
+                      const isBusy = savingMood === key;
+                      return (
+                        <TouchableOpacity
+                          key={key}
+                          accessibilityRole="button"
+                          accessibilityLabel={label}
+                          disabled={savingMood !== null}
+                          onPress={() => handleQuickCheckin(key)}
+                          style={{
+                            flex: 1,
+                            minHeight: 48,
+                            borderRadius: 14,
+                            borderWidth: 1,
+                            borderColor: key === "NOT_WELL" ? "#F5C2C7" : "#E5E7EB",
+                            backgroundColor: key === "NOT_WELL" ? "#FFF4F3" : "#F8F6FF",
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: 6,
+                            paddingHorizontal: 8,
+                            opacity: savingMood !== null && !isBusy ? 0.6 : 1,
+                          }}
+                        >
+                          <IconComp size={18} color={key === "NOT_WELL" ? COLORS.urgent : COLORS.btnEnd} />
+                          <Text
+                            style={{
+                              fontFamily: FONT_FAMILY,
+                              fontSize: 13.5,
+                              fontWeight: "700",
+                              color: key === "NOT_WELL" ? COLORS.urgent : COLORS.text,
+                            }}
+                          >
+                            {isBusy ? "..." : label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : (
+                <View
+                  style={{
+                    backgroundColor: COLORS.cardBg,
+                    borderRadius: 18,
+                    paddingHorizontal: 14,
+                    paddingVertical: 11,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    ...CARD_SHADOW,
+                  }}
+                >
+                  <Text style={{ fontFamily: FONT_FAMILY, fontSize: 14, fontWeight: "700", color: COLORS.confirmedText }}>
+                    Today: {todayCheckin.mood === "GOOD" ? t.moodGood : todayCheckin.mood === "OKAY" ? t.moodOkay : t.moodNotWell} ✓
+                  </Text>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Add details"
+                    onPress={onOpenFeeling}
+                    style={{ paddingVertical: 4, paddingHorizontal: 8 }}
+                  >
+                    <Text style={{ fontFamily: FONT_FAMILY, fontSize: 13.5, fontWeight: "700", color: COLORS.btnEnd }}>
+                      Add details
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
               {showLocationShareCard && upcomingVisit ? (
                 <VisitLocationShareCard token={token} visit={upcomingVisit} lang={lang} compact />
               ) : null}
@@ -1255,53 +1389,6 @@ export default function PatientTodayScreen({
                     }}
                   >
                     {lastVisitHighlight}
-                  </Text>
-                </TouchableOpacity>
-
-                {/* Action 2: How are you feeling */}
-                <TouchableOpacity
-                  accessibilityRole="button"
-                  accessibilityLabel={`${t.tileFeeling} ${feelingDoneToday ? t.doneToday : t.tellUs}`}
-                  onPress={onOpenFeeling}
-                  style={{ flex: 1, alignItems: "center", paddingHorizontal: 3, minHeight: 44 }}
-                >
-                  <View
-                    style={{
-                      width: 48,
-                      height: 48,
-                      borderRadius: 24,
-                      backgroundColor: COLORS.lightPurple,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Heart size={20} color={COLORS.btnEnd} strokeWidth={2.1} />
-                  </View>
-                  <Text
-                    style={{
-                      fontFamily: FONT_FAMILY,
-                      fontSize: 11.5,
-                      fontWeight: "700",
-                      color: COLORS.text,
-                      textAlign: "center",
-                      marginTop: 8,
-                      lineHeight: 15,
-                    }}
-                  >
-                    {t.tileFeeling}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={{
-                      fontFamily: FONT_FAMILY,
-                      fontSize: 11,
-                      fontWeight: "600",
-                      color: feelingDoneToday ? COLORS.confirmedText : COLORS.btnEnd,
-                      textAlign: "center",
-                      marginTop: 2,
-                    }}
-                  >
-                    {feelingDoneToday ? t.doneToday : t.tellUs}
                   </Text>
                 </TouchableOpacity>
 

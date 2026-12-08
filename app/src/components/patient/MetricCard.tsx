@@ -56,7 +56,7 @@ function formatNum(n: number): string {
 }
 
 export function isMetricOutOfRange(metric: HealthMetricItem): boolean {
-  if (metric.needsReview === true) return true;
+  if (metric.needsReview !== undefined) return Boolean(metric.needsReview);
   if (metric.readings.length === 0) return false;
   if (metric.normalMin === null && metric.normalMax === null) return false;
   const latest = metric.readings[metric.readings.length - 1];
@@ -323,8 +323,14 @@ export function MetricCard({
 
         <Text style={{ fontFamily: FONT_FAMILY, fontSize: 12, color: COLORS.textSecondary, marginTop: 10 }}>
           {[
-            hasRange ? `Normal range ${metric.normalMin}–${metric.normalMax}` : null,
-            `${readings.length} ${readings.length === 1 ? "reading" : "readings"}`,
+            hasRange
+              ? `Normal range ${metric.normalMin}–${metric.normalMax}${
+                  metric.secondaryNormalMin != null && metric.secondaryNormalMax != null
+                    ? ` / ${metric.secondaryNormalMin}–${metric.secondaryNormalMax}`
+                    : ""
+                }`
+              : "Normal range: set by your care team",
+            readings.length === 1 ? "First reading" : `${readings.length} readings`,
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -560,7 +566,7 @@ export function MetricCard({
         </Text>
       ) : null}
 
-      {metric.type === "range" && hasRange && latestNum !== null ? (
+      {(metric.type === "range" || metric.type === "single" || metric.type === "scale") && hasRange && latestNum !== null ? (
         <NormalRangeBar
           value={latestNum}
           normalMin={metric.normalMin as number}
@@ -573,34 +579,27 @@ export function MetricCard({
         <MiniTrendLine readings={readings} normalMin={metric.normalMin} normalMax={metric.normalMax} />
       ) : null}
 
-      {readings.length === 1 ? (
-        <View
-          style={{
-            marginTop: 10,
-            backgroundColor: COLORS.pageBg,
-            borderRadius: 12,
-            paddingHorizontal: 10,
-            paddingVertical: 8,
-          }}
-        >
+      <View style={{ marginTop: 8, gap: 2 }}>
+        {metric.measuredThisVisit === false || readings.length === 0 ? (
           <Text style={{ fontFamily: FONT_FAMILY, fontSize: 11.5, color: COLORS.textSecondary }}>
-            More readings are needed to show a trend. · 1 reading
+            Not measured this visit
           </Text>
-        </View>
-      ) : (
-        <View style={{ marginTop: 6, gap: 2 }}>
-          {hasRange ? (
-            <Text style={{ fontFamily: FONT_FAMILY, fontSize: 11.5, color: COLORS.textSecondary }}>
-              Normal range {metric.normalMin}–{metric.normalMax}
-            </Text>
-          ) : null}
-          {prev ? (
-            <Text style={{ fontFamily: FONT_FAMILY, fontSize: 11.5, color: COLORS.textSecondary }}>
-              Previous {prev.value}{metric.unit ? ` ${metric.unit}` : ""}
-            </Text>
-          ) : null}
-        </View>
-      )}
+        ) : readings.length === 1 ? (
+          <Text style={{ fontFamily: FONT_FAMILY, fontSize: 11.5, color: COLORS.textSecondary }}>
+            First reading
+          </Text>
+        ) : null}
+        <Text style={{ fontFamily: FONT_FAMILY, fontSize: 11.5, color: COLORS.textSecondary }}>
+          {hasRange
+            ? `Normal range ${metric.normalMin}–${metric.normalMax}`
+            : "Normal range: set by your care team"}
+        </Text>
+        {prev ? (
+          <Text style={{ fontFamily: FONT_FAMILY, fontSize: 11.5, color: COLORS.textSecondary }}>
+            Last visit {prev.value}{metric.unit ? ` ${metric.unit}` : ""}
+          </Text>
+        ) : null}
+      </View>
     </View>
   );
 }

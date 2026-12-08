@@ -157,16 +157,16 @@ def _format_generated_now() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Normal-range & comparison matching (consistent with patient app)
+# Normal-range & comparison matching (single source of truth in vitals_config)
 # ---------------------------------------------------------------------------
-_DEFAULT_RANGES: dict[str, tuple[float | None, float | None]] = {
-    "bp_systolic": (90.0, 160.0),
-    "bp_diastolic": (60.0, 100.0),
-    "pulse": (50.0, 110.0),
-    "spo2": (92.0, 100.0),
-    "temperature_f": (96.0, 100.4),
-    "temperature_c": (35.5, 38.0),
-}
+from app.vitals_config import VITALS_SAFE_RANGES as _VITALS_SAFE_RANGES
+
+
+def _default_range_for_key(vkey: str) -> tuple[float | None, float | None]:
+    cfg = _VITALS_SAFE_RANGES.get(vkey)
+    if not cfg:
+        return (None, None)
+    return (float(cfg["min"]), float(cfg["max"]))
 
 
 def _vital_key_from_name(name: str, unit: str = "") -> str:
@@ -425,6 +425,7 @@ def build_visit_report_pdf(
     photo_count: int = 0,
     photo_blobs: list[tuple[str, bytes]] | None = None,
     extra_tests: list[dict] | None = None,
+    metrics: list[dict] | None = None,
     visit_number: int | None = None,
     visit_total: int | None = None,
 ) -> bytes:
@@ -554,110 +555,229 @@ def build_visit_report_pdf(
     # ------------------------------------------------------------------
     # 2. Vital Measurements (3-column data-driven grid)
     # ------------------------------------------------------------------
-    if vitals:
+    if metrics or vitals:
         story.append(Paragraph("VITAL MEASUREMENTS", s_section))
         story.append(Spacer(1, 7))
 
         tile_gap = 10.0
         tile_w = (content_w - 2 * tile_gap) / 3.0
-        has_any_previous = any(
-            c.get("previous_value") is not None and str(c.get("previous_value")).strip() != ""
-            for c in (comparisons or [])
+        has_any_previous = (
+            any(not m.get("is_first_reading", True) and m.get("measured_this_visit") for m in metrics)
+            if metrics
+            else any(
+                c.get("previous_value") is not None and str(c.get("previous_value")).strip() != ""
+                for c in (comparisons or [])
+            )
         )
 
+        def _fmt_rng(v: float | None) -> str:
+            if v is None:
+                return ""
+            fv = float(v)
+            return str(int(fv)) if fv.is_integer() else f"{fv:g}"
+
         tiles: list[Table] = []
-        for vt in vitals:
-            label = str(vt.get("name") or vt.get("label") or "").strip()
-            val_raw = str(vt.get("value") or "—").strip()
-            unit = str(vt.get("unit") or "").strip()
-            cmp_row = _match_comparison(label, comparisons or [])
+        if metrics:
+            for m in metrics:
+                label = str(m.get("label") or "").strip()
+                unit = str(m.get("unit") or "").strip()
+                measured = bool(m.get("measured_this_visit", True))
+                val_raw = str(m.get("current_value") or "—").strip() if measured else "—"
+                has_range = bool(m.get("has_range"))
+                out_of_range = bool(m.get("out_of_range"))
+                status = str(m.get("status") or "")
+                status_label = str(m.get("status_label") or "")
 
-            # Determine range and status (never invent a range)
-            rng_min = vt.get("normalMin")
-            rng_max = vt.get("normalMax")
-            if rng_min is None and rng_max is None:
-                vkey = _vital_key_from_name(label, unit)
-                if vkey == "bp":
-                    vkey = "bp_systolic"
-                if vkey in _DEFAULT_RANGES:
-                    rng_min, rng_max = _DEFAULT_RANGES[vkey]
+                val_markup = f'<font name="PJS-ExtraBold" size="18" color="#3F1FA8">{_xml_escape(val_raw)}</font>'
+                if unit and measured:
+                    val_markup += f' <font name="PJS-Medium" size="8.5" color="#5B5478">{_xml_escape(unit)}</font>'
 
-            status_flag = (cmp_row.get("status") if cmp_row else None) or ""
-            is_review = status_flag in ("review", "urgent", "attention") or bool(vt.get("out_of_range"))
-            if not is_review and rng_min is not None and rng_max is not None:
-                num_v = _extract_numeric(val_raw.split("/")[0] if "/" in val_raw else val_raw)
-                if num_v is not None and (num_v < float(rng_min) or num_v > float(rng_max)):
-                    is_review = True
+                chip_cell: object = ""
+                if measured and has_range:
+                    if status == "higher":
+                        chip_txt = "Higher"
+                    elif status == "lower":
+                        chip_txt = "Lower"
+                    else:
+                        chip_txt = "In range"
+                    chip_style = s_chip_rev if out_of_range else s_chip_ok
+                    chip_bg = C_REVIEW_BG if out_of_range else C_IN_RANGE_BG
+                    chip_tbl = Table([[Paragraph(chip_txt, chip_style)]], colWidths=[52])
+                    chip_tbl.setStyle(TableStyle([
+                        ("BACKGROUND", (0, 0), (-1, -1), chip_bg),
+                        ("ROUNDEDCORNERS", [7, 7, 7, 7]),
+                        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                    ]))
+                    chip_cell = chip_tbl
 
-            has_range = rng_min is not None and rng_max is not None
-            range_str = f"Normal {int(rng_min) if float(rng_min).is_integer() else rng_min}–{int(rng_max) if float(rng_max).is_integer() else rng_max}" if has_range else ""
+                meta_lines: list[object] = []
+                if not measured:
+                    meta_lines.append(Paragraph(_rich("Not measured this visit"), s_tile_meta))
+                elif m.get("type") == "pair" and m.get("sub_metrics"):
+                    for sub in m["sub_metrics"]:
+                        s_rng = (
+                            f"Normal {_fmt_rng(sub.get('normalMin'))}–{_fmt_rng(sub.get('normalMax'))}"
+                            if sub.get("has_range")
+                            else "Normal range: set by your care team"
+                        )
+                        s_prev = "First reading" if sub.get("is_first_reading") else f"Last {sub.get('previous_value')} ({sub.get('change_text')})"
+                        meta_lines.append(Paragraph(_rich(f"{sub.get('label', '')}: {s_rng}"), s_tile_meta))
+                        meta_lines.append(Paragraph(_rich(s_prev), s_tile_meta))
+                    if chip_cell:
+                        meta_lines.insert(0, chip_cell)
+                else:
+                    range_str = (
+                        f"Normal {_fmt_rng(m.get('normalMin'))}–{_fmt_rng(m.get('normalMax'))}"
+                        if has_range
+                        else "Normal range: set by your care team"
+                    )
+                    if chip_cell:
+                        meta_row = Table(
+                            [[Paragraph(_rich(range_str), s_tile_meta), chip_cell]],
+                            colWidths=[tile_w - 22 - 54, 54],
+                        )
+                        meta_row.setStyle(TableStyle([
+                            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                            ("TOPPADDING", (0, 0), (-1, -1), 0),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                            ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+                        ]))
+                        meta_lines.append(meta_row)
+                    else:
+                        meta_lines.append(Paragraph(_rich(range_str), s_tile_meta))
 
-            val_markup = f'<font name="PJS-ExtraBold" size="18" color="#3F1FA8">{_xml_escape(val_raw)}</font>'
-            if unit:
-                val_markup += f' <font name="PJS-Medium" size="8.5" color="#5B5478">{_xml_escape(unit)}</font>'
+                    if m.get("is_first_reading"):
+                        meta_lines.append(Paragraph(_rich("First reading"), s_tile_meta))
+                    elif m.get("previous_value") is not None:
+                        prev_line = f"Last visit {m.get('previous_value')} · {m.get('change_text') or ''}".strip(" ·")
+                        meta_lines.append(Paragraph(_rich(prev_line), s_tile_meta))
 
-            chip_cell: object = ""
-            if has_range or is_review:
-                chip_txt = "Review" if is_review else "In range"
-                chip_style = s_chip_rev if is_review else s_chip_ok
-                chip_bg = C_REVIEW_BG if is_review else C_IN_RANGE_BG
-                chip_tbl = Table([[Paragraph(chip_txt, chip_style)]], colWidths=[52])
-                chip_tbl.setStyle(TableStyle([
-                    ("BACKGROUND", (0, 0), (-1, -1), chip_bg),
-                    ("ROUNDEDCORNERS", [7, 7, 7, 7]),
-                    ("TOPPADDING", (0, 0), (-1, -1), 2.5),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                tile_rows = [
+                    [Paragraph(_rich(label.upper(), bold=True), s_tile_lbl)],
+                    [Paragraph(val_markup, s_tile_val)],
+                ]
+                for ml in meta_lines:
+                    tile_rows.append([ml])
+                if len(tile_rows) == 2:
+                    tile_rows.append([Spacer(1, 12)])
+
+                t = Table(tile_rows, colWidths=[tile_w - 22])
+                t.setStyle(TableStyle([
+                    ("BACKGROUND", (0, 0), (-1, -1), C_WHITE),
+                    ("BOX", (0, 0), (-1, -1), 0.9, C_BORDER_CARD),
+                    ("ROUNDEDCORNERS", [10, 10, 10, 10]),
+                    ("TOPPADDING", (0, 0), (-1, 0), 10),
+                    ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
+                    ("TOPPADDING", (0, 1), (-1, 1), 2),
+                    ("BOTTOMPADDING", (0, 1), (-1, 1), 6),
+                    ("TOPPADDING", (0, 2), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 11),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 11),
                 ]))
-                chip_cell = chip_tbl
+                tiles.append(t)
+        else:
+            for vt in vitals:
+                label = str(vt.get("name") or vt.get("label") or "").strip()
+                val_raw = str(vt.get("value") or "—").strip()
+                unit = str(vt.get("unit") or "").strip()
+                cmp_row = _match_comparison(label, comparisons or [])
 
-            meta_lines: list[object] = []
-            if range_str or chip_cell:
-                meta_row = Table(
-                    [[Paragraph(_rich(range_str), s_tile_meta) if range_str else "", chip_cell]],
-                    colWidths=[tile_w - 22 - 54, 54],
+                rng_min = vt.get("normalMin")
+                rng_max = vt.get("normalMax")
+                if rng_min is None and rng_max is None:
+                    vkey = _vital_key_from_name(label, unit)
+                    if vkey == "bp":
+                        vkey = "bp_systolic"
+                    rng_min, rng_max = _default_range_for_key(vkey)
+
+                status_flag = (cmp_row.get("status") if cmp_row else None) or ""
+                is_review = status_flag in ("review", "urgent", "attention") or bool(vt.get("out_of_range"))
+                if not is_review and rng_min is not None and rng_max is not None:
+                    num_v = _extract_numeric(val_raw.split("/")[0] if "/" in val_raw else val_raw)
+                    if num_v is not None and (num_v < float(rng_min) or num_v > float(rng_max)):
+                        is_review = True
+
+                has_range = rng_min is not None and rng_max is not None
+                range_str = (
+                    f"Normal {_fmt_rng(rng_min)}–{_fmt_rng(rng_max)}"
+                    if has_range
+                    else "Normal range: set by your care team"
                 )
-                meta_row.setStyle(TableStyle([
-                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                    ("TOPPADDING", (0, 0), (-1, -1), 0),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+
+                val_markup = f'<font name="PJS-ExtraBold" size="18" color="#3F1FA8">{_xml_escape(val_raw)}</font>'
+                if unit:
+                    val_markup += f' <font name="PJS-Medium" size="8.5" color="#5B5478">{_xml_escape(unit)}</font>'
+
+                chip_cell: object = ""
+                if has_range:
+                    chip_txt = "Review" if is_review else "In range"
+                    chip_style = s_chip_rev if is_review else s_chip_ok
+                    chip_bg = C_REVIEW_BG if is_review else C_IN_RANGE_BG
+                    chip_tbl = Table([[Paragraph(chip_txt, chip_style)]], colWidths=[52])
+                    chip_tbl.setStyle(TableStyle([
+                        ("BACKGROUND", (0, 0), (-1, -1), chip_bg),
+                        ("ROUNDEDCORNERS", [7, 7, 7, 7]),
+                        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                    ]))
+                    chip_cell = chip_tbl
+
+                meta_lines: list[object] = []
+                if chip_cell:
+                    meta_row = Table(
+                        [[Paragraph(_rich(range_str), s_tile_meta), chip_cell]],
+                        colWidths=[tile_w - 22 - 54, 54],
+                    )
+                    meta_row.setStyle(TableStyle([
+                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                        ("TOPPADDING", (0, 0), (-1, -1), 0),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+                    ]))
+                    meta_lines.append(meta_row)
+                else:
+                    meta_lines.append(Paragraph(_rich(range_str), s_tile_meta))
+
+                if cmp_row and cmp_row.get("previous_value") is not None:
+                    prev_v = cmp_row.get("previous_value")
+                    chg = cmp_row.get("change_text") or ""
+                    prev_line = f"Previous {prev_v}" + (f" · {chg}" if chg else "")
+                    meta_lines.append(Paragraph(_rich(prev_line), s_tile_meta))
+
+                tile_rows = [
+                    [Paragraph(_rich(label.upper(), bold=True), s_tile_lbl)],
+                    [Paragraph(val_markup, s_tile_val)],
+                ]
+                for ml in meta_lines:
+                    tile_rows.append([ml])
+                if len(tile_rows) == 2:
+                    tile_rows.append([Spacer(1, 12)])
+
+                t = Table(tile_rows, colWidths=[tile_w - 22])
+                t.setStyle(TableStyle([
+                    ("BACKGROUND", (0, 0), (-1, -1), C_WHITE),
+                    ("BOX", (0, 0), (-1, -1), 0.9, C_BORDER_CARD),
+                    ("ROUNDEDCORNERS", [10, 10, 10, 10]),
+                    ("TOPPADDING", (0, 0), (-1, 0), 10),
+                    ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
+                    ("TOPPADDING", (0, 1), (-1, 1), 2),
+                    ("BOTTOMPADDING", (0, 1), (-1, 1), 6),
+                    ("TOPPADDING", (0, 2), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 11),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 11),
                 ]))
-                meta_lines.append(meta_row)
-
-            if cmp_row and cmp_row.get("previous_value") is not None:
-                prev_v = cmp_row.get("previous_value")
-                chg = cmp_row.get("change_text") or ""
-                prev_line = f"Previous {prev_v}" + (f" · {chg}" if chg else "")
-                meta_lines.append(Paragraph(_rich(prev_line), s_tile_meta))
-
-            tile_rows = [
-                [Paragraph(_rich(label.upper(), bold=True), s_tile_lbl)],
-                [Paragraph(val_markup, s_tile_val)],
-            ]
-            for ml in meta_lines:
-                tile_rows.append([ml])
-            if len(tile_rows) == 2:
-                tile_rows.append([Spacer(1, 12)])
-
-            t = Table(tile_rows, colWidths=[tile_w - 22])
-            t.setStyle(TableStyle([
-                ("BACKGROUND", (0, 0), (-1, -1), C_WHITE),
-                ("BOX", (0, 0), (-1, -1), 0.9, C_BORDER_CARD),
-                ("ROUNDEDCORNERS", [10, 10, 10, 10]),
-                ("TOPPADDING", (0, 0), (-1, 0), 10),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
-                ("TOPPADDING", (0, 1), (-1, 1), 2),
-                ("BOTTOMPADDING", (0, 1), (-1, 1), 6),
-                ("TOPPADDING", (0, 2), (-1, -1), 2),
-                ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
-                ("LEFTPADDING", (0, 0), (-1, -1), 11),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 11),
-            ]))
-            tiles.append(t)
+                tiles.append(t)
 
         # Render 3 tiles per row wrapped in KeepTogether so no tile splits across pages
         for i in range(0, len(tiles), 3):

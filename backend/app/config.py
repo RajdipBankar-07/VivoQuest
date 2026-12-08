@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     arrive_early_minutes: int = 120
     report_overdue_hours: int = 2
     custom_item_review_limit: int = 500
+    care_request_reminder_hours: int = 24
+    care_request_expire_hours: int = 48
     sms_provider: str = "none"
     sms_api_key: str = ""
     show_fixed_fee_to_patient: bool = False

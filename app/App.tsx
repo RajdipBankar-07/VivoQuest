@@ -112,6 +112,7 @@ export default function App() {
   const [selectedNursePatient, setSelectedNursePatient] = useState<NursePatient | null>(null);
   const [nurseEditMode, setNurseEditMode] = useState(false);
   const [nurseSuppliesChecked, setNurseSuppliesChecked] = useState<string[]>([]);
+  const [extraCareTab, setExtraCareTab] = useState<"request" | "requests">("request");
   const [selectedVisit, setSelectedVisit] = useState<Visit | null>(null);
   const [planPatientId, setPlanPatientId] = useState<number | null>(null);
   const [patientTab, setPatientTab] = useState<PatientTabKey>("home");
@@ -456,7 +457,10 @@ export default function App() {
               patientName={user.full_name}
               onBack={() => setPatientSub(null)}
               onNavigateTab={(tab, visitId, visitDate) => {
-                if (tab === "reports") {
+                if (tab === "extra_care") {
+                  setExtraCareTab("requests");
+                  setPatientSub("extra_care");
+                } else if (tab === "reports") {
                   setPatientSub("reports");
                 } else if (tab === "charges") {
                   if (visitId) {
@@ -599,6 +603,7 @@ export default function App() {
               token={token}
               patientName={user.full_name}
               lang={lang}
+              initialTab={extraCareTab}
               onBack={() => setPatientSub(null)}
             />
           ) : patientTab === "home" ? (
@@ -625,7 +630,10 @@ export default function App() {
               onOpenLastVisit={() => setPatientSub("last_visit")}
               onOpenFeeling={() => setPatientSub("feeling")}
               onOpenWeekMeds={() => setPatientSub("medicines_week")}
-              onOpenExtraCare={() => setPatientSub("extra_care")}
+              onOpenExtraCare={() => {
+                setExtraCareTab("request");
+                setPatientSub("extra_care");
+              }}
               unreadMessagesCount={unreadPatientMsgs}
               unreadAlertsCount={unreadPatientAlerts}
               unreadSupportCount={unreadSupportCount}

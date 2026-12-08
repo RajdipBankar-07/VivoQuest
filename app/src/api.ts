@@ -426,9 +426,14 @@ export interface HealthMetricItem {
   type: HealthMetricType;
   normalMin: number | null;
   normalMax: number | null;
+  secondaryNormalMin?: number | null;
+  secondaryNormalMax?: number | null;
   scaleMax?: number | null;
   pairLabels?: [string, string];
   needsReview?: boolean;
+  status?: string;
+  statusLabel?: string;
+  measuredThisVisit?: boolean;
   readings: HealthMetricReading[];
 }
 
@@ -621,11 +626,14 @@ export interface PatientCheckinItem {
   symptoms: string[];
   note: string;
   original_text?: string;
-  original_lang?: TextLang;
+  original_lang?: string;
   translated_en?: string | null;
+  translated_text?: string | null;
+  translated_lang?: string;
   translation_status?: string;
   input_method: CheckinInputMethod;
   alert_level: "NONE" | "ADVISE_DOCTOR" | string;
+  escalated?: boolean;
   alert_keywords: string[];
   advice_message: string | null;
   created_at: string | null;
@@ -643,7 +651,7 @@ export function upsertPatientCheckin(
     symptoms: string[];
     note: string;
     original_text?: string;
-    original_lang?: TextLang;
+    original_lang?: string;
     input_method: CheckinInputMethod;
     checkin_date?: string;
   }
@@ -655,24 +663,48 @@ export function upsertPatientCheckin(
 }
 
 export type CareRequestType = "CHECKUP_VISIT" | "FEW_HOURS" | "FULL_DAY" | "BED_CARE" | "OTHER";
-export type CareRequestStatus = "REQUESTED" | "ASSIGNED" | "NOT_AVAILABLE" | "CANCELLED";
+export type CareRequestStatus =
+  | "sent"
+  | "admin_reviewing"
+  | "price_offered"
+  | "patient_agreed"
+  | "confirmed"
+  | "patient_declined"
+  | "admin_declined"
+  | "cancelled"
+  | "expired"
+  | "REQUESTED"
+  | "ASSIGNED"
+  | "NOT_AVAILABLE"
+  | "CANCELLED";
 
 export interface CareRequestItem {
   id: number;
   patient_id: number;
+  patient_name?: string;
   care_type: CareRequestType;
   start_date: string;
   duration_text: string;
+  duration_value?: number;
+  duration_unit?: "hours" | "days";
+  hours_per_day?: number | null;
   note: string;
   original_text?: string;
-  original_lang?: TextLang;
+  original_lang?: string;
   translated_en?: string | null;
   translation_status?: string;
   input_method?: CheckinInputMethod;
   status: CareRequestStatus;
+  price_total?: number | null;
+  price_per_day?: number | null;
+  price_offered_at?: string | null;
+  responded_at?: string | null;
+  decline_reason?: string | null;
+  confirmed_visit_ids?: number[];
   assigned_nurse_id: number | null;
   assigned_nurse_name: string | null;
   admin_message: string | null;
+  can_act?: boolean;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -686,10 +718,13 @@ export function createPatientCareRequest(
   payload: {
     care_type: CareRequestType;
     start_date: string;
-    duration_text: string;
+    duration_text?: string;
+    duration_value?: number;
+    duration_unit?: "hours" | "days";
+    hours_per_day?: number | null;
     note: string;
     original_text?: string;
-    original_lang?: TextLang;
+    original_lang?: string;
     input_method?: CheckinInputMethod;
   }
 ): Promise<CareRequestItem> {
@@ -697,6 +732,14 @@ export function createPatientCareRequest(
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function agreePatientCareRequest(token: string, requestId: number): Promise<CareRequestItem> {
+  return apiFetch(`/patient/care-requests/${requestId}/agree`, token, { method: "POST" });
+}
+
+export function declinePatientCareRequest(token: string, requestId: number): Promise<CareRequestItem> {
+  return apiFetch(`/patient/care-requests/${requestId}/decline`, token, { method: "POST" });
 }
 
 export function cancelPatientCareRequest(token: string, requestId: number): Promise<CareRequestItem> {
@@ -737,13 +780,46 @@ export function fetchPatientMedicineHistory(
   );
 }
 
+export interface VisitSummarySubMetric {
+  key: string;
+  label: string;
+  unit: string;
+  normalMin: number | null;
+  normalMax: number | null;
+  has_range: boolean;
+  measured_this_visit: boolean;
+  current_value: string | null;
+  current_num: number | null;
+  previous_value: string | null;
+  previous_num: number | null;
+  is_first_reading: boolean;
+  delta: number | null;
+  direction: string;
+  change_text: string;
+  status: "higher" | "lower" | "normal" | "no_range" | "not_measured" | string;
+  status_label: string;
+  out_of_range: boolean;
+}
+
+export interface VisitSummaryMetric extends VisitSummarySubMetric {
+  type: "single" | "pair" | "scale" | "yesno" | string;
+  order: number;
+  secondaryNormalMin?: number | null;
+  secondaryNormalMax?: number | null;
+  pairLabels?: string[];
+  scaleMax?: number | null;
+  sub_metrics?: VisitSummarySubMetric[];
+}
+
 export interface VisitSummaryVital {
+  key?: string;
   name: string;
   value: string;
   unit: string;
   out_of_range: boolean;
   needs_review: boolean;
   status: string;
+  status_label?: string;
 }
 
 export interface LatestVisitSummaryResponse {
@@ -752,8 +828,12 @@ export interface LatestVisitSummaryResponse {
     visit_date: string;
     visit_time: string;
     nurse_name?: string;
+    visit_number?: number;
+    visit_total?: number;
+    previous_visit_date?: string | null;
   } | null;
   vitals: VisitSummaryVital[];
+  metrics?: VisitSummaryMetric[];
   answers: Array<{ key: string; label: string; value: string; highlight: boolean }>;
   disclaimer: string;
 }
@@ -897,6 +977,8 @@ export interface NotificationPrefs {
   medicine_reminders: boolean;
   visit_updates: boolean;
   alerts: boolean;
+  daily_checkin_reminder?: boolean;
+  daily_checkin_reminder_time?: string;
   urgent_health_alerts: boolean;
   urgent_health_alerts_locked: boolean;
 }
@@ -907,7 +989,12 @@ export function fetchNotificationPrefs(token: string): Promise<NotificationPrefs
 
 export function updateNotificationPrefs(
   token: string,
-  payload: Partial<{ medicine_reminders: boolean; visit_updates: boolean; alerts: boolean }>
+  payload: Partial<{
+    medicine_reminders: boolean;
+    visit_updates: boolean;
+    alerts: boolean;
+    daily_checkin_reminder: boolean;
+  }>
 ): Promise<NotificationPrefs> {
   return apiFetch("/patient/notification-preferences", token, {
     method: "PATCH",
@@ -964,9 +1051,31 @@ export function fetchNursePatients(token: string): Promise<NursePatient[]> {
 export function fetchNursePatientCheckins(
   token: string,
   patientId: number,
-  days = 14
+  days = 14,
+  targetLang?: string
 ): Promise<PatientCheckinItem[]> {
-  return apiFetch(`/nurse/patients/${patientId}/checkins?days=${days}`, token);
+  const q = targetLang ? `&target_lang=${encodeURIComponent(targetLang)}` : "";
+  return apiFetch(`/nurse/patients/${patientId}/checkins?days=${days}${q}`, token);
+}
+
+export function fetchDoctorPatientCheckins(
+  token: string,
+  patientId: number,
+  days = 14,
+  targetLang?: string
+): Promise<PatientCheckinItem[]> {
+  const q = targetLang ? `&target_lang=${encodeURIComponent(targetLang)}` : "";
+  return apiFetch(`/doctor/patients/${patientId}/checkins?days=${days}${q}`, token);
+}
+
+export function fetchFamilyPatientCheckins(
+  token: string,
+  patientId: number,
+  days = 14,
+  targetLang?: string
+): Promise<PatientCheckinItem[]> {
+  const q = targetLang ? `&target_lang=${encodeURIComponent(targetLang)}` : "";
+  return apiFetch(`/family/patients/${patientId}/checkins?days=${days}${q}`, token);
 }
 
 export interface ScheduleCheckResponse {

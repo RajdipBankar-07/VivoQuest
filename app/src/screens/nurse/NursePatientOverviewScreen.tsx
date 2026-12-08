@@ -14,6 +14,7 @@ import {
   VisitPatientLocation,
 } from "../../api";
 import { ErrorState, LoadingState } from "../../components/States";
+import { CheckinHistoryStrip } from "../../components/CheckinHistoryStrip";
 import { AddExtraTestModal } from "../../components/nurse/AddExtraTestModal";
 import { getInitials, NurseStatusPill, NurseSyncPill } from "../../components/nurse/NurseSyncPill";
 import { WoundPhotoComparisonCard } from "../../components/nurse/WoundPhotoComparisonCard";
@@ -75,7 +76,7 @@ export default function NursePatientOverviewScreen({
         const [patientsRes, visitsRes, checkinsRes, plansRes] = await Promise.all([
           fetchNursePatients(token),
           fetchNurseVisits(token),
-          fetchNursePatientCheckins(token, patientId, 14).catch(() => [] as PatientCheckinItem[]),
+          fetchNursePatientCheckins(token, patientId, 14, lang).catch(() => [] as PatientCheckinItem[]),
           fetchApprovedPlans(token, patientId).catch(() => [] as ApprovedPlanItem[]),
         ]);
         const found = patientsRes.find((p) => p.id === patientId) || initialPatient || null;
@@ -415,6 +416,10 @@ export default function NursePatientOverviewScreen({
               </Text>
             )}
           </View>
+
+          {checkins.length > 0 ? (
+            <CheckinHistoryStrip checkins={checkins} lang={lang} />
+          ) : null}
 
           {/* Last Recorded Vitals */}
           <Text

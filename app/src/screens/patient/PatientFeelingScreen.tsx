@@ -4,10 +4,11 @@ import {
   RefreshControl,
   ScrollView,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
-import { AlertTriangle, Frown, Meh, MessageCircle, Smile } from "lucide-react-native";
+import { AlertTriangle, Frown, Meh, MessageCircle, Mic, MicOff, Smile } from "lucide-react-native";
 import {
   CheckinInputMethod,
   CheckinMood,
@@ -18,27 +19,12 @@ import {
 } from "../../api";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
-import { VoiceLangChoice, VoiceNoteInput } from "../../components/VoiceNoteInput";
 import { AppLang, STRINGS } from "../../i18n";
 import { theme } from "../../theme";
 import { formatFriendlyDate } from "../../utils/dateFormat";
+import { detectLanguageCode, useVoiceDictation } from "../../utils/voiceInput";
 
 const SYMPTOM_OPTIONS = ["Fever", "Pain", "Dizzy", "Breathless", "No appetite"];
-
-const DANGER_WORDS = [
-  "fever", "ताप", "बुखार",
-  "pain", "दुखणे", "दर्द",
-  "breathless", "दम लागणे", "सांस",
-  "chest pain", "छातीत दुखणे",
-  "dizzy", "चक्कर",
-  "vomiting", "उलटी",
-  "bleeding", "रक्त",
-];
-
-function hasLocalDangerWord(note: string, symptoms: string[]): boolean {
-  const combined = `${note} ${symptoms.join(" ")}`.toLowerCase();
-  return DANGER_WORDS.some((w) => combined.includes(w.toLowerCase()));
-}
 
 export default function PatientFeelingScreen({
   token,
@@ -54,11 +40,11 @@ export default function PatientFeelingScreen({
   onOpenMessages: () => void;
 }) {
   const [checkins, setCheckins] = useState<PatientCheckinItem[]>([]);
-  const [mood, setMood] = useState<CheckinMood>("GOOD");
+  const [mood, setMood] = useState<CheckinMood | null>(null);
   const [symptoms, setSymptoms] = useState<string[]>([]);
   const [note, setNote] = useState("");
   const [inputMethod, setInputMethod] = useState<CheckinInputMethod>("TYPED");
-  const [originalLang, setOriginalLang] = useState<VoiceLangChoice>(lang === "mr" ? "mr" : "en");
+  const [originalLang, setOriginalLang] = useState<string>("en");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -66,6 +52,18 @@ export default function PatientFeelingScreen({
   const [savedItem, setSavedItem] = useState<PatientCheckinItem | null>(null);
 
   const t = STRINGS[lang];
+
+  const handleVoiceTranscript = useCallback((spoken: string, detectedLang: string) => {
+    setInputMethod("VOICE");
+    setOriginalLang(detectedLang || detectLanguageCode(spoken));
+    setNote((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
+  }, []);
+
+  const { voiceAvailable, listening, voiceError, startListening, stopListening } =
+    useVoiceDictation({
+      lang: "auto",
+      onTranscript: handleVoiceTranscript,
+    });
 
   const load = useCallback(
     async (isRefresh = false) => {
@@ -82,10 +80,12 @@ export default function PatientFeelingScreen({
           setSymptoms(todays.symptoms || []);
           setNote(todays.original_text || todays.note || "");
           setInputMethod(todays.input_method || "TYPED");
-          if (todays.original_lang === "mr" || todays.original_lang === "hi" || todays.original_lang === "en") {
+          if (todays.original_lang) {
             setOriginalLang(todays.original_lang);
           }
           setSavedItem(todays);
+        } else {
+          setMood(null);
         }
       } catch (e: unknown) {
         setError(e instanceof Error ? e.message : "Could not load check-ins");
@@ -106,17 +106,18 @@ export default function PatientFeelingScreen({
   }
 
   async function handleSave() {
-    if (saving) return;
+    if (saving || mood === null) return;
     setSaving(true);
     setError("");
     try {
       const cleanText = note.trim();
+      const detected = inputMethod === "VOICE" ? originalLang : detectLanguageCode(cleanText);
       const saved = await upsertPatientCheckin(token, {
         mood,
         symptoms,
         note: cleanText,
         original_text: cleanText,
-        original_lang: originalLang,
+        original_lang: detected,
         input_method: inputMethod,
         checkin_date: getLocalIsoDate(),
       });
@@ -132,9 +133,7 @@ export default function PatientFeelingScreen({
     }
   }
 
-  const showAdviseDoctor =
-    savedItem?.alert_level === "ADVISE_DOCTOR" ||
-    (savedItem !== null && hasLocalDangerWord(savedItem.original_text || savedItem.note, savedItem.symptoms));
+  const showEscalationBanner = Boolean(savedItem?.escalated || savedItem?.alert_level === "ADVISE_DOCTOR");
 
   const moods: Array<{ key: CheckinMood; label: string; icon: typeof Smile }> = [
     { key: "GOOD", label: t.moodGood, icon: Smile },
@@ -240,26 +239,68 @@ export default function PatientFeelingScreen({
                 })}
               </View>
 
-              {/* Note + VoiceNoteInput */}
+              {/* Note + Large Microphone Button (auto-detect language, no language chips) */}
               <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 4 }}>
                 {t.tellUsHowYouFeel}
               </Text>
-              <VoiceNoteInput
-                value={note}
-                onChangeText={setNote}
-                inputMethod={inputMethod}
-                onChangeInputMethod={setInputMethod}
-                originalLang={originalLang}
-                onChangeOriginalLang={setOriginalLang}
-                appLang={lang}
-                placeholder={t.tellUsHowYouFeel}
-                accessibilityLabel={t.tellUsHowYouFeel}
-              />
+              <View style={{ flexDirection: "row", gap: 10, alignItems: "flex-start" }}>
+                <TextInput
+                  accessibilityLabel={t.tellUsHowYouFeel}
+                  value={note}
+                  onChangeText={(txt) => {
+                    setNote(txt);
+                    if (inputMethod !== "VOICE") {
+                      setInputMethod("TYPED");
+                      setOriginalLang(detectLanguageCode(txt));
+                    }
+                  }}
+                  placeholder={t.tellUsHowYouFeel}
+                  placeholderTextColor={theme.colors.textMuted}
+                  multiline
+                  style={{
+                    flex: 1,
+                    minHeight: 96,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    borderRadius: theme.radii.md,
+                    padding: 12,
+                    fontSize: 16,
+                    color: theme.colors.textPrimary,
+                    backgroundColor: "#FFFFFF",
+                    textAlignVertical: "top",
+                  }}
+                />
+                <TouchableOpacity
+                  accessibilityLabel={listening ? "Stop voice input" : "Speak in any language"}
+                  onPress={listening ? stopListening : startListening}
+                  disabled={!voiceAvailable}
+                  style={{
+                    width: 54,
+                    height: 54,
+                    borderRadius: 27,
+                    backgroundColor: listening ? theme.colors.dangerText : theme.colors.primary,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    opacity: voiceAvailable ? 1 : 0.55,
+                  }}
+                >
+                  {listening ? <MicOff size={24} color="#FFFFFF" /> : <Mic size={24} color="#FFFFFF" />}
+                </TouchableOpacity>
+              </View>
+
+              <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>
+                VivoQuest uses your voice only to write down what you say.
+              </Text>
+              {voiceError ? (
+                <Text style={{ fontSize: 13, color: theme.colors.dangerText }}>
+                  {voiceError} You can still type your message above.
+                </Text>
+              ) : null}
 
               {/* Save Button */}
               <TouchableOpacity
                 accessibilityLabel={t.saveCheckin}
-                disabled={saving}
+                disabled={saving || mood === null}
                 onPress={handleSave}
                 style={{
                   minHeight: 50,
@@ -270,7 +311,7 @@ export default function PatientFeelingScreen({
                   justifyContent: "center",
                   gap: 8,
                   marginTop: 4,
-                  opacity: saving ? 0.65 : 1,
+                  opacity: saving || mood === null ? 0.5 : 1,
                 }}
               >
                 {saving ? <ActivityIndicator color="#FFFFFF" /> : null}
@@ -278,8 +319,8 @@ export default function PatientFeelingScreen({
               </TouchableOpacity>
             </View>
 
-            {/* Red ADVISE_DOCTOR Alert Card */}
-            {showAdviseDoctor ? (
+            {/* Escalation Alert Card */}
+            {showEscalationBanner ? (
               <View
                 style={{
                   backgroundColor: theme.colors.dangerBg,
@@ -292,8 +333,8 @@ export default function PatientFeelingScreen({
               >
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <AlertTriangle size={22} color={theme.colors.dangerText} />
-                  <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.dangerText, flex: 1 }}>
-                    You mentioned symptoms that need attention. Please contact your doctor to arrange a visit. Your nurse has been informed.
+                  <Text style={{ fontSize: 15.5, fontWeight: "700", color: theme.colors.dangerText, flex: 1 }}>
+                    Your nurse has been notified. If this is an emergency, contact your hospital or local emergency services.
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -350,12 +391,12 @@ export default function PatientFeelingScreen({
                         </View>
                       </View>
                       {c.symptoms?.length > 0 ? (
-                        <Text style={{ fontSize: 16, color: theme.colors.textSecondary }}>
+                        <Text style={{ fontSize: 15, color: theme.colors.textSecondary }}>
                           Symptoms: {c.symptoms.join(", ")}
                         </Text>
                       ) : null}
                       {displayNote ? (
-                        <Text style={{ fontSize: 16, color: theme.colors.textPrimary }}>{displayNote}</Text>
+                        <Text style={{ fontSize: 15, color: theme.colors.textPrimary }}>{displayNote}</Text>
                       ) : null}
                     </View>
                   );

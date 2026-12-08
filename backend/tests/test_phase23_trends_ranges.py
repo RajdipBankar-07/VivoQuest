@@ -129,9 +129,9 @@ def test_trends_normal_ranges_match_flagged_dots_and_visit_time_iso():
                 assert "Blood pressure" in pt["alerts"]
                 assert "Body temperature" not in pt["alerts"]
         finally:
-            # Restore default bp_systolic max (160) so other tests are unaffected
+            # Restore default bp_systolic max (120) so other tests are unaffected
             client.put(
                 "/clinical-thresholds/bp_systolic",
                 headers=doctor_h,
-                json={"min_value": 90.0, "max_value": 160.0, "urgent_min": 80.0, "urgent_max": 180.0, "delta_alert_threshold": 20.0},
+                json={"min_value": 90.0, "max_value": 120.0, "urgent_min": 80.0, "urgent_max": 180.0, "delta_alert_threshold": 20.0},
             )

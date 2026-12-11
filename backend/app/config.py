@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     translation_provider: str = "none"
     translation_api_key: str = ""
     translation_api_url: str = ""
+    stt_api_key: str = ""
     early_tick_minutes: int = 0
     travel_buffer_minutes: int = 30
     default_visit_duration_minutes: int = 60

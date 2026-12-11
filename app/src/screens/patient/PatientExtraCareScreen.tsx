@@ -99,7 +99,7 @@ function getStatusBadge(status: string): { label: string; bg: string; text: stri
     case "expired":
       return { label: "Expired", bg: "#F1F5F9", text: "#475569" };
     default:
-      return { label: "Sent to admin", bg: "#EDE7FF", text: "#4B27B8" };
+      return { label: "Sent to us", bg: "#EDE7FF", text: "#4B27B8" };
   }
 }
 
@@ -151,7 +151,8 @@ export default function PatientExtraCareScreen({
   const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
-  const [error, setError] = useState("");
+  const [listError, setListError] = useState("");
+  const [submitError, setSubmitError] = useState("");
   const [success, setSuccess] = useState("");
   const [headerSize, setHeaderSize] = useState({ width: 0, height: 0 });
 
@@ -164,22 +165,31 @@ export default function PatientExtraCareScreen({
     []
   );
 
-  const { voiceAvailable, listening, voiceError, startListening, stopListening } =
-    useVoiceDictation({
-      lang: "auto",
-      onTranscript: handleVoiceTranscript,
-    });
+  const {
+    listening,
+    processing,
+    permissionDenied,
+    voiceError,
+    startListening,
+    stopListening,
+    openSettings,
+  } = useVoiceDictation({
+    token,
+    lang: "auto",
+    onTranscript: handleVoiceTranscript,
+  });
 
   const load = useCallback(
     async (isRefresh = false) => {
       if (isRefresh) setRefreshing(true);
       else setLoading(true);
-      setError("");
+      setListError("");
       try {
         const list = await fetchPatientCareRequests(token);
-        setRequests(list);
+        setRequests(Array.isArray(list) ? list : []);
       } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : "Could not load care requests");
+        console.warn("[ExtraCare] Failed to load requests:", e);
+        setListError("We could not load your requests right now. Please try again in a moment.");
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -199,11 +209,11 @@ export default function PatientExtraCareScreen({
   async function handleSubmit() {
     if (submitting || !isFormValid) return;
     if (startDate < tomorrowIso) {
-      setError("Requests need at least 1 day's notice. Care cannot start today.");
+      setSubmitError("Requests need at least 1 day's notice. Care cannot start today.");
       return;
     }
     setSubmitting(true);
-    setError("");
+    setSubmitError("");
     setSuccess("");
     try {
       const detected = inputMethod === "VOICE" ? originalLang : detectLanguageCode(cleanNote);
@@ -221,10 +231,11 @@ export default function PatientExtraCareScreen({
       setRequests((prev) => [created, ...prev]);
       setNote("");
       setInputMethod("TYPED");
-      setSuccess("Request sent. Admin will send you the price shortly.");
+      setSuccess("Request sent. We will send you the price shortly.");
       setViewMode("requests");
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not send request");
+      console.warn("[ExtraCare] Failed to submit request:", e);
+      setSubmitError("We could not send your request right now. Please try again in a moment.");
     } finally {
       setSubmitting(false);
     }
@@ -235,12 +246,13 @@ export default function PatientExtraCareScreen({
     const item = agreeModalItem;
     setAgreeModalItem(null);
     setBusyId(item.id);
-    setError("");
+    setListError("");
     try {
       const updated = await agreePatientCareRequest(token, item.id);
       setRequests((prev) => prev.map((r) => (r.id === item.id ? updated : r)));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not agree to price");
+      console.warn("[ExtraCare] Failed to agree:", e);
+      setListError("We could not confirm your reply right now. Please try again.");
     } finally {
       setBusyId(null);
     }
@@ -249,12 +261,13 @@ export default function PatientExtraCareScreen({
   async function handleDecline(id: number) {
     if (busyId !== null) return;
     setBusyId(id);
-    setError("");
+    setListError("");
     try {
       const updated = await declinePatientCareRequest(token, id);
       setRequests((prev) => prev.map((r) => (r.id === id ? updated : r)));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not decline request");
+      console.warn("[ExtraCare] Failed to decline:", e);
+      setListError("We could not update your request right now. Please try again.");
     } finally {
       setBusyId(null);
     }
@@ -263,12 +276,13 @@ export default function PatientExtraCareScreen({
   async function handleCancel(id: number) {
     if (busyId !== null) return;
     setBusyId(id);
-    setError("");
+    setListError("");
     try {
       const updated = await cancelPatientCareRequest(token, id);
       setRequests((prev) => prev.map((r) => (r.id === id ? updated : r)));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not cancel request");
+      console.warn("[ExtraCare] Failed to cancel:", e);
+      setListError("We could not cancel your request right now. Please try again.");
     } finally {
       setBusyId(null);
     }
@@ -499,7 +513,7 @@ export default function PatientExtraCareScreen({
               <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
                 {[
                   { n: "1", label: "Send your request" },
-                  { n: "2", label: "Admin sends the price" },
+                  { n: "2", label: "We send you the price" },
                   { n: "3", label: "You agree, care starts" },
                 ].map((step) => (
                   <View key={step.n} style={{ flex: 1, alignItems: "center", gap: 6 }}>
@@ -554,7 +568,7 @@ export default function PatientExtraCareScreen({
                 <Text style={{ fontSize: 12.5, color: "#5B5478", marginTop: 2 }}>
                   {priceReadyCount > 0
                     ? "Check the price and tap Agree or Decline."
-                    : "You will be notified as soon as admin sends a price."}
+                    : "You will be notified as soon as your price is ready."}
                 </Text>
               </View>
             </View>
@@ -562,7 +576,12 @@ export default function PatientExtraCareScreen({
         </View>
 
         <View style={{ padding: 16, gap: 14 }}>
-          {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
+          {viewMode === "requests" && listError ? (
+            <ErrorState message={listError} onRetry={() => load(false)} />
+          ) : null}
+          {viewMode === "request" && submitError ? (
+            <ErrorState message={submitError} onRetry={handleSubmit} />
+          ) : null}
           {success ? (
             <View
               style={{
@@ -847,28 +866,55 @@ export default function PatientExtraCareScreen({
 
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
                   <TouchableOpacity
-                    accessibilityLabel={listening ? "Stop voice input" : "Speak in any language"}
+                    accessibilityLabel="Speak instead of typing"
                     onPress={listening ? stopListening : startListening}
-                    disabled={!voiceAvailable}
+                    disabled={processing}
                     style={{
-                      width: 48,
-                      height: 48,
-                      borderRadius: 24,
+                      width: 50,
+                      height: 50,
+                      borderRadius: 25,
                       backgroundColor: listening ? "#B3261E" : "#5B33D6",
                       alignItems: "center",
                       justifyContent: "center",
-                      opacity: voiceAvailable ? 1 : 0.55,
                     }}
                   >
-                    {listening ? <MicOff size={22} color="#FFFFFF" /> : <Mic size={22} color="#FFFFFF" />}
+                    {processing ? (
+                      <ActivityIndicator color="#FFFFFF" size="small" />
+                    ) : listening ? (
+                      <MicOff size={22} color="#FFFFFF" />
+                    ) : (
+                      <Mic size={22} color="#FFFFFF" />
+                    )}
                   </TouchableOpacity>
                   <Text style={{ flex: 1, fontSize: 12.5, color: "#5B5478", lineHeight: 17 }}>
-                    Tap and speak in any language. We write down what you say. Your words are shared with your care team.
+                    {listening
+                      ? "Listening... tap to stop"
+                      : processing
+                        ? "Writing it down..."
+                        : "Tap and speak in any language. We write down what you say. Your words are shared with your care team."}
                   </Text>
                 </View>
 
                 {voiceError ? (
-                  <Text style={{ fontSize: 12.5, color: "#B3261E" }}>{voiceError}</Text>
+                  <View style={{ gap: 6 }}>
+                    <Text style={{ fontSize: 12.5, color: "#B3261E", fontWeight: "600" }}>{voiceError}</Text>
+                    {permissionDenied ? (
+                      <TouchableOpacity
+                        onPress={openSettings}
+                        style={{
+                          alignSelf: "flex-start",
+                          paddingHorizontal: 12,
+                          paddingVertical: 6,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: "#F5C2C7",
+                          backgroundColor: "#FFF4F3",
+                        }}
+                      >
+                        <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#B3261E" }}>Open settings</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
                 ) : null}
                 {cleanNote.length > 0 && cleanNote.length < 10 ? (
                   <Text style={{ fontSize: 12, color: "#B3261E" }}>
@@ -886,7 +932,7 @@ export default function PatientExtraCareScreen({
                 }}
               >
                 <Text style={{ fontSize: 13.5, fontWeight: "600", color: "#78350F", lineHeight: 19 }}>
-                  ₹ The price is not fixed here. After you send the request, the admin will send you the price. Care starts only if you agree.
+                  Tell us how many hours or days of care you need. After you send the request, we will send you the price based on that. Care starts only if you agree.
                 </Text>
               </View>
 
@@ -911,7 +957,7 @@ export default function PatientExtraCareScreen({
               </TouchableOpacity>
 
               <Text style={{ fontSize: 12.5, color: "#5B5478", textAlign: "center" }}>
-                Admin will confirm availability and assign a nurse.
+                We will confirm availability and assign a nurse.
               </Text>
             </>
           ) : (
@@ -1046,7 +1092,7 @@ export default function PatientExtraCareScreen({
                           }}
                         >
                           <Text style={{ fontSize: 11, fontWeight: "800", color: "#5B5478", letterSpacing: 0.6 }}>
-                            PRICE FROM ADMIN
+                            PRICE FOR YOUR REQUEST
                           </Text>
                           <View style={{ flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", gap: 8 }}>
                             <Text style={{ fontSize: 26, fontWeight: "800", color: "#3F1FA8" }}>
@@ -1197,7 +1243,7 @@ export default function PatientExtraCareScreen({
               {agreeModalItem ? formatFriendlyDate(agreeModalItem.start_date, lang) : ""} ({agreeModalItem?.duration_text})?
             </Text>
             <Text style={{ fontSize: 13.5, color: "#5B5478" }}>
-              Once you confirm, admin will assign your care provider and schedule the visit(s).
+              Once you confirm, we will assign your care provider and schedule the visit(s).
             </Text>
             <View style={{ flexDirection: "row", gap: 10 }}>
               <TouchableOpacity

@@ -6,41 +6,40 @@
   <title>VivoQuest — Patient App Reference</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,400..700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <style>
     :root {
-      /* Official VivoQuest Brand Colours */
+      --hero-start: #3F1FA8;
+      --hero-end: #6D42E8;
+      --btn-start: #7A4FF0;
+      --btn-end: #5B33D6;
       --primary: #6D42E8;
       --deep: #4520B8;
-      --lav: #EAE4FF;
-      --soft: #F3F0FF;
-      --bg: #F7F5FF;
-
-      /* Text & Neutrals */
-      --ink: #1E1636;
-      --muted: #4B5565;
-      --line: #D8D2EC;
+      --lav: #EDE7FF;
+      --soft: #F8F6FF;
+      --bg: #F4F1FF;
+      --ink: #1E1540;
+      --muted: #5B5478;
+      --line: #EFEAF8;
+      --border: #D8D2EC;
       --white: #FFFFFF;
-
-      /* Status Colours */
-      --ok: #1B6E3C;
-      --ok-bg: #E6F4EC;
-      --ok-line: #B7E1C7;
-      --bad: #B42332;
-      --bad-bg: #FBE9EA;
+      --ok: #14693A;
+      --ok-bg: #E6F6EC;
+      --bad: #B3261E;
+      --bad-text: #8C1A14;
+      --bad-bg: #FDE8E6;
       --bad-line: #F5C2C7;
-      --warn: #8A5A00;
-      --warn-bg: #FFE7A8;
-      --warn-line: #F5D076;
-
-      --font-brand: 'Google Sans Flex', 'Google Sans', 'Roboto Flex', 'Segoe UI', Arial, sans-serif;
+      --warn: #7A5200;
+      --warn-bg: #FFF1C9;
+      --shadow: 0 6px 16px rgba(63, 31, 168, 0.08);
+      --font-brand: 'Plus Jakarta Sans', 'Google Sans Flex', 'Google Sans', 'Roboto Flex', 'Segoe UI', Arial, sans-serif;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body { height: 100%; }
     body {
       font-family: var(--font-brand);
-      background: #ECE8FA;
+      background: #E8E2FA;
       color: var(--ink);
       display: flex;
       justify-content: center;
@@ -49,7 +48,7 @@
       -webkit-font-smoothing: antialiased;
     }
 
-    button, input, textarea { font: inherit; color: inherit; }
+    button, input, textarea, select { font: inherit; color: inherit; }
     button { cursor: pointer; border: 0; background: none; text-align: left; }
 
     .phone {
@@ -62,359 +61,200 @@
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      box-shadow: 0 24px 60px rgba(30, 22, 54, 0.18);
+      box-shadow: 0 24px 60px rgba(30, 21, 64, 0.22);
     }
     @media (min-width: 500px) {
-      .phone { border-radius: 32px; border: 1px solid var(--line); }
+      .phone { border-radius: 34px; border: 1px solid var(--border); }
     }
 
-    /* Header */
-    .hdr {
-      background: var(--white);
-      border-bottom: 1px solid var(--line);
-      padding: 12px 16px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex: none;
-      z-index: 5;
-    }
-    .hdr-left { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
-    .logo-box {
-      width: 36px;
-      height: 36px;
-      border-radius: 10px;
-      background: var(--primary);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex: none;
-    }
-    .hdr-eyebrow { font-size: 12px; font-weight: 600; color: var(--deep); letter-spacing: 0.02em; }
-    .hdr-title { font-size: 18px; font-weight: 700; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hdr-actions { display: flex; align-items: center; gap: 8px; flex: none; }
-    .ibtn {
-      width: 38px;
-      height: 38px;
-      border-radius: 11px;
-      background: var(--soft);
-      border: 1px solid var(--line);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      color: var(--ink);
-      position: relative;
-    }
-    .ibtn:hover { background: var(--lav); }
-    .lang-btn {
-      height: 38px;
-      padding: 0 11px;
-      border-radius: 11px;
-      background: var(--lav);
-      border: 1px solid var(--line);
-      color: var(--deep);
-      font-size: 12px;
-      font-weight: 700;
-    }
-    .avatar-btn {
-      width: 38px;
-      height: 38px;
-      border-radius: 19px;
-      background: var(--primary);
+    .main-scroll { flex: 1; overflow-y: auto; scrollbar-width: none; padding-bottom: 24px; }
+    .main-scroll::-webkit-scrollbar { display: none; }
+
+    /* Purple Gradient Hero */
+    .hero {
+      background: linear-gradient(135deg, var(--hero-start) 0%, var(--hero-end) 100%);
+      border-bottom-left-radius: 36px;
+      border-bottom-right-radius: 36px;
+      padding: 16px 16px 22px;
       color: var(--white);
-      font-size: 13px;
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      justify-content: center;
     }
-    .unread-dot {
-      position: absolute;
-      top: 2px;
-      right: 2px;
-      min-width: 18px;
-      height: 18px;
-      padding: 0 4px;
-      border-radius: 9px;
-      background: var(--bad);
-      color: var(--white);
-      font-size: 12px;
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+    .hero-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .hero-brand { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+    .logo-tile {
+      width: 44px; height: 44px; border-radius: 14px; background: var(--white);
+      display: flex; align-items: center; justify-content: center; flex: none;
+    }
+    .hero-title { font-size: 20px; font-weight: 800; color: var(--white); letter-spacing: -0.3px; }
+    .hero-sub { font-size: 12.5px; font-weight: 500; color: rgba(255,255,255,0.85); margin-top: 1px; }
+    .hero-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+    .gbtn {
+      width: 44px; height: 44px; border-radius: 14px;
+      background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.18);
+      color: var(--white); display: flex; align-items: center; justify-content: center;
+      position: relative; transition: background 0.15s;
+    }
+    .gbtn:hover { background: rgba(255,255,255,0.24); }
+    .badge-cnt {
+      position: absolute; top: -4px; right: -4px; min-width: 19px; height: 19px;
+      padding: 0 4px; border-radius: 10px; background: #E53935; color: var(--white);
+      font-size: 10.5px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+      border: 1.5px solid var(--hero-end);
+    }
+    .badge-dot {
+      position: absolute; top: -2px; right: -2px; width: 10px; height: 10px;
+      border-radius: 5px; background: #E53935; border: 1.5px solid var(--hero-end);
     }
 
-    /* Scroll Area */
-    .scr {
-      flex: 1;
-      overflow-y: auto;
-      padding: 16px 16px 24px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      scrollbar-width: none;
+    /* Subpage Header */
+    .sub-hdr {
+      background: linear-gradient(135deg, var(--hero-start) 0%, var(--hero-end) 100%);
+      padding: 14px 16px; display: flex; align-items: center; gap: 12px; color: var(--white); flex: none;
     }
-    .scr::-webkit-scrollbar { display: none; }
+    .sub-hdr-title { font-size: 18px; font-weight: 800; color: var(--white); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-    /* Typography */
-    .h2 { font-size: 20px; font-weight: 600; line-height: 1.2; color: var(--ink); }
-    .sec-title { font-size: 16px; font-weight: 700; color: var(--ink); margin-top: 4px; }
-    .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--deep); }
-    .sub { font-size: 14px; font-weight: 400; line-height: 1.45; color: var(--muted); }
+    .body-pad { padding: 14px 16px 0; display: flex; flex-direction: column; gap: 14px; }
+
+    .card { background: var(--white); border-radius: 26px; padding: 18px; box-shadow: var(--shadow); }
+    .card-sm { background: var(--white); border-radius: 22px; padding: 16px; box-shadow: var(--shadow); }
+    .hero-card { margin-top: 14px; background: var(--white); border-radius: 26px; padding: 18px; color: var(--ink); box-shadow: var(--shadow); }
+    .clickable { transition: transform 0.12s, opacity 0.15s; }
+    .clickable:active { transform: scale(0.99); opacity: 0.94; }
+
+    .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: 0.9px; text-transform: uppercase; color: var(--btn-end); }
+    .sec-title { font-size: 16.5px; font-weight: 700; color: var(--ink); }
+    .sub { font-size: 13px; color: var(--muted); line-height: 1.45; }
     .small { font-size: 12px; font-weight: 500; color: var(--muted); }
 
-    /* Surfaces */
-    .card {
-      background: var(--white);
-      border: 1px solid var(--line);
-      border-radius: 18px;
-      padding: 16px;
-      box-shadow: 0 2px 8px rgba(30, 22, 54, 0.05);
+    .pill-tag {
+      display: inline-flex; align-items: center; gap: 4px; padding: 4px 11px;
+      border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap;
     }
-    .card.clickable { transition: transform 0.12s, background 0.15s; }
-    .card.clickable:hover { background: var(--soft); }
-    .card.clickable:active { transform: scale(0.99); }
+    .t-ok { background: var(--ok-bg); color: var(--ok); }
+    .t-warn { background: var(--warn-bg); color: var(--warn); }
+    .t-bad { background: var(--bad-bg); color: var(--bad-text); }
+    .t-info { background: var(--lav); color: var(--btn-end); }
 
-    .hero-card {
-      background: linear-gradient(140deg, var(--primary) 0%, var(--deep) 100%);
-      border-radius: 22px;
-      padding: 18px;
-      color: var(--white);
-      box-shadow: 0 8px 24px rgba(69, 32, 184, 0.24);
-    }
-
-    /* Badges */
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 600;
-      border: 1px solid transparent;
-      white-space: nowrap;
-    }
-    .b-ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-line); }
-    .b-warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-line); }
-    .b-bad { background: var(--bad-bg); color: var(--bad); border-color: var(--bad-line); }
-    .b-info { background: var(--lav); color: var(--deep); border-color: var(--line); }
-
-    /* Buttons */
     .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      min-height: 44px;
-      padding: 0 16px;
-      border-radius: 14px;
-      font-size: 14px;
-      font-weight: 600;
-      transition: background 0.15s, transform 0.12s;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      min-height: 46px; padding: 0 18px; border-radius: 24px; font-size: 14.5px; font-weight: 700;
+      transition: transform 0.12s, opacity 0.15s;
     }
     .btn:active { transform: scale(0.98); }
-    .btn-p { background: var(--primary); color: var(--white); }
-    .btn-p:hover { background: var(--deep); }
-    .btn-s { background: var(--lav); color: var(--deep); border: 1px solid var(--line); }
-    .btn-g { background: var(--white); color: var(--ink); border: 1px solid var(--line); }
+    .btn-grad { background: linear-gradient(135deg, var(--btn-start) 0%, var(--btn-end) 100%); color: var(--white); }
+    .btn-lav { background: var(--lav); color: var(--btn-end); }
+    .btn-out { background: var(--white); color: var(--ink); border: 1px solid var(--border); }
     .btn-bad { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad-line); }
+    .btn-danger-out {
+      min-height: 54px; border-radius: 24px; border: 1.5px solid var(--bad-line); background: var(--white);
+      color: var(--bad); font-size: 15.5px; font-weight: 700; display: flex; align-items: center;
+      justify-content: center; gap: 8px; box-shadow: var(--shadow);
+    }
 
-    /* Rows & Layout */
     .row { display: flex; align-items: center; gap: 12px; }
     .between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-    .icon-pill {
-      width: 40px;
-      height: 40px;
-      border-radius: 12px;
-      background: var(--lav);
-      color: var(--deep);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex: none;
+    .avatar-circle {
+      width: 44px; height: 44px; border-radius: 22px; background: var(--btn-end); color: var(--white);
+      font-size: 14.5px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: none;
+    }
+    .icon-sq {
+      width: 44px; height: 44px; border-radius: 14px; background: var(--lav); color: var(--btn-end);
+      display: flex; align-items: center; justify-content: center; flex: none;
     }
 
-    /* Checklist Row */
-    .chk-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 11px 0;
-      border-bottom: 1px solid var(--line);
-      width: 100%;
+    .inp {
+      width: 100%; min-height: 44px; border-radius: 14px; border: 1px solid var(--border);
+      background: var(--soft); padding: 10px 14px; font-size: 14px;
     }
-    .chk-row:last-child { border-bottom: 0; padding-bottom: 0; }
-    .chk-box {
-      width: 24px;
-      height: 24px;
-      border-radius: 7px;
-      border: 2px solid var(--primary);
-      background: var(--white);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex: none;
-      color: var(--white);
-    }
-    .chk-box.on { background: var(--ok); border-color: var(--ok); }
+    .inp:focus { outline: none; border-color: var(--primary); background: var(--white); }
 
-    /* Quick Actions Strip */
-    .quick-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
-    .quick-strip::-webkit-scrollbar { display: none; }
-    .quick-tile {
-      width: 92px;
-      flex: none;
-      background: var(--white);
-      border: 1px solid var(--line);
-      border-radius: 16px;
-      padding: 12px 8px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 8px;
-      text-align: center;
+    /* Mood Check-in */
+    .mood-row { display: flex; gap: 8px; margin-top: 12px; }
+    .mood-btn {
+      flex: 1; min-height: 48px; border-radius: 14px; border: 1px solid #E5E7EB; background: var(--soft);
+      display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13.5px; font-weight: 700; color: var(--ink);
     }
-    .quick-tile:hover { background: var(--soft); }
+    .mood-btn.on { border-color: var(--btn-end); background: var(--lav); color: var(--btn-end); }
+    .mood-btn.bad { border-color: var(--bad-line); background: #FFF4F3; color: var(--bad); }
+    .mood-btn.bad.on { border-color: var(--bad); background: var(--bad-bg); }
 
-    /* Calendar */
+    .urgent-card { background: var(--bad-bg); border-radius: 22px; padding: 14px; display: flex; align-items: center; gap: 12px; box-shadow: var(--shadow); }
+    .urgent-ic { width: 44px; height: 44px; border-radius: 14px; background: var(--bad); color: var(--white); display: flex; align-items: center; justify-content: center; flex: none; }
+
+    .chk-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); width: 100%; }
+    .chk-circle {
+      width: 26px; height: 26px; border-radius: 13px; border: 2px solid var(--hero-end); background: var(--white);
+      display: flex; align-items: center; justify-content: center; flex: none; color: var(--white);
+    }
+    .chk-circle.on { background: var(--ok); border-color: var(--ok); }
+
+    .qa-card { background: var(--white); border-radius: 26px; padding: 16px 8px; display: flex; align-items: flex-start; box-shadow: var(--shadow); }
+    .qa-item { flex: 1; display: flex; flex-direction: column; align-items: center; text-align: center; padding: 0 4px; }
+    .qa-circle { width: 48px; height: 48px; border-radius: 24px; background: var(--lav); color: var(--btn-end); display: flex; align-items: center; justify-content: center; position: relative; }
+    .qa-dot { position: absolute; top: 1px; right: 1px; width: 11px; height: 11px; border-radius: 6px; background: var(--bad); border: 1.5px solid var(--white); }
+
+    .hero-seg { margin-top: 16px; display: flex; background: rgba(255,255,255,0.18); border-radius: 24px; padding: 4px; gap: 4px; }
+    .hero-seg button { flex: 1; min-height: 42px; border-radius: 20px; font-size: 14px; font-weight: 700; color: var(--white); text-align: center; }
+    .hero-seg button.on { background: var(--white); color: var(--ink); box-shadow: var(--shadow); }
+
     .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
-    .cal-cell {
-      height: 46px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 2px;
-      border-radius: 12px;
-    }
-    .cal-num {
-      width: 32px;
-      height: 32px;
-      border-radius: 16px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 13px;
-      font-weight: 600;
-    }
-    .cal-cell.sel .cal-num { background: var(--primary); color: var(--white); font-weight: 700; }
+    .cal-cell { height: 42px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-radius: 12px; }
+    .cal-num { width: 30px; height: 30px; border-radius: 15px; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; }
+    .cal-cell.sel .cal-num { background: var(--btn-end); color: var(--white); font-weight: 700; }
     .dot { width: 6px; height: 6px; border-radius: 3px; }
     .dot-ok { background: var(--ok); }
-    .dot-warn { background: #D99B00; }
+    .dot-warn { background: #B45309; }
     .dot-bad { background: var(--bad); }
 
-    /* Segmented Filter */
-    .seg { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
-    .chip {
-      padding: 8px 14px;
-      border-radius: 999px;
-      border: 1px solid var(--line);
-      background: var(--white);
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--ink);
-      white-space: nowrap;
-    }
-    .chip.on { background: var(--primary); color: var(--white); border-color: var(--primary); }
+    .menu-row { display: flex; align-items: center; padding: 16px; gap: 14px; width: 100%; border-bottom: 1px solid var(--line); }
+    .menu-row:last-child { border-bottom: 0; }
 
-    /* Vitals Grid */
-    .vitals-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .vital-card {
-      background: var(--white);
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 12px;
+    .drop-backdrop { position: absolute; inset: 0; background: rgba(15, 23, 42, 0.25); z-index: 30; display: flex; flex-direction: column; }
+    .drop-menu {
+      position: absolute; top: 66px; right: 16px; min-width: 240px; background: var(--white);
+      border-radius: 20px; border: 1px solid var(--line); padding: 6px 0; box-shadow: var(--shadow);
     }
-    .vital-card.hi { background: var(--bad-bg); border-color: var(--bad-line); }
+    .drop-item { width: 100%; min-height: 48px; padding: 0 16px; display: flex; align-items: center; gap: 12px; font-size: 15px; font-weight: 600; color: var(--ink); }
+    .drop-item:hover { background: var(--soft); }
+
+    .sheet-modal {
+      margin-top: auto; width: 100%; background: var(--white); border-radius: 26px 26px 0 0;
+      padding: 20px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 -8px 30px rgba(30,21,64,0.18);
+    }
+
+    .vitals-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .vital-card { background: var(--white); border-radius: 18px; padding: 14px; box-shadow: var(--shadow); }
+    .vital-card.hi { background: var(--bad-bg); border: 1px solid var(--bad-line); }
+    .seg-chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+    .chip { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--white); font-size: 13px; font-weight: 600; white-space: nowrap; }
+    .chip.on { background: var(--btn-end); color: var(--white); border-color: var(--btn-end); }
+
+    /* Switch toggle */
+    .sw { width: 46px; height: 26px; border-radius: 13px; background: #D8D2EC; position: relative; transition: background 0.15s; flex: none; }
+    .sw.on { background: var(--btn-end); }
+    .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 10px; background: #fff; transition: transform 0.15s; }
+    .sw.on::after { transform: translateX(20px); }
 
     /* Chat */
     .chat-wrap { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
-    .bub { max-width: 82%; padding: 10px 14px; border-radius: 16px; font-size: 14px; line-height: 1.45; }
-    .bub.me { align-self: flex-end; background: var(--primary); color: var(--white); border-bottom-right-radius: 6px; }
-    .bub.them { align-self: flex-start; background: var(--white); border: 1px solid var(--line); color: var(--ink); border-bottom-left-radius: 6px; }
-    .chat-bar {
-      background: var(--white);
-      border-top: 1px solid var(--line);
-      padding: 10px 14px;
-      display: flex;
-      gap: 8px;
-      align-items: center;
-    }
-    .chat-input {
-      flex: 1;
-      height: 44px;
-      border-radius: 14px;
-      border: 1px solid var(--line);
-      background: var(--soft);
-      padding: 0 14px;
-      font-size: 14px;
-    }
+    .bub { max-width: 82%; padding: 11px 14px; border-radius: 18px; font-size: 14px; line-height: 1.45; cursor: pointer; }
+    .bub.me { align-self: flex-end; background: var(--btn-end); color: var(--white); border-bottom-right-radius: 6px; }
+    .bub.them { align-self: flex-start; background: var(--white); border: 1px solid var(--border); color: var(--ink); border-bottom-left-radius: 6px; }
+    .bub.deleted { opacity: 0.65; font-style: italic; }
+    .loc-card { background: rgba(255,255,255,0.16); border-radius: 12px; padding: 10px; margin-bottom: 4px; }
+    .chat-bar { background: var(--white); border-top: 1px solid var(--line); padding: 10px 14px; display: flex; gap: 8px; align-items: center; }
+    .chat-input { flex: 1; height: 44px; border-radius: 14px; border: 1px solid var(--border); background: var(--soft); padding: 0 14px; font-size: 14px; }
     .chat-input:focus { outline: none; border-color: var(--primary); background: var(--white); }
 
     /* Bottom Nav */
-    .nav {
-      background: var(--white);
-      border-top: 1px solid var(--line);
-      display: flex;
-      padding: 6px 6px 10px;
-      flex: none;
-      z-index: 10;
-    }
-    .nav button {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 3px;
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--muted);
-      padding: 4px 0;
-    }
-    .nav .pill {
-      padding: 4px 14px;
-      border-radius: 999px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
+    .nav { background: var(--white); border-top: 1px solid var(--border); display: flex; padding: 6px 4px 10px; flex: none; z-index: 10; }
+    .nav button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 12px; font-weight: 500; color: var(--muted); padding: 4px 0; min-height: 50px; }
+    .nav .pill { padding: 4px 14px; border-radius: 999px; display: flex; align-items: center; justify-content: center; }
     .nav button.on { color: var(--primary); font-weight: 600; }
     .nav button.on .pill { background: var(--lav); }
 
-    /* Modal / Sheet */
-    .overlay {
-      position: absolute;
-      inset: 0;
-      background: rgba(30, 22, 54, 0.45);
-      display: flex;
-      align-items: flex-end;
-      z-index: 30;
-    }
-    .sheet {
-      width: 100%;
-      background: var(--white);
-      border-radius: 24px 24px 0 0;
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
     .toast {
-      position: absolute;
-      left: 16px;
-      right: 16px;
-      bottom: 84px;
-      background: var(--ink);
-      color: var(--white);
-      padding: 12px 16px;
-      border-radius: 14px;
-      font-size: 14px;
-      font-weight: 600;
-      z-index: 40;
-      text-align: center;
+      position: absolute; left: 16px; right: 16px; bottom: 84px; background: var(--ink); color: var(--white);
+      padding: 12px 16px; border-radius: 14px; font-size: 13.5px; font-weight: 600; z-index: 50; text-align: center;
     }
     .ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
     .hidden { display: none !important; }
@@ -422,74 +262,136 @@
 </head>
 <body>
   <main class="phone" aria-label="VivoQuest Patient App">
-    <header class="hdr" id="app-header"></header>
     <section id="app-body" style="flex:1;display:flex;flex-direction:column;overflow:hidden"></section>
     <nav class="nav" id="app-nav" aria-label="Main navigation"></nav>
-    <div id="app-modal" class="overlay hidden"></div>
+    <div id="app-modal" class="drop-backdrop hidden" onclick="closeModal()"></div>
     <div id="app-toast" class="toast hidden" role="status"></div>
   </main>
 
   <script>
-    const LOGO_IMG = `<img src="data:image/png;base64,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" alt="VivoQuest" style="height:34px;width:auto;display:block;object-fit:contain;" />`;
+    const STORAGE_KEY = 'vq_patient_ref_v2';
+
+    const LOGO_SVG = `<svg width="25" height="25" viewBox="0 0 24 24" fill="none">
+      <path d="M3.5 11 12 3.5 20.5 11V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19z" stroke="#3F1FA8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M12 17.2c-2.4-1.6-3.6-2.8-3.6-4.2a1.9 1.9 0 0 1 3.6-.8 1.9 1.9 0 0 1 3.6.8c0 1.4-1.2 2.6-3.6 4.2z" fill="#3F1FA8"/>
+    </svg>`;
 
     const ICONS = {
       home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
       cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
-      rep: '<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/>',
       pill: '<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/>',
       more: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+      bag: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/>',
       bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+      dots: '<circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/>',
       back: '<path d="m15 18-6-6 6-6"/>',
       right: '<path d="m9 18 6-6-6-6"/>',
-      alert: '<path d="M12 4 2.5 20h19zM12 10v4M12 17h.01"/>',
+      clip: '<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/>',
+      steth: '<path d="M4.8 2.3A.3.3 0 1 0 5 2H4a2 2 0 0 0-2 2v5a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6V4a2 2 0 0 0-2-2h-1a.2.2 0 1 0 .3.3"/><path d="M8 15v1a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6v-4"/><circle cx="20" cy="10" r="2"/>',
+      alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
       msg: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
       check: '<path d="M5 12.5 9.5 17 19 7.5"/>',
       dl: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
       share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
       users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+      receipt: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h4"/>',
       set: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
-      send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
       shield: '<path d="M12 2 4 5v6c0 5.5 3.4 10.6 8 12 4.6-1.4 8-6.5 8-12V5z"/>',
+      help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+      headset: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>',
+      logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+      smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>',
+      meh: '<circle cx="12" cy="12" r="10"/><line x1="8" y1="15" x2="16" y2="15"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>',
+      frown: '<circle cx="12" cy="12" r="10"/><path d="M16 16s-1.5-2-4-2-4 2-4 2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>',
+      send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+      pin: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
+      trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
     };
     const ic = (name, size = 20) => `<svg class="ic" style="width:${size}px;height:${size}px" viewBox="0 0 24 24">${ICONS[name] || ''}</svg>`;
 
-    const state = {
-      tab: 'home',
-      sub: null, // 'report_detail' | 'alerts' | 'msgs' | 'notifications' | 'settings' | 'visit_detail'
-      lang: 'en',
-      selectedDay: 4,
-      alertFilter: 'all',
-      showPrescribed: false,
-      tasks: [
-        { id: 1, title: 'Amlodipine 5 mg', slot: 'Morning', time: '8:00 AM', instr: 'After breakfast • 30 days', done: true },
-        { id: 2, title: 'Metformin 500 mg', slot: 'Morning', time: '8:00 AM', instr: 'After breakfast • 30 days', done: false },
-        { id: 3, title: '6–8 Glasses Hydration & Low-Salt Diet', slot: 'Afternoon', time: '1:00 PM', instr: 'Daily care instruction', done: false },
-        { id: 4, title: 'Atorvastatin 10 mg', slot: 'Night', time: '9:00 PM', instr: 'After dinner • 30 days', done: false },
-      ],
-      visits: [
-        { id: 43, day: 2, date: '2026-12-02', time: '10:30 AM', nurse: 'Priya Kulkarni, RN', status: 'COMPLETED' },
-        { id: 44, day: 4, date: '2026-12-04', time: '11:30 AM', nurse: 'Priya Kulkarni, RN', status: 'CONFIRMED' },
-        { id: 45, day: 7, date: '2026-12-07', time: '4:00 PM', nurse: 'Priya Kulkarni, RN', status: 'PROPOSED' },
-        { id: 42, day: 1, date: '2026-12-01', time: '9:00 AM', nurse: 'Priya Kulkarni, RN', status: 'CANCELLED' },
-      ],
-      alerts: [
-        { id: 1, cat: 'health', prio: 'review', critical: false, read: false, title: 'Blood Pressure Increased vs Last Visit', msg: 'BP rose from 124/80 mmHg to 146/90 mmHg on Visit #43. Please contact your doctor for advice.', date: 'Dec 2' },
-        { id: 2, cat: 'medication', prio: 'attention', critical: false, read: false, title: 'Pending Morning Dose: Metformin 500 mg', msg: 'Scheduled for 8:00 AM. Open Care Plan to mark taken if completed.', date: 'Today' },
-      ],
-      notifs: [
-        { id: 1, read: false, text: 'Priya Kulkarni, RN confirmed today\'s visit at 11:30 AM.', time: '9:05 AM', dest: 'visits' },
-        { id: 2, read: false, text: 'Visit #43 Medical Report & PDF are ready to view.', time: 'Yesterday', dest: 'reports' },
-        { id: 3, read: true, text: 'Dr. Meera Joshi approved your post-discharge Care Plan.', time: 'Dec 1', dest: 'plan' },
-      ],
-      msgs: [
-        { id: 1, me: false, text: 'Good morning! I will arrive at 11:30 AM for your vitals check.', time: '9:10 AM' },
-        { id: 2, me: true, text: 'Thank you Nurse Priya, I have kept my medicine strips ready.', time: '9:15 AM' },
-      ],
-    };
+    function defaultState() {
+      return {
+        tab: 'home',
+        sub: null,
+        activeVisitId: 45,
+        activeReportId: 44,
+        planSeg: 'medicines',
+        healthRange: '7d',
+        chargeScope: 'current',
+        lang: 'en',
+        selectedDay: 9,
+        alertFilter: 'all',
+        checkinMood: null,
+        checkinNote: '',
+        shareLoc: true,
+        proposeOpen: false,
+        tasks: [
+          { id: 1, title: 'Amlodipine 5 mg', slot: 'Morning', time: '8:00 AM', dose: '1 tablet', instr: 'After breakfast • 30 days', done: true },
+          { id: 2, title: 'Metformin 500 mg', slot: 'Morning', time: '8:00 AM', dose: '1 tablet', instr: 'After breakfast • 30 days', done: false },
+          { id: 3, title: '6–8 Glasses Hydration & Low-Salt Diet', slot: 'Afternoon', time: '1:00 PM', dose: 'Routine', instr: 'Daily care instruction', done: false },
+          { id: 4, title: 'Atorvastatin 10 mg', slot: 'Night', time: '9:00 PM', dose: '1 tablet', instr: 'After dinner • 30 days', done: false },
+        ],
+        visits: [
+          { id: 43, day: 2, date: '2026-12-02', time: '10:30 AM', nurse: 'Priya Kulkarni, RN', status: 'COMPLETED' },
+          { id: 44, day: 6, date: '2026-12-06', time: '09:30 AM', nurse: 'Priya Kulkarni, RN', status: 'COMPLETED' },
+          { id: 45, day: 9, date: '2026-12-09', time: '11:30 AM', nurse: 'Priya Kulkarni, RN', status: 'CONFIRMED' },
+          { id: 46, day: 12, date: '2026-12-12', time: '4:00 PM', nurse: 'Priya Kulkarni, RN', status: 'PROPOSED' },
+        ],
+        alerts: [
+          { id: 1, cat: 'health', prio: 'urgent', urgent: true, read: false, title: 'Blood Pressure Needs Review', reading: '146/90 mmHg', msg: 'BP rose from 124/80 mmHg to 146/90 mmHg on Visit #44. Please contact your doctor for advice.', date: 'Dec 6' },
+          { id: 2, cat: 'medication', prio: 'attention', urgent: false, read: false, title: 'Pending Morning Dose: Metformin 500 mg', reading: 'Scheduled 8:00 AM', msg: 'Open My Plan to mark taken once completed.', date: 'Today' },
+        ],
+        notifs: [
+          { id: 1, read: false, text: 'Priya Kulkarni, RN confirmed today\'s visit at 11:30 AM.', time: '9:05 AM', dest: 'visits' },
+          { id: 2, read: false, text: 'Visit #44 Medical Report & PDF are ready to view.', time: 'Dec 6', dest: 'reports' },
+          { id: 3, read: true, text: 'Dr. Meera Joshi approved your post-discharge Care Plan.', time: 'Dec 1', dest: 'plan' },
+        ],
+        msgs: [
+          { id: 1, me: false, type: 'TEXT', text: 'Good morning! I will arrive at 11:30 AM for your vitals check.', time: '9:10 AM', deleted: false },
+          { id: 2, me: true, type: 'TEXT', text: 'Thank you Nurse Priya, I have kept my medicine strips ready.', time: '9:15 AM', deleted: false },
+        ],
+        extraReqs: [
+          { id: 1, title: 'Blood Sugar & HbA1c Home Sample', status: 'ASSIGNED', date: 'Dec 10 · 8:00 AM', fee: '₹450' },
+        ],
+        family: [
+          { id: 1, name: 'Rohan Deshmukh', relation: 'Son', phone: '+91 98220 11223', can_view_visits: true, can_view_care_plan: true, can_view_reports: true, can_tick_reminders: true },
+          { id: 2, name: 'Sunita Deshmukh', relation: 'Spouse', phone: '+91 98220 44556', can_view_visits: true, can_view_care_plan: true, can_view_reports: false, can_tick_reminders: false },
+        ],
+        deleteRequests: [],
+        supportTickets: [
+          { id: 1, subject: 'Visit #44 Invoice Query', status: 'OPEN', date: 'Dec 7' },
+        ],
+      };
+    }
 
-    const TEXT = {
-      en: { chip: 'मर', greet: 'Good morning', nextVisit: 'Next Nurse Visit', care: "Today's Care", quick: 'Quick Actions', team: 'Care Team', alert: 'Health Alerts', rep: 'Latest Medical Report' },
-      mr: { chip: 'EN', greet: 'शुभ सकाळ', nextVisit: 'पुढील नर्स भेट', care: 'आजची काळजी', quick: 'त्वरित सेवा', team: 'काळजी पथक', alert: 'आरोग्य सूचना', rep: 'ताजा वैद्यकीय अहवाल' },
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return defaultState();
+        return { ...defaultState(), ...JSON.parse(raw) };
+      } catch {
+        return defaultState();
+      }
+    }
+
+    let state = loadState();
+    function saveState() {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+    }
+
+    const STR = {
+      en: {
+        nextVisit: 'NEXT NURSE VISIT', todaysCare: "Today's Care", feelingQ: 'How are you feeling today?',
+        good: 'Good', okay: 'Okay', notWell: 'Not well',
+        lastVisit: 'Last\nVisit', weekMeds: "This Week's\nMeds", extraCare: 'Need Extra\nCare',
+        careTeam: 'Care Team', latestRep: 'LATEST MEDICAL REPORT', dlPdf: 'Download PDF', msgBtn: 'Message',
+      },
+      mr: {
+        nextVisit: 'पुढील नर्स भेट', todaysCare: 'आजची काळजी', feelingQ: 'आज तुम्हाला कसे वाटत आहे?',
+        good: 'छान', okay: 'ठीक', notWell: 'बरे नाही',
+        lastVisit: 'शेवटची\nभेट', weekMeds: 'आठवड्याची\nऔषधे', extraCare: 'अतिरिक्त\nकाळजी',
+        careTeam: 'काळजी पथक', latestRep: 'ताजा वैद्यकीय अहवाल', dlPdf: 'PDF डाउनलोड', msgBtn: 'संदेश',
+      }
     };
 
     function toast(msg) {
@@ -500,51 +402,650 @@
       window.__t = setTimeout(() => el.classList.add('hidden'), 2400);
     }
 
-    function statusBadge(st) {
-      if (st === 'COMPLETED' || st === 'CONFIRMED') return `<span class="badge b-ok">${st === 'COMPLETED' ? 'Completed' : 'Confirmed'}</span>`;
-      if (st === 'CANCELLED') return `<span class="badge b-bad">Cancelled</span>`;
-      return `<span class="badge b-warn">Pending</span>`;
+    function statusPill(st) {
+      if (st === 'COMPLETED' || st === 'CONFIRMED') return `<span class="pill-tag t-ok">${st === 'COMPLETED' ? 'Completed' : 'Confirmed'}</span>`;
+      if (st === 'CANCELLED') return `<span class="pill-tag t-bad">Cancelled</span>`;
+      return `<span class="pill-tag t-warn">Pending</span>`;
     }
 
-    function renderHeader() {
-      const hdr = document.getElementById('app-header');
+    function heroTopButtons() {
       const unreadNotifs = state.notifs.filter(n => !n.read).length;
-      const t = TEXT[state.lang];
-      const subTitles = {
-        report_detail: 'Visit #43 Medical Report',
-        alerts: 'Health Alerts',
-        msgs: 'Priya Kulkarni, RN',
-        notifications: `Notifications (${unreadNotifs} unread)`,
-        settings: 'Settings',
-        visit_detail: 'Visit #44 Details',
-      };
-      const tabTitles = { visits: 'Visits & Calendar', reports: 'Medical Reports', plan: 'Care Plan & Health', more: 'More' };
+      const hasUnreadMenu = state.alerts.some(a => !a.read);
+      return `<div class="hero-actions">
+        <button class="gbtn" title="Care Store" onclick="openSub('store')">${ic('bag', 20)}</button>
+        <button class="gbtn" title="Notifications" onclick="openSub('notifications')">
+          ${ic('bell', 20)}
+          ${unreadNotifs > 0 ? `<span class="badge-cnt">${unreadNotifs}</span>` : ''}
+        </button>
+        <button class="gbtn" title="More Options" onclick="openMenu()">
+          ${ic('dots', 20)}
+          ${hasUnreadMenu ? '<span class="badge-dot"></span>' : ''}
+        </button>
+      </div>`;
+    }
 
-      const leftHtml = state.sub
-        ? `<button class="ibtn" aria-label="Back" onclick="goBack()">${ic('back')}</button>
-           <div style="min-width:0"><div class="hdr-title">${subTitles[state.sub] || 'VivoQuest'}</div></div>`
-        : state.tab === 'home'
-          ? `<div style="display:flex;flex-direction:column;gap:2px;min-width:0">
-               ${LOGO_IMG}
-               <div class="hdr-eyebrow">${t.greet}, Kamal Deshmukh</div>
-             </div>`
-          : `<div style="display:flex;align-items:center;gap:10px;min-width:0">
-               ${LOGO_IMG}
-               <div class="hdr-title" style="font-size:15px;color:var(--muted)">• ${tabTitles[state.tab]}</div>
-             </div>`;
+    function openModal(html) {
+      const el = document.getElementById('app-modal');
+      el.innerHTML = html;
+      el.classList.remove('hidden');
+    }
+    window.closeModal = () => { document.getElementById('app-modal').classList.add('hidden'); };
 
-      hdr.innerHTML = `
-        <div class="hdr-left">${leftHtml}</div>
-        <div class="hdr-actions">
-          ${!state.sub && state.tab === 'home' ? `<button class="lang-btn" onclick="toggleLang()">${t.chip}</button>` : ''}
-          ${!state.sub ? `
-            <button class="ibtn" aria-label="Notifications" onclick="openSub('notifications')">
-              ${ic('bell', 18)}
-              ${unreadNotifs > 0 ? `<span class="unread-dot">${unreadNotifs}</span>` : ''}
+    window.openMenu = () => {
+      const unreadAlerts = state.alerts.filter(a => !a.read).length;
+      openModal(`<div class="drop-menu" onclick="event.stopPropagation()">
+        <button class="drop-item" onclick="closeModal();openSub('reports')">${ic('clip', 19)} <span style="flex:1">Past Reports</span></button>
+        <button class="drop-item" onclick="closeModal();openSub('msgs')">${ic('msg', 19)} <span style="flex:1">Care Team Messages</span></button>
+        <button class="drop-item" onclick="closeModal();openSub('alerts')">
+          <span style="color:var(--bad);display:flex">${ic('alert', 19)}</span>
+          <span style="flex:1">Health Alerts</span>
+          ${unreadAlerts > 0 ? `<span class="pill-tag t-bad" style="padding:2px 8px">${unreadAlerts}</span>` : ''}
+        </button>
+        <button class="drop-item" onclick="closeModal();openSub('support')">${ic('headset', 19)} <span style="flex:1">Contact Support</span></button>
+      </div>`);
+    };
+
+    function renderHome() {
+      const t = STR[state.lang];
+      const done = state.tasks.filter(x => x.done).length;
+      const total = state.tasks.length;
+      const pct = Math.round((done / total) * 100);
+      const circ = 2 * Math.PI * 26;
+      const dash = `${(circ * (pct / 100)).toFixed(1)} ${circ.toFixed(1)}`;
+      const nextV = state.visits.find(v => v.status === 'CONFIRMED' || v.status === 'PROPOSED') || state.visits[0];
+      const urgent = state.alerts.find(a => a.urgent && !a.read);
+
+      return `<div class="main-scroll">
+        <div class="hero">
+          <div class="hero-top">
+            <div class="hero-brand">
+              <div class="logo-tile">${LOGO_SVG}</div>
+              <div style="min-width:0">
+                <div class="hero-title">VivoQuest</div>
+                <div class="hero-sub">Wed, 9 Dec 2026</div>
+              </div>
+            </div>
+            ${heroTopButtons()}
+          </div>
+
+          <div class="hero-card">
+            <div class="between">
+              <span class="eyebrow">${t.nextVisit}</span>
+              ${statusPill(nextV.status)}
+            </div>
+            <div style="font-size:22px;font-weight:800;margin-top:8px;letter-spacing:-0.3px">${nextV.date} · ${nextV.time}</div>
+            <div class="row" style="margin-top:12px">
+              <div class="avatar-circle">PK</div>
+              <div style="flex:1">
+                <div style="font-size:14.5px;font-weight:700">${nextV.nurse}</div>
+                <div class="small">Home Care Visit</div>
+              </div>
+            </div>
+            <div style="margin-top:16px;display:flex;gap:10px">
+              <button class="btn btn-grad" style="flex:1" onclick="openVisit(${nextV.id})">View Details</button>
+              ${nextV.status === 'PROPOSED' ? `<button class="btn btn-lav" style="flex:1" onclick="acceptVisit(${nextV.id})">Accept Visit</button>` : ''}
+            </div>
+          </div>
+        </div>
+
+        <div class="body-pad">
+          ${!state.checkinMood ? `
+            <div class="card-sm">
+              <div style="font-size:16px;font-weight:700">${t.feelingQ}</div>
+              <div class="mood-row">
+                <button class="mood-btn" onclick="setMood('GOOD')"><span style="color:var(--btn-end);display:flex">${ic('smile', 18)}</span> ${t.good}</button>
+                <button class="mood-btn" onclick="setMood('OKAY')"><span style="color:var(--btn-end);display:flex">${ic('meh', 18)}</span> ${t.okay}</button>
+                <button class="mood-btn bad" onclick="setMood('NOT_WELL')"><span style="color:var(--bad);display:flex">${ic('frown', 18)}</span> ${t.notWell}</button>
+              </div>
+            </div>
+          ` : `
+            <div class="card-sm between" style="padding:12px 16px;border-radius:18px">
+              <span style="font-size:14px;font-weight:700;color:var(--ok)">Today: ${state.checkinMood === 'GOOD' ? t.good : state.checkinMood === 'OKAY' ? t.okay : t.notWell} ✓</span>
+              <button style="font-size:13.5px;font-weight:700;color:var(--btn-end)" onclick="openSub('feeling')">Add details</button>
+            </div>
+          `}
+
+          ${urgent ? `
+            <button class="urgent-card clickable" onclick="openSub('alerts')">
+              <div class="urgent-ic">${ic('alert', 21)}</div>
+              <div style="flex:1;min-width:0">
+                <div style="font-size:14.5px;font-weight:700;color:var(--bad-text)">${urgent.title}</div>
+                <div style="font-size:13px;font-weight:600;color:var(--ink);margin-top:2px">${urgent.reading}</div>
+              </div>
+              <span style="color:var(--bad);display:flex">${ic('right', 18)}</span>
             </button>
-            <button class="avatar-btn" aria-label="Settings" onclick="openSub('settings')">KD</button>
           ` : ''}
-        </div>`;
+
+          <div class="card">
+            <button class="row" style="width:100%" onclick="setTab('plan')">
+              <div style="position:relative;width:62px;height:62px;flex:none">
+                <svg viewBox="0 0 60 60" width="62" height="62" style="transform:rotate(-90deg)">
+                  <circle cx="30" cy="30" r="26" fill="none" stroke="var(--lav)" stroke-width="6"></circle>
+                  <circle cx="30" cy="30" r="26" fill="none" stroke="${pct === 100 ? 'var(--ok)' : 'var(--btn-end)'}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${dash}"></circle>
+                </svg>
+                <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700">${pct}%</div>
+              </div>
+              <div style="flex:1">
+                <div class="sec-title">${t.todaysCare}</div>
+                <div class="sub">${pct === 100 ? 'All done today!' : `${done} of ${total} completed today`}</div>
+              </div>
+            </button>
+            <div style="margin-top:12px">
+              ${state.tasks.map(k => `
+                <button class="chk-row" onclick="toggleTask(${k.id})">
+                  <span class="chk-circle ${k.done ? 'on' : ''}">${k.done ? ic('check', 14) : ''}</span>
+                  <span style="flex:1;min-width:0">
+                    <span style="display:block;font-size:15px;font-weight:700;${k.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">${k.title}</span>
+                    <span class="small">${k.time} · ${k.dose} · ${k.slot}</span>
+                  </span>
+                  ${k.done ? '<span class="pill-tag t-ok">Done</span>' : '<span class="pill-tag t-warn">Due now</span>'}
+                </button>`).join('')}
+            </div>
+          </div>
+
+          <div class="qa-card">
+            <button class="qa-item" onclick="openReport(44)">
+              <span class="qa-circle">${ic('clip', 20)}<span class="qa-dot"></span></span>
+              <span style="font-size:11.5px;font-weight:700;margin-top:8px;line-height:1.25;white-space:pre-line">${t.lastVisit}</span>
+              <span style="font-size:11px;font-weight:600;color:var(--btn-end);margin-top:2px">146/90</span>
+            </button>
+            <button class="qa-item" onclick="openSub('week_meds')">
+              <span class="qa-circle">${ic('pill', 20)}</span>
+              <span style="font-size:11.5px;font-weight:700;margin-top:8px;line-height:1.25;white-space:pre-line">${t.weekMeds}</span>
+              <span style="font-size:11px;font-weight:600;margin-top:2px">${done} of ${total}</span>
+            </button>
+            <button class="qa-item" onclick="openSub('extra_care')">
+              <span class="qa-circle">${ic('steth', 20)}</span>
+              <span style="font-size:11.5px;font-weight:700;margin-top:8px;line-height:1.25;white-space:pre-line">${t.extraCare}</span>
+              <span style="font-size:11px;font-weight:600;color:var(--btn-end);margin-top:2px">${state.extraReqs.length ? 'Requested' : 'Request'}</span>
+            </button>
+          </div>
+
+          <div class="card">
+            <div class="sec-title" style="margin-bottom:14px">${t.careTeam}</div>
+            <div class="row">
+              <div class="avatar-circle">PK</div>
+              <div style="flex:1">
+                <div style="font-size:15px;font-weight:700">Priya Kulkarni, RN</div>
+                <div class="small">Assigned Home Nurse</div>
+              </div>
+              <button class="btn" style="min-height:42px;background:var(--btn-end);color:#fff;padding:0 16px" onclick="openSub('msgs')">${t.msgBtn}</button>
+            </div>
+            <div class="row" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+              <div class="avatar-circle" style="background:var(--lav);color:var(--btn-end)">${ic('steth', 20)}</div>
+              <div style="flex:1">
+                <div style="font-size:15px;font-weight:700">Dr. Meera Joshi</div>
+                <div class="small">Treating Doctor · Contact directly for appointments</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card between">
+            <button style="flex:1;min-width:0" onclick="openReport(44)">
+              <div class="small" style="font-weight:700;letter-spacing:0.8px;text-transform:uppercase">${t.latestRep}</div>
+              <div style="font-size:15.5px;font-weight:700;margin-top:3px">Visit 44 · 6 Dec</div>
+            </button>
+            <button class="btn btn-lav" style="min-height:42px;padding:0 14px" onclick="toast('Downloading Visit #44 PDF...')">${ic('dl', 16)} ${t.dlPdf}</button>
+          </div>
+        </div>
+      </div>`;
+    }
+
+    function renderVisits() {
+      const days = Array.from({ length: 14 }, (_, i) => i + 1);
+      const dayVisits = state.visits.filter(v => v.day === state.selectedDay);
+      return `<div class="main-scroll">
+        <div class="hero">
+          <div class="hero-top">
+            <div><div class="hero-title" style="font-size:22px">Visits</div><div class="hero-sub">VivoQuest</div></div>
+            ${heroTopButtons()}
+          </div>
+          <div class="hero-card">
+            <div class="between" style="margin-bottom:12px">
+              <span style="font-size:16px;font-weight:800">December 2026</span>
+              <span class="pill-tag t-info">Calendar</span>
+            </div>
+            <div class="cal-grid">
+              ${['S','M','T','W','T','F','S'].map(d => `<div class="small" style="font-weight:700">${d}</div>`).join('')}
+              ${days.map(d => {
+                const vs = state.visits.filter(v => v.day === d);
+                const dotCls = vs.some(v => v.status === 'CONFIRMED' || v.status === 'COMPLETED') ? 'dot-ok' : vs.length ? 'dot-warn' : '';
+                return `<button class="cal-cell ${state.selectedDay === d ? 'sel' : ''}" onclick="selectDay(${d})">
+                  <span class="cal-num">${d}</span>
+                  ${dotCls ? `<span class="dot ${dotCls}"></span>` : '<span style="height:6px"></span>'}
+                </button>`;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="body-pad">
+          <div class="sec-title">Visits on Dec ${state.selectedDay}</div>
+          ${dayVisits.length === 0 ? `<div class="card" style="text-align:center;padding:24px"><div style="font-weight:700">No visits on Dec ${state.selectedDay}</div><div class="sub" style="margin-top:4px">Tap Dec 2, 6, 9, or 12 above.</div></div>` :
+            dayVisits.map(v => `
+              <div class="card">
+                <div class="between"><span style="font-size:16px;font-weight:700">${v.date} · ${v.time}</span>${statusPill(v.status)}</div>
+                <div class="sub" style="margin-top:4px">Nurse: ${v.nurse}</div>
+                <div style="display:flex;gap:10px;margin-top:12px">
+                  <button class="btn btn-lav" style="flex:1" onclick="openVisit(${v.id})">View Details</button>
+                  ${v.status === 'PROPOSED' ? `<button class="btn btn-grad" style="flex:1" onclick="acceptVisit(${v.id})">Accept</button>` : ''}
+                  ${v.status === 'COMPLETED' ? `<button class="btn btn-grad" style="flex:1" onclick="openReport(${v.id})">View Report</button>` : ''}
+                </div>
+              </div>`).join('')}
+        </div>
+      </div>`;
+    }
+
+    function renderPlan() {
+      const done = state.tasks.filter(x => x.done).length;
+      const pct = Math.round((done / state.tasks.length) * 100);
+      return `<div class="main-scroll">
+        <div class="hero">
+          <div class="hero-top">
+            <div><div class="hero-title" style="font-size:22px">My Plan</div><div class="hero-sub">VivoQuest</div></div>
+            ${heroTopButtons()}
+          </div>
+          <div class="hero-seg">
+            ${[['medicines','Medicines'],['health','Health'],['plan','Plan']].map(([k, l]) =>
+              `<button class="${state.planSeg === k ? 'on' : ''}" onclick="setPlanSeg('${k}')">${l}</button>`).join('')}
+          </div>
+        </div>
+
+        <div class="body-pad">
+          ${state.planSeg === 'medicines' ? `
+            <div class="card row">
+              <div style="position:relative;width:62px;height:62px;flex:none">
+                <svg viewBox="0 0 60 60" width="62" height="62" style="transform:rotate(-90deg)">
+                  <circle cx="30" cy="30" r="26" fill="none" stroke="var(--lav)" stroke-width="6"></circle>
+                  <circle cx="30" cy="30" r="26" fill="none" stroke="var(--btn-end)" stroke-width="6" stroke-linecap="round" stroke-dasharray="${(2*Math.PI*26*(pct/100)).toFixed(1)} ${(2*Math.PI*26).toFixed(1)}"></circle>
+                </svg>
+                <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700">${pct}%</div>
+              </div>
+              <div style="flex:1">
+                <div style="font-size:16px;font-weight:700">${done} of ${state.tasks.length} done today</div>
+                <div class="small" style="margin-top:2px">Tap Mark Done once you have taken a medicine.</div>
+              </div>
+            </div>
+            ${state.tasks.map(k => `
+              <div class="card-sm row">
+                <div class="icon-sq">${ic('pill')}</div>
+                <div style="flex:1">
+                  <div style="font-size:15px;font-weight:700">${k.title}</div>
+                  <div class="small">${k.slot} · ${k.time} · ${k.instr}</div>
+                </div>
+                ${k.done ? '<span class="pill-tag t-ok">Done</span>' : `<button class="btn btn-grad" style="min-height:38px;padding:0 14px;font-size:13px" onclick="toggleTask(${k.id})">Mark Done</button>`}
+              </div>`).join('')}
+          ` : state.planSeg === 'health' ? `
+            <div class="seg-chips">
+              ${[['7d','7 Days'],['30d','30 Days'],['all','All']].map(([k, l]) =>
+                `<button class="chip ${state.healthRange === k ? 'on' : ''}" onclick="state.healthRange='${k}';saveState();render()">${l}</button>`).join('')}
+            </div>
+            <div class="vitals-grid">
+              <div class="vital-card hi">
+                <div class="small" style="color:var(--bad);font-weight:700">Blood Pressure</div>
+                <div style="font-size:18px;font-weight:800;color:var(--bad);margin-top:4px">146/90</div>
+                <svg viewBox="0 0 100 28" style="width:100%;height:26px;margin-top:6px"><polyline fill="none" stroke="#B3261E" stroke-width="2.5" points="5,22 35,16 68,14 95,6"/></svg>
+              </div>
+              <div class="vital-card">
+                <div class="small" style="font-weight:700">Blood Sugar</div>
+                <div style="font-size:18px;font-weight:800;margin-top:4px">132 mg/dL</div>
+                <svg viewBox="0 0 100 28" style="width:100%;height:26px;margin-top:6px"><polyline fill="none" stroke="#5B33D6" stroke-width="2.5" points="5,18 35,12 68,16 95,10"/></svg>
+              </div>
+              <div class="vital-card">
+                <div class="small" style="font-weight:700">Pulse</div>
+                <div style="font-size:18px;font-weight:800;margin-top:4px">78 bpm</div>
+                <svg viewBox="0 0 100 28" style="width:100%;height:26px;margin-top:6px"><polyline fill="none" stroke="#14693A" stroke-width="2.5" points="5,14 35,15 68,12 95,14"/></svg>
+              </div>
+              <div class="vital-card">
+                <div class="small" style="font-weight:700">SpO2</div>
+                <div style="font-size:18px;font-weight:800;margin-top:4px">98 %</div>
+                <svg viewBox="0 0 100 28" style="width:100%;height:26px;margin-top:6px"><polyline fill="none" stroke="#14693A" stroke-width="2.5" points="5,10 35,8 68,9 95,7"/></svg>
+              </div>
+            </div>
+            <div class="card-sm" style="background:var(--warn-bg)">
+              <div style="font-size:14px;font-weight:700;color:var(--warn)">Some readings need attention. Please contact your doctor for advice.</div>
+            </div>
+          ` : `
+            <div class="card">
+              <div class="between"><span class="pill-tag t-ok">Doctor Approved</span><span class="small">Dec 1, 2026</span></div>
+              <div style="font-size:16px;font-weight:700;margin-top:10px">Approved by Dr. Meera Joshi</div>
+              <div class="sub" style="margin-top:6px">• Low-salt, high-hydration post-discharge diet.<br/>• 15-minute light walk after breakfast.<br/>• Follow-up check with Dr. Meera Joshi on Dec 15.</div>
+            </div>
+          `}
+        </div>
+      </div>`;
+    }
+
+    function renderMore() {
+      const g1 = [
+        { k: 'family', t: 'Family & Caregivers', s: `${state.family.length} linked members · Manage permissions`, i: 'users' },
+        { k: 'charges', t: 'Charges & Payments', s: 'Visit fees & extra care invoices', i: 'receipt' },
+      ];
+      const g2 = [
+        { k: 'settings', t: 'Settings', s: 'Language (EN / मराठी) & reset demo', i: 'set' },
+        { k: 'privacy', t: 'Privacy & My Data', s: 'Consent & account data requests', i: 'shield' },
+        { k: 'support', t: 'Help & Support', s: 'Contact care coordinator or report issue', i: 'help' },
+      ];
+      return `<div class="main-scroll">
+        <div class="hero">
+          <div class="hero-top">
+            <div><div class="hero-title" style="font-size:22px">More</div><div class="hero-sub">VivoQuest</div></div>
+            ${heroTopButtons()}
+          </div>
+          <button class="hero-card row clickable" style="width:100%" onclick="openSub('profile')">
+            <div class="avatar-circle" style="width:54px;height:54px;border-radius:27px;background:var(--hero-end);font-size:18px;font-weight:800">KD</div>
+            <div style="flex:1;min-width:0">
+              <div style="font-size:17px;font-weight:800">Kamal Deshmukh</div>
+              <div class="small" style="margin-top:2px">+91 98765 43210</div>
+              <div style="font-size:13px;font-weight:600;color:var(--btn-end);margin-top:2px">Treating Doctor: Dr. Meera Joshi</div>
+            </div>
+            <span style="color:var(--btn-end);display:flex">${ic('right', 18)}</span>
+          </button>
+        </div>
+
+        <div class="body-pad">
+          <div class="card" style="padding:0;overflow:hidden">
+            ${g1.map(r => `<button class="menu-row" onclick="openSub('${r.k}')"><span class="icon-sq">${ic(r.i)}</span><span style="flex:1"><span style="display:block;font-size:15.5px;font-weight:700">${r.t}</span><span class="small">${r.s}</span></span><span style="color:var(--btn-end)">${ic('right', 18)}</span></button>`).join('')}
+          </div>
+          <div class="card" style="padding:0;overflow:hidden">
+            ${g2.map(r => `<button class="menu-row" onclick="openSub('${r.k}')"><span class="icon-sq">${ic(r.i)}</span><span style="flex:1"><span style="display:block;font-size:15.5px;font-weight:700">${r.t}</span><span class="small">${r.s}</span></span><span style="color:var(--btn-end)">${ic('right', 18)}</span></button>`).join('')}
+          </div>
+          <button class="btn-danger-out" onclick="toast('Log out confirmation')">${ic('logout', 18)} Log Out</button>
+          <div class="small" style="text-align:center;color:#8B85A3;padding-bottom:8px">VivoQuest Patient App v1.0.0 · Local state auto-saved</div>
+        </div>
+      </div>`;
+    }
+
+    function subShell(title, contentHtml, rightAction = '') {
+      return `
+        <div class="sub-hdr">
+          <button class="gbtn" style="width:40px;height:40px" onclick="goBack()">${ic('back', 20)}</button>
+          <div class="sub-hdr-title">${title}</div>
+          ${rightAction}
+        </div>
+        <div class="main-scroll"><div class="body-pad">${contentHtml}</div></div>`;
+    }
+
+    function renderSub() {
+      if (state.sub === 'reports') {
+        return subShell('Medical Reports', `
+          <div class="card-sm row" style="background:var(--lav)">
+            ${ic('clip')}
+            <span class="small" style="color:var(--btn-end);font-weight:600">Tap any report to view vitals, notes, and download the PDF.</span>
+          </div>
+          ${[44, 43].map(id => `
+            <div class="card clickable" onclick="openReport(${id})">
+              <div class="between"><span style="font-size:16px;font-weight:700">Visit #${id} Medical Report</span><span class="pill-tag t-ok">Completed</span></div>
+              <div class="small" style="margin-top:4px">${id === 44 ? '2026-12-06 · 09:30 AM' : '2026-12-02 · 10:30 AM'} · Priya Kulkarni, RN</div>
+              <div style="display:flex;gap:8px;margin-top:12px">
+                <button class="btn btn-lav" style="flex:1;min-height:40px" onclick="event.stopPropagation();toast('Downloading Visit #${id} PDF...')">${ic('dl', 15)} Download PDF</button>
+                <button class="btn btn-out" style="min-height:40px" onclick="event.stopPropagation();toast('Sharing Visit #${id} PDF...')">${ic('share', 15)} Share</button>
+              </div>
+            </div>`).join('')}
+        `);
+      }
+      if (state.sub === 'report_detail') {
+        const id = state.activeReportId || 44;
+        return subShell(`Visit #${id} Medical Report`, `
+          <div class="card">
+            <div class="between"><span class="eyebrow">Kamal Deshmukh · 68 yrs</span><span class="pill-tag t-ok">Completed</span></div>
+            <div style="font-size:18px;font-weight:800;margin-top:4px">${id === 44 ? '2026-12-06 · 09:30 AM' : '2026-12-02 · 10:30 AM'}</div>
+            <div class="sub" style="margin-top:4px">Nurse: Priya Kulkarni, RN · Treating Doctor: Dr. Meera Joshi</div>
+            <div style="display:flex;gap:10px;margin-top:14px">
+              <button class="btn btn-grad" style="flex:1" onclick="toast('Visit #${id} PDF downloaded')">${ic('dl', 16)} Download PDF</button>
+              <button class="btn btn-out" style="flex:1" onclick="toast('Sharing Visit #${id} PDF')">${ic('share', 16)} Share</button>
+            </div>
+          </div>
+          <div class="sec-title">Vital Measurements</div>
+          <div class="vitals-grid">
+            <div class="vital-card hi"><div class="small" style="color:var(--bad);font-weight:700">Blood Pressure (REVIEW)</div><div style="font-size:18px;font-weight:800;color:var(--bad);margin-top:4px">${id === 44 ? '146/90 mmHg' : '134/84 mmHg'}</div></div>
+            <div class="vital-card"><div class="small" style="font-weight:700">Blood Sugar</div><div style="font-size:18px;font-weight:800;margin-top:4px">${id === 44 ? '132 mg/dL' : '124 mg/dL'}</div></div>
+            <div class="vital-card"><div class="small" style="font-weight:700">Pulse</div><div style="font-size:18px;font-weight:800;margin-top:4px">78 bpm</div></div>
+            <div class="vital-card"><div class="small" style="font-weight:700">SpO2</div><div style="font-size:18px;font-weight:800;margin-top:4px">98 %</div></div>
+          </div>
+          <div class="card">
+            <div style="font-size:15px;font-weight:700">Nurse Notes</div>
+            <div class="sub" style="margin-top:4px">Patient resting comfortably. Medicine adherence reviewed; advised low-salt diet and follow-up BP check.</div>
+          </div>
+        `);
+      }
+      if (state.sub === 'visit_detail') {
+        const v = state.visits.find(x => x.id === state.activeVisitId) || state.visits[0];
+        return subShell(`Visit #${v.id} Details`, `
+          <div class="card">
+            <div class="between"><span class="eyebrow">Home Care Visit</span>${statusPill(v.status)}</div>
+            <div style="font-size:21px;font-weight:800;margin-top:8px">${v.date} · ${v.time}</div>
+            <div class="sub" style="margin-top:4px">Assigned Nurse: <strong style="color:var(--ink)">${v.nurse}</strong></div>
+            ${v.status === 'PROPOSED' ? `
+              <div style="display:flex;gap:10px;margin-top:14px">
+                <button class="btn btn-grad" style="flex:1" onclick="acceptVisit(${v.id})">Accept Time</button>
+                <button class="btn btn-lav" style="flex:1" onclick="state.proposeOpen=!state.proposeOpen;render()">Propose Time</button>
+              </div>
+              ${state.proposeOpen ? `
+                <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px">
+                  <input id="prop-time" class="inp" value="5:30 PM" placeholder="Preferred time (e.g. 5:30 PM)" />
+                  <button class="btn btn-grad" onclick="proposeVisit(${v.id})">Send Proposed Time</button>
+                </div>` : ''}
+            ` : ''}
+          </div>
+          <div class="card between">
+            <div style="flex:1">
+              <div style="font-size:15px;font-weight:700">${ic('pin', 16)} Share Live Location</div>
+              <div class="small" style="margin-top:2px">Helps your nurse reach your home on time</div>
+            </div>
+            <button class="btn ${state.shareLoc ? 'btn-grad' : 'btn-out'}" style="min-height:38px;padding:0 14px" onclick="state.shareLoc=!state.shareLoc;saveState();render()">${state.shareLoc ? 'On' : 'Off'}</button>
+          </div>
+          <button class="btn btn-grad" onclick="openSub('msgs')">${ic('msg', 17)} Message Assigned Nurse</button>
+        `);
+      }
+      if (state.sub === 'msgs') {
+        return `
+          <div class="sub-hdr">
+            <button class="gbtn" style="width:40px;height:40px" onclick="goBack()">${ic('back', 20)}</button>
+            <div class="sub-hdr-title">Priya Kulkarni, RN</div>
+            <button class="gbtn" style="width:40px;height:40px" title="Clear Chat" onclick="confirmClearChat()">${ic('trash', 18)}</button>
+          </div>
+          <div style="margin:10px 16px 0;background:var(--lav);border-radius:14px;padding:10px 12px;font-size:12px;font-weight:600;color:var(--btn-end)">
+            Tap any message to delete it. Messages are auto-saved locally.
+          </div>
+          <div class="chat-wrap" id="chat-wrap">
+            ${state.msgs.length === 0 ? `<div class="sub" style="text-align:center;margin-top:40px">No messages yet. Say hello to Nurse Priya!</div>` :
+              state.msgs.map(m => `
+                <div class="bub ${m.me ? 'me' : 'them'} ${m.deleted ? 'deleted' : ''}" onclick="${m.deleted ? '' : `openDeleteMsg(${m.id}, ${m.me})`}">
+                  ${m.type === 'LOC' && !m.deleted ? `
+                    <div class="loc-card">
+                      <div style="font-weight:700;display:flex;align-items:center;gap:6px">${ic('pin', 15)} Live Location ${m.active ? '(Active)' : '(Stopped)'}</div>
+                      <div style="font-size:12px;opacity:0.9;margin-top:2px">19.0760° N, 72.8777° E</div>
+                      ${m.active ? `<button style="margin-top:6px;padding:4px 10px;border-radius:10px;background:#fff;color:var(--bad);font-size:12px;font-weight:700" onclick="event.stopPropagation();stopLoc(${m.id})">Stop Sharing</button>` : ''}
+                    </div>` : ''}
+                  <div>${m.deleted ? '🚫 This message was deleted' : m.text}</div>
+                  <div style="font-size:11px;opacity:0.8;margin-top:4px">${m.time}${m.me && !m.deleted ? ' · Read' : ''}</div>
+                </div>`).join('')}
+          </div>
+          <form class="chat-bar" onsubmit="sendChat(event)">
+            <button type="button" class="btn btn-lav" style="min-height:42px;width:42px;padding:0;border-radius:14px" title="Share Live Location" onclick="shareChatLoc()">${ic('pin', 18)}</button>
+            <input id="chat-in" class="chat-input" placeholder="Message Priya Kulkarni, RN..." />
+            <button class="btn btn-grad" type="submit" style="min-height:42px;width:42px;padding:0;border-radius:14px">${ic('send', 18)}</button>
+          </form>`;
+      }
+      if (state.sub === 'alerts') {
+        const list = state.alerts.filter(a => state.alertFilter === 'all' ? true : state.alertFilter === 'unread' ? !a.read : a.cat === state.alertFilter);
+        return subShell('Health Alerts', `
+          <div class="seg-chips">
+            ${[['all','All'],['unread','Unread'],['health','Health Alerts'],['medication','Medication']].map(([k, l]) =>
+              `<button class="chip ${state.alertFilter === k ? 'on' : ''}" onclick="setAlertFilter('${k}')">${l}</button>`).join('')}
+          </div>
+          ${list.length === 0 ? `<div class="card" style="text-align:center;padding:24px"><div style="font-weight:700">No active health alerts</div></div>` :
+            list.map(a => `<div class="card">
+              <div class="between"><span class="pill-tag ${a.urgent ? 't-bad' : 't-warn'}">${a.urgent ? 'Urgent Review' : 'Attention'}</span><span class="small">${a.date}</span></div>
+              <div style="font-size:16px;font-weight:700;margin-top:8px">${a.title}</div>
+              <div class="sub" style="margin-top:4px">${a.msg}</div>
+              <div style="display:flex;gap:8px;margin-top:12px">
+                ${!a.read ? `<button class="btn btn-lav" style="min-height:38px" onclick="markAlertRead(${a.id})">Mark Read</button>` : ''}
+                <button class="btn btn-out" style="min-height:38px" onclick="dismissAlert(${a.id})">Dismiss</button>
+              </div>
+            </div>`).join('')}
+        `);
+      }
+      if (state.sub === 'feeling') {
+        return subShell('How Are You Feeling?', `
+          <div class="card">
+            <div style="font-size:16px;font-weight:700">Today's Check-in</div>
+            <div class="mood-row">
+              <button class="mood-btn ${state.checkinMood === 'GOOD' ? 'on' : ''}" onclick="setMood('GOOD', false)">${ic('smile', 18)} Good</button>
+              <button class="mood-btn ${state.checkinMood === 'OKAY' ? 'on' : ''}" onclick="setMood('OKAY', false)">${ic('meh', 18)} Okay</button>
+              <button class="mood-btn bad ${state.checkinMood === 'NOT_WELL' ? 'on' : ''}" onclick="setMood('NOT_WELL', false)">${ic('frown', 18)} Not well</button>
+            </div>
+            <textarea id="feel-note" rows="3" class="inp" placeholder="Add symptoms or notes for your nurse..." style="margin-top:12px">${state.checkinNote}</textarea>
+            <button class="btn btn-grad" style="width:100%;margin-top:12px" onclick="saveFeeling()">Save Check-in</button>
+          </div>
+        `);
+      }
+      if (state.sub === 'week_meds') {
+        const done = state.tasks.filter(x => x.done).length;
+        const pct = Math.round((done / state.tasks.length) * 100);
+        return subShell("This Week's Medicines", `
+          <div class="card">
+            <div style="font-size:16px;font-weight:700">7-Day Adherence</div>
+            <div class="sub" style="margin-top:4px">Daily medicine tracking across the last 7 days.</div>
+            <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-top:14px;text-align:center">
+              ${['Thu','Fri','Sat','Sun','Mon','Tue','Today'].map((d, i) => `
+                <div style="padding:8px 4px;border-radius:12px;background:${i < 6 ? 'var(--ok-bg)' : 'var(--lav)'}">
+                  <div class="small" style="font-weight:700">${d}</div>
+                  <div style="font-size:13px;font-weight:800;margin-top:4px;color:${i < 6 ? 'var(--ok)' : 'var(--btn-end)'}">${i < 6 ? '100%' : pct + '%'}</div>
+                </div>`).join('')}
+            </div>
+          </div>
+        `);
+      }
+      if (state.sub === 'extra_care') {
+        return subShell('Need Extra Care', `
+          <div class="card">
+            <div style="font-size:16px;font-weight:700">Request Additional Home Care</div>
+            <div class="sub" style="margin-top:4px">Request an extra nurse visit, blood sample, or dressing change.</div>
+            <input id="extra-title" class="inp" style="margin-top:12px" placeholder="e.g. Wound Dressing Change" />
+            <button class="btn btn-grad" style="width:100%;margin-top:10px" onclick="addExtraReq()">Submit Extra Care Request</button>
+          </div>
+          <div class="sec-title">Your Requests</div>
+          ${state.extraReqs.map(r => `<div class="card-sm"><div class="between"><span style="font-weight:700">${r.title}</span><span class="pill-tag ${r.status === 'ASSIGNED' ? 't-ok' : 't-warn'}">${r.status}</span></div><div class="small" style="margin-top:4px">${r.date} · ${r.fee}</div></div>`).join('')}
+        `);
+      }
+      if (state.sub === 'family') {
+        return subShell('Family & Caregivers', `
+          <div class="card">
+            <div style="font-size:16px;font-weight:700">Invite Family Member</div>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
+              <input id="fam-name" class="inp" placeholder="Full Name" />
+              <input id="fam-rel" class="inp" placeholder="Relation (e.g. Daughter)" />
+              <button class="btn btn-grad" onclick="addFamily()">Invite Member</button>
+            </div>
+          </div>
+          ${state.family.map(f => `
+            <div class="card">
+              <div class="between">
+                <div><div style="font-size:16px;font-weight:700">${f.name}</div><div class="small">${f.relation} · ${f.phone}</div></div>
+                <button class="pill-tag t-bad" onclick="removeFamily(${f.id})">Remove</button>
+              </div>
+              <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:10px">
+                ${[['can_view_visits','Visits & schedule'],['can_view_care_plan','Care plan'],['can_view_reports','Reports'],['can_tick_reminders','Tick reminders for me']].map(([k, lbl]) => `
+                  <div class="between">
+                    <span style="font-size:13.5px;font-weight:600">${lbl}</span>
+                    <button class="sw ${f[k] ? 'on' : ''}" onclick="toggleFamPerm(${f.id}, '${k}')"></button>
+                  </div>`).join('')}
+              </div>
+            </div>`).join('')}
+        `);
+      }
+      if (state.sub === 'charges') {
+        return subShell('Charges & Payments', `
+          <div class="seg-chips">
+            <button class="chip ${state.chargeScope === 'current' ? 'on' : ''}" onclick="state.chargeScope='current';saveState();render()">Current</button>
+            <button class="chip ${state.chargeScope === 'history' ? 'on' : ''}" onclick="state.chargeScope='history';saveState();render()">History</button>
+          </div>
+          <div class="card">
+            <div class="between"><span style="font-size:16px;font-weight:700">Visit #44 · Home Care</span><span class="pill-tag t-ok">SETTLED</span></div>
+            <div class="small" style="margin-top:4px">2026-12-06 · Priya Kulkarni, RN</div>
+            <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:6px">
+              <div class="between"><span class="sub">Home Visit Fee</span><strong>₹800</strong></div>
+              <div class="between"><span class="sub">Blood Sugar Glucometer Strip</span><strong>₹150</strong></div>
+              <div class="between" style="border-top:1px solid var(--line);padding-top:6px"><strong>Total</strong><strong>₹950</strong></div>
+            </div>
+            <button class="btn btn-lav" style="width:100%;margin-top:12px" onclick="openSub('support')">Ask about this charge</button>
+          </div>
+        `);
+      }
+      if (state.sub === 'privacy') {
+        return subShell('Privacy & My Data', `
+          <div class="card">
+            <div style="font-size:16px;font-weight:700">Your Health Data & Consent</div>
+            <div class="sub" style="margin-top:4px">Your medical records are securely synced with CARE EMR and shared only with your treating doctor, assigned nurse, and consented family members.</div>
+            <button class="btn btn-bad" style="width:100%;margin-top:14px" onclick="requestDelete()">Request Account Data Deletion</button>
+          </div>
+          ${state.deleteRequests.map(d => `<div class="card-sm between"><span>Data Deletion Request</span><span class="pill-tag t-warn">${d.status} (${d.date})</span></div>`).join('')}
+        `);
+      }
+      if (state.sub === 'support') {
+        return subShell('Help & Support', `
+          <div class="card">
+            <div style="font-size:16px;font-weight:700">Contact Care Coordinator</div>
+            <input id="sup-sub" class="inp" style="margin-top:10px" placeholder="How can we help?" />
+            <button class="btn btn-grad" style="width:100%;margin-top:10px" onclick="addSupport()">Send Support Message</button>
+          </div>
+          ${state.supportTickets.map(t => `<div class="card-sm between"><div><div style="font-weight:700">${t.subject}</div><div class="small">${t.date}</div></div><span class="pill-tag t-info">${t.status}</span></div>`).join('')}
+          <div class="card-sm" style="background:var(--bad-bg)"><div style="font-size:13.5px;font-weight:700;color:var(--bad-text)">In a medical emergency, call 108 or go to your nearest hospital immediately.</div></div>
+        `);
+      }
+      if (state.sub === 'store') {
+        return subShell('Care Store', `
+          <div class="card-sm row" style="background:var(--lav)">${ic('bag')}<span class="small" style="color:var(--btn-end);font-weight:600">Recommended home-care essentials for your recovery.</span></div>
+          ${[
+            { n: 'Digital BP Monitor (Omron)', p: '₹2,199', s: 'Recommended for daily BP tracking' },
+            { n: 'Pulse Oximeter (SpO2)', p: '₹899', s: 'Finger-tip oxygen & pulse monitor' },
+          ].map(it => `<div class="card between"><div style="flex:1"><div style="font-weight:700">${it.n}</div><div class="small">${it.s}</div><div style="font-weight:800;color:var(--btn-end);margin-top:4px">${it.p}</div></div><button class="btn btn-lav" style="min-height:40px" onclick="toast('Opening seller page...')">View</button></div>`).join('')}
+        `);
+      }
+      if (state.sub === 'profile') {
+        return subShell('My Profile', `
+          <div class="card">
+            <div class="row">
+              <div class="avatar-circle" style="width:56px;height:56px;border-radius:28px;font-size:20px">KD</div>
+              <div><div style="font-size:18px;font-weight:800">Kamal Deshmukh</div><div class="small">68 yrs · Female · Mumbai</div></div>
+            </div>
+            <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:8px">
+              <div class="between"><span class="small">Phone</span><strong>+91 98765 43210</strong></div>
+              <div class="between"><span class="small">Emergency Contact</span><strong>Rohan Deshmukh</strong></div>
+              <div class="between"><span class="small">Treating Doctor</span><strong>Dr. Meera Joshi</strong></div>
+              <div class="between"><span class="small">Assigned Nurse</span><strong>Priya Kulkarni, RN</strong></div>
+            </div>
+          </div>
+        `);
+      }
+      if (state.sub === 'notifications') {
+        return subShell('Notifications', `
+          <div style="display:flex;justify-content:flex-end"><button class="btn btn-lav" style="min-height:38px" onclick="markAllRead()">Mark All as Read</button></div>
+          ${state.notifs.map(n => `<div class="card-sm clickable" style="border:1px solid ${n.read ? 'var(--line)' : 'var(--primary)'}" onclick="openNotif(${n.id}, '${n.dest}')">
+            <div class="between"><span class="pill-tag ${n.read ? 't-ok' : 't-info'}">${n.read ? 'Read' : 'New'}</span><span class="small">${n.time}</span></div>
+            <div style="font-size:14.5px;font-weight:${n.read ? '500' : '700'};margin-top:8px">${n.text}</div>
+          </div>`).join('')}
+        `);
+      }
+      if (state.sub === 'settings') {
+        return subShell('Settings', `
+          <div class="card">
+            <div style="font-size:15px;font-weight:700">Language</div>
+            <div style="display:flex;gap:10px;margin-top:10px">
+              <button class="btn ${state.lang === 'en' ? 'btn-grad' : 'btn-out'}" style="flex:1" onclick="state.lang='en';saveState();render()">English</button>
+              <button class="btn ${state.lang === 'mr' ? 'btn-grad' : 'btn-out'}" style="flex:1" onclick="state.lang='mr';saveState();render()">मराठी</button>
+            </div>
+          </div>
+          <div class="card">
+            <div style="font-size:15px;font-weight:700">Demo Data</div>
+            <div class="small" style="margin-top:4px">All changes (chat, medicines, visits, check-ins) are saved automatically in your browser.</div>
+            <button class="btn btn-bad" style="width:100%;margin-top:12px" onclick="resetDemo()">Reset Demo Data</button>
+          </div>
+        `);
+      }
+      return subShell('VivoQuest', `<div class="card"><div style="font-weight:700">Kamal Deshmukh</div></div>`);
     }
 
     function renderNav() {
@@ -554,426 +1055,130 @@
       const items = [
         { k: 'home', l: 'Home', i: 'home' },
         { k: 'visits', l: 'Visits', i: 'cal' },
-        { k: 'reports', l: 'Reports', i: 'rep' },
         { k: 'plan', l: 'My Plan', i: 'pill' },
         { k: 'more', l: 'More', i: 'more' },
       ];
       nav.innerHTML = items.map(it => `
         <button class="${state.tab === it.k ? 'on' : ''}" onclick="setTab('${it.k}')">
-          <span class="pill">${ic(it.i, 19)}</span>
+          <span class="pill">${ic(it.i, 20)}</span>
           <span>${it.l}</span>
         </button>`).join('');
     }
 
-    function renderHome() {
-      const t = TEXT[state.lang];
-      const done = state.tasks.filter(x => x.done).length;
-      const total = state.tasks.length;
-      const pct = Math.round((done / total) * 100);
-      const circ = 2 * Math.PI * 26;
-      const dash = `${(circ * (pct / 100)).toFixed(1)} ${circ.toFixed(1)}`;
-      const unreadAlerts = state.alerts.filter(a => !a.read);
-      const nextV = state.visits.find(v => v.status === 'CONFIRMED') || state.visits[0];
-
-      return `<div class="scr">
-        ${unreadAlerts.length ? `
-          <button class="card clickable row" style="background:var(--warn-bg);border-color:var(--warn-line)" onclick="openSub('alerts')">
-            <div class="icon-pill" style="background:var(--white);color:var(--warn)">${ic('alert')}</div>
-            <div style="flex:1;min-width:0">
-              <div style="font-size:14px;font-weight:700;color:var(--warn)">${unreadAlerts.length} Unread ${t.alert}</div>
-              <div class="small" style="color:var(--ink);margin-top:2px">${unreadAlerts[0].title}</div>
-            </div>
-            ${ic('right', 18)}
-          </button>` : ''}
-
-        <div class="hero-card" onclick="openSub('visit_detail')" style="cursor:pointer">
-          <div class="between">
-            <span class="eyebrow" style="color:var(--lav)">${t.nextVisit}</span>
-            <span class="badge" style="background:rgba(255,255,255,0.18);color:#fff">${nextV.status}</span>
-          </div>
-          <div style="font-size:24px;font-weight:700;margin-top:8px">Today • ${nextV.time}</div>
-          <div class="row" style="margin-top:12px">
-            <div style="width:38px;height:38px;border-radius:19px;background:#fff;color:var(--deep);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px">PK</div>
-            <div>
-              <div style="font-size:15px;font-weight:700">${nextV.nurse}</div>
-              <div style="font-size:12px;color:var(--lav)">Home Care Visit</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <button class="row" style="width:100%" onclick="setTab('plan')">
-            <div style="position:relative;width:64px;height:64px;flex:none">
-              <svg viewBox="0 0 60 60" width="64" height="64" style="transform:rotate(-90deg)">
-                <circle cx="30" cy="30" r="26" fill="none" stroke="var(--lav)" stroke-width="6"></circle>
-                <circle cx="30" cy="30" r="26" fill="none" stroke="${pct === 100 ? 'var(--ok)' : 'var(--primary)'}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${dash}"></circle>
-              </svg>
-              <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700">${pct}%</div>
-            </div>
-            <div style="flex:1">
-              <div class="between"><span style="font-size:16px;font-weight:700">${t.care}</span>${ic('right', 18)}</div>
-              <div class="sub">${pct === 100 ? '100% Completed today!' : `${done} of ${total} completed today`}</div>
-            </div>
-          </button>
-          <div style="margin-top:10px;border-top:1px solid var(--line)">
-            ${state.tasks.map(k => `
-              <button class="chk-row" onclick="toggleTask(${k.id})">
-                <span class="chk-box ${k.done ? 'on' : ''}">${k.done ? ic('check', 14) : ''}</span>
-                <span style="flex:1">
-                  <span style="display:block;font-size:14px;font-weight:600;${k.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">${k.title}</span>
-                  <span class="small">${k.slot} • ${k.time}</span>
-                </span>
-                ${k.done ? '<span class="badge b-ok">Done</span>' : '<span class="badge b-warn">Pending</span>'}
-              </button>`).join('')}
-          </div>
-        </div>
-
-        <div>
-          <div class="sec-title" style="margin-bottom:10px">${t.quick}</div>
-          <div class="quick-strip">
-            <button class="quick-tile" onclick="setTab('plan')"><span class="icon-pill">${ic('pill')}</span><span class="small" style="color:var(--ink);font-weight:600">Care Plan</span></button>
-            <button class="quick-tile" onclick="openSub('msgs')"><span class="icon-pill">${ic('msg')}</span><span class="small" style="color:var(--ink);font-weight:600">Message</span></button>
-            <button class="quick-tile" onclick="setTab('reports')"><span class="icon-pill">${ic('rep')}</span><span class="small" style="color:var(--ink);font-weight:600">Reports</span></button>
-            <button class="quick-tile" onclick="setTab('visits')"><span class="icon-pill">${ic('cal')}</span><span class="small" style="color:var(--ink);font-weight:600">Visits</span></button>
-            <button class="quick-tile" onclick="openSub('alerts')"><span class="icon-pill">${ic('alert')}</span><span class="small" style="color:var(--ink);font-weight:600">Alerts</span></button>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="sec-title" style="margin-bottom:10px">${t.team}</div>
-          <div class="row">
-            <div class="icon-pill">${ic('users')}</div>
-            <div style="flex:1">
-              <div style="font-size:15px;font-weight:700">Priya Kulkarni, RN</div>
-              <div class="small">Assigned Home Nurse</div>
-            </div>
-            <button class="btn btn-s" style="min-height:38px;padding:0 12px" onclick="openSub('msgs')">${ic('msg', 15)} Message</button>
-          </div>
-          <div class="row" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
-            <div class="icon-pill" style="background:var(--soft)">${ic('shield')}</div>
-            <div style="flex:1">
-              <div style="font-size:15px;font-weight:700">Dr. Meera Joshi</div>
-              <div class="small">Treating Doctor • Contact directly for appointments</div>
-            </div>
-          </div>
-        </div>
-
-        <button class="card clickable row" onclick="openSub('report_detail')">
-          <div class="icon-pill">${ic('rep')}</div>
-          <div style="flex:1">
-            <div class="eyebrow">${t.rep}</div>
-            <div style="font-size:15px;font-weight:700;margin-top:2px">Visit #43 • 2026-12-02</div>
-          </div>
-          ${ic('right', 18)}
-        </button>
-      </div>`;
-    }
-
-    function renderVisits() {
-      const days = Array.from({ length: 14 }, (_, i) => i + 1);
-      const dayVisits = state.visits.filter(v => v.day === state.selectedDay);
-      return `<div class="scr">
-        <div class="card">
-          <div class="between" style="margin-bottom:12px">
-            <span class="h2" style="font-size:16px">December 2026</span>
-            <span class="badge b-info">Monthly Calendar</span>
-          </div>
-          <div class="cal-grid">
-            ${['M','T','W','T','F','S','S'].map(d => `<div class="small" style="font-weight:700">${d}</div>`).join('')}
-            ${days.map(d => {
-              const vs = state.visits.filter(v => v.day === d);
-              const dotCls = vs.some(v => v.status === 'CONFIRMED' || v.status === 'COMPLETED') ? 'dot-ok' : vs.some(v => v.status === 'CANCELLED') ? 'dot-bad' : vs.length ? 'dot-warn' : '';
-              return `<button class="cal-cell ${state.selectedDay === d ? 'sel' : ''}" onclick="selectDay(${d})">
-                <span class="cal-num">${d}</span>
-                ${dotCls ? `<span class="dot ${dotCls}"></span>` : '<span style="height:6px"></span>'}
-              </button>`;
-            }).join('')}
-          </div>
-          <div class="row" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line);flex-wrap:wrap;gap:12px">
-            <span class="row" style="gap:5px"><span class="dot dot-ok"></span><span class="small">Confirmed / Done</span></span>
-            <span class="row" style="gap:5px"><span class="dot dot-warn"></span><span class="small">Pending</span></span>
-            <span class="row" style="gap:5px"><span class="dot dot-bad"></span><span class="small">Cancelled / Old Date</span></span>
-          </div>
-        </div>
-
-        <div class="sec-title">Visits on Dec ${state.selectedDay}</div>
-        ${dayVisits.length === 0 ? `<div class="card" style="text-align:center;padding:24px"><div style="font-weight:700">No visits on Dec ${state.selectedDay}</div><div class="sub" style="margin-top:4px">Select another highlighted date above.</div></div>` :
-          dayVisits.map(v => `
-            <div class="card">
-              <div class="between">
-                <span style="font-size:16px;font-weight:700">${v.date} • ${v.time}</span>
-                ${statusBadge(v.status)}
-              </div>
-              <div class="sub" style="margin-top:4px">Nurse: ${v.nurse}</div>
-              <div class="row" style="margin-top:12px">
-                <button class="btn btn-s" style="flex:1" onclick="openSub('visit_detail')">View Details</button>
-                ${v.status === 'PROPOSED' ? `<button class="btn btn-p" style="flex:1" onclick="acceptVisit(${v.id})">Accept</button>` : ''}
-                ${v.status === 'COMPLETED' ? `<button class="btn btn-p" style="flex:1" onclick="openSub('report_detail')">View Report</button>` : ''}
-              </div>
-            </div>`).join('')}
-      </div>`;
-    }
-
-    function renderReports() {
-      return `<div class="scr">
-        <div class="card row" style="background:var(--lav);border-color:var(--line)">
-          ${ic('rep')}
-          <span class="small" style="color:var(--deep);font-weight:600">Open any report to view vitals, previous visit comparison, and download the PDF.</span>
-        </div>
-        <div class="sec-title">Latest Report</div>
-        <div class="card clickable" onclick="openSub('report_detail')">
-          <div class="row">
-            <div class="icon-pill">${ic('rep')}</div>
-            <div style="flex:1">
-              <div class="between"><span style="font-size:16px;font-weight:700">Visit #43 Medical Report</span>${ic('right', 18)}</div>
-              <div class="small" style="margin-top:2px">2026-12-02 • 10:30 AM • Priya Kulkarni, RN</div>
-            </div>
-          </div>
-          <div class="between" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
-            <span class="badge b-ok">Completed</span>
-            <div class="row" style="gap:8px">
-              <button class="btn btn-s" style="min-height:36px;padding:0 12px" onclick="event.stopPropagation();toast('Downloading Visit #43 Medical Report PDF...')">${ic('dl', 14)} Download PDF</button>
-              <button class="btn btn-g" style="min-height:36px;padding:0 12px" onclick="event.stopPropagation();toast('Opening Share Sheet...')">${ic('share', 14)} Share</button>
-            </div>
-          </div>
-        </div>
-      </div>`;
-    }
-
-    function renderReportDetail() {
-      return `<div class="scr">
-        <div class="card" style="border-color:var(--primary)">
-          <div class="row">
-            <div class="icon-pill">${ic('rep')}</div>
-            <div style="flex:1">
-              <div style="font-size:16px;font-weight:700">Visit #43 Medical Report.pdf</div>
-              <div class="small">2026-12-02 • Priya Kulkarni, RN • PDF Document</div>
-            </div>
-          </div>
-          <div class="row" style="margin-top:14px">
-            <button class="btn btn-p" style="flex:1" onclick="toast('Visit #43 PDF downloaded')">${ic('dl', 16)} Download PDF</button>
-            <button class="btn btn-g" style="flex:1" onclick="toast('Sharing Visit #43 PDF')">${ic('share', 16)} Share PDF</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="between">
-            <div>
-              <div class="eyebrow">Kamal Deshmukh • 68 yrs</div>
-              <div style="font-size:17px;font-weight:700;margin-top:2px">2026-12-02 • 10:30 AM</div>
-            </div>
-            <span class="badge b-ok">Completed</span>
-          </div>
-          <div class="sub" style="margin-top:6px">Treating Doctor: <strong style="color:var(--ink)">Dr. Meera Joshi</strong> • Plan: <strong style="color:var(--ok)">APPROVED</strong></div>
-        </div>
-
-        <div class="sec-title">Vital Measurements</div>
-        <div class="vitals-grid">
-          <div class="vital-card hi"><div class="between"><span class="small" style="color:var(--bad);font-weight:700">Blood Pressure</span><span class="small" style="color:var(--bad);font-weight:700">REVIEW</span></div><div style="font-size:18px;font-weight:700;color:var(--bad);margin-top:4px">146/90 mmHg</div></div>
-          <div class="vital-card"><div class="small" style="font-weight:700">Blood Sugar</div><div style="font-size:18px;font-weight:700;margin-top:4px">132 mg/dL</div></div>
-          <div class="vital-card"><div class="small" style="font-weight:700">Pulse</div><div style="font-size:18px;font-weight:700;margin-top:4px">78 bpm</div></div>
-          <div class="vital-card"><div class="small" style="font-weight:700">SpO2</div><div style="font-size:18px;font-weight:700;margin-top:4px">98 %</div></div>
-        </div>
-
-        <div class="sec-title">Previous Visit Comparison</div>
-        <div class="card">
-          <div class="between"><span style="font-size:14px;font-weight:700">Blood Pressure (Systolic)</span><span style="font-size:14px;font-weight:700;color:var(--bad)">146 mmHg</span></div>
-          <div class="small" style="margin-top:2px">Previous (2026-11-28): 124 mmHg • +22 mmHg (increased)</div>
-        </div>
-      </div>`;
-    }
-
-    function renderPlan() {
-      const done = state.tasks.filter(x => x.done).length;
-      const pct = Math.round((done / state.tasks.length) * 100);
-      return `<div class="scr">
-        <div class="card">
-          <div class="between"><span class="badge b-ok">Doctor Approved</span><span class="small">Dec 1, 2026</span></div>
-          <div style="font-size:16px;font-weight:700;margin-top:10px">Approved by Dr. Meera Joshi</div>
-          <div class="small" style="margin-top:4px">Read-only treatment plan. Daily progress: <strong>${pct}%</strong> (${done}/${state.tasks.length})</div>
-        </div>
-
-        <div class="sec-title">Daily Medicines & Routine</div>
-        ${state.tasks.map(k => `
-          <div class="card row">
-            <div class="icon-pill">${ic('pill')}</div>
-            <div style="flex:1">
-              <div style="font-size:15px;font-weight:700">${k.title}</div>
-              <div class="small">${k.slot} • ${k.time} • ${k.instr}</div>
-            </div>
-            ${k.done ? '<span class="badge b-ok">Done</span>' : `<button class="btn btn-p" style="min-height:38px;padding:0 12px" onclick="toggleTask(${k.id})">Mark Done</button>`}
-          </div>`).join('')}
-
-        <div class="sec-title">Health Trends & Analysis Summary</div>
-        <div class="card" style="background:var(--warn-bg);border-color:var(--warn-line)">
-          <div class="row" style="align-items:flex-start">
-            ${ic('alert')}
-            <div style="flex:1">
-              <div style="font-size:14px;font-weight:700;color:var(--warn)">Some readings need attention. Please contact your doctor or hospital for advice.</div>
-              <div class="small" style="color:var(--ink);margin-top:4px">Based on recorded visit measurements and doctor-configured thresholds.</div>
-            </div>
-          </div>
-        </div>
-      </div>`;
-    }
-
-    function renderAlerts() {
-      const list = state.alerts.filter(a => {
-        if (state.alertFilter === 'unread') return !a.read;
-        if (state.alertFilter === 'health') return a.cat === 'health';
-        if (state.alertFilter === 'medication') return a.cat === 'medication';
-        return true;
-      });
-      return `<div class="scr">
-        <div class="seg">
-          ${[['all','All'],['unread','Unread'],['health','Health Alerts'],['medication','Medication']].map(([k, l]) =>
-            `<button class="chip ${state.alertFilter === k ? 'on' : ''}" onclick="setAlertFilter('${k}')">${l}</button>`).join('')}
-        </div>
-        ${list.length === 0 ? `<div class="card" style="text-align:center;padding:24px"><div style="font-weight:700">No active health alerts</div></div>` :
-          list.map(a => `
-            <div class="card">
-              <div class="between">
-                <span class="badge ${a.prio === 'review' ? 'b-warn' : 'b-info'}">${a.prio === 'review' ? 'Doctor Review' : 'Needs Attention'}</span>
-                <span class="small">${a.date}</span>
-              </div>
-              <div style="font-size:16px;font-weight:700;margin-top:8px">${a.title}</div>
-              <div class="sub" style="margin-top:4px">${a.msg}</div>
-              <div class="row" style="margin-top:12px">
-                ${!a.read ? `<button class="btn btn-s" style="min-height:38px" onclick="markAlertRead(${a.id})">Mark Read</button>` : ''}
-                <button class="btn btn-g" style="min-height:38px" onclick="dismissAlert(${a.id})">Dismiss</button>
-              </div>
-            </div>`).join('')}
-      </div>`;
-    }
-
-    function renderMessages() {
-      return `
-        <div style="margin:10px 16px 0;background:var(--lav);border:1px solid var(--line);border-radius:14px;padding:10px 12px;font-size:12px;font-weight:600;color:var(--deep)">
-          For non-urgent care questions with your assigned nurse. In an emergency, contact your hospital immediately.
-        </div>
-        <div class="chat-wrap">
-          ${state.msgs.map(m => `
-            <div class="bub ${m.me ? 'me' : 'them'}">
-              <div>${m.text}</div>
-              <div style="font-size:12px;opacity:0.8;margin-top:4px">${m.time}${m.me ? ' • Read' : ''}</div>
-            </div>`).join('')}
-        </div>
-        <form class="chat-bar" onsubmit="sendChat(event)">
-          <input id="chat-in" class="chat-input" placeholder="Message Priya Kulkarni, RN..." />
-          <button class="btn btn-p" type="submit" style="min-height:44px;width:44px;padding:0">${ic('send', 18)}</button>
-        </form>`;
-    }
-
-    function renderNotifications() {
-      const unread = state.notifs.filter(n => !n.read).length;
-      return `<div class="scr">
-        ${unread > 0 ? `<div style="display:flex;justify-content:flex-end"><button class="btn btn-s" style="min-height:38px" onclick="markAllRead()">Mark All as Read</button></div>` : ''}
-        ${state.notifs.map(n => `
-          <div class="card clickable" style="border-color:${n.read ? 'var(--line)' : 'var(--primary)'}" onclick="openNotif(${n.id}, '${n.dest}')">
-            <div class="between">
-              <span class="badge ${n.read ? 'b-ok' : 'b-info'}">${n.read ? 'Read' : 'New'}</span>
-              <span class="small">${n.time}</span>
-            </div>
-            <div style="font-size:15px;font-weight:${n.read ? '500' : '700'};margin-top:8px">${n.text}</div>
-          </div>`).join('')}
-      </div>`;
-    }
-
-    function renderMore() {
-      const items = [
-        { k: 'msgs', t: 'Care Team Messages', s: 'Message your assigned home-care nurse', i: 'msg' },
-        { k: 'alerts', t: 'Health Alerts', s: 'Clinical guidance & missed-dose alerts', i: 'alert' },
-        { k: 'notifications', t: 'Notifications', s: 'Visit confirmations & report updates', i: 'bell' },
-        { k: 'settings', t: 'Settings', s: 'Account details, language & sign out', i: 'set' },
-      ];
-      return `<div class="scr">
-        <div class="card" style="padding:4px 16px">
-          ${items.map(it => `
-            <button class="row" style="width:100%;padding:14px 0;border-bottom:1px solid var(--line)" onclick="openSub('${it.k}')">
-              <span class="icon-pill">${ic(it.i)}</span>
-              <span style="flex:1">
-                <span style="display:block;font-size:16px;font-weight:700">${it.t}</span>
-                <span class="small">${it.s}</span>
-              </span>
-              ${ic('right', 18)}
-            </button>`).join('')}
-        </div>
-      </div>`;
-    }
-
-    function renderSettings() {
-      return `<div class="scr">
-        <div class="card">
-          <div class="small">Full Name</div>
-          <div style="font-size:16px;font-weight:700;margin-top:2px">Kamal Deshmukh</div>
-          <div class="small" style="margin-top:12px">Role</div>
-          <div style="margin-top:4px"><span class="badge b-ok">PATIENT</span></div>
-        </div>
-        <div class="card">
-          <div style="font-size:15px;font-weight:700">Language</div>
-          <div class="row" style="margin-top:10px">
-            <button class="btn ${state.lang === 'en' ? 'btn-p' : 'btn-g'}" style="flex:1" onclick="state.lang='en';render()">English</button>
-            <button class="btn ${state.lang === 'mr' ? 'btn-p' : 'btn-g'}" style="flex:1" onclick="state.lang='mr';render()">मराठी</button>
-          </div>
-        </div>
-        <button class="btn btn-bad" onclick="toast('Sign out confirmation')">Log Out</button>
-      </div>`;
-    }
-
-    function renderVisitDetail() {
-      const v = state.visits.find(x => x.status === 'CONFIRMED') || state.visits[0];
-      return `<div class="scr">
-        <div class="card">
-          <div class="between"><span class="eyebrow">Home Care Visit</span>${statusBadge(v.status)}</div>
-          <div style="font-size:22px;font-weight:700;margin-top:8px">${v.date} • ${v.time}</div>
-          <div class="sub" style="margin-top:6px">Assigned Nurse: <strong style="color:var(--ink)">${v.nurse}</strong></div>
-        </div>
-        <div class="card">
-          <div style="font-size:16px;font-weight:700;margin-bottom:8px">How to Prepare</div>
-          <div class="sub">• Keep your recent medicine strips nearby.</div>
-          <div class="sub">• Note any new symptoms since the last visit.</div>
-        </div>
-        <button class="btn btn-p" onclick="openSub('msgs')">${ic('msg', 16)} Message Assigned Nurse</button>
-      </div>`;
-    }
-
     function render() {
-      renderHeader();
-      renderNav();
       const body = document.getElementById('app-body');
-      if (state.sub === 'report_detail') body.innerHTML = renderReportDetail();
-      else if (state.sub === 'alerts') body.innerHTML = renderAlerts();
-      else if (state.sub === 'msgs') body.innerHTML = renderMessages();
-      else if (state.sub === 'notifications') body.innerHTML = renderNotifications();
-      else if (state.sub === 'settings') body.innerHTML = renderSettings();
-      else if (state.sub === 'visit_detail') body.innerHTML = renderVisitDetail();
+      if (state.sub) body.innerHTML = renderSub();
       else if (state.tab === 'visits') body.innerHTML = renderVisits();
-      else if (state.tab === 'reports') body.innerHTML = renderReports();
       else if (state.tab === 'plan') body.innerHTML = renderPlan();
       else if (state.tab === 'more') body.innerHTML = renderMore();
       else body.innerHTML = renderHome();
+      renderNav();
+      const cw = document.getElementById('chat-wrap');
+      if (cw) cw.scrollTop = cw.scrollHeight;
     }
 
-    window.setTab = (t) => { state.tab = t; state.sub = null; render(); };
-    window.openSub = (s) => { state.sub = s; render(); };
-    window.goBack = () => { state.sub = null; render(); };
-    window.toggleLang = () => { state.lang = state.lang === 'en' ? 'mr' : 'en'; render(); };
-    window.toggleTask = (id) => { state.tasks = state.tasks.map(t => t.id === id ? { ...t, done: !t.done } : t); render(); };
-    window.selectDay = (d) => { state.selectedDay = d; render(); };
-    window.acceptVisit = (id) => { state.visits = state.visits.map(v => v.id === id ? { ...v, status: 'CONFIRMED' } : v); toast('Visit confirmed'); render(); };
-    window.setAlertFilter = (f) => { state.alertFilter = f; render(); };
-    window.markAlertRead = (id) => { state.alerts = state.alerts.map(a => a.id === id ? { ...a, read: true } : a); render(); };
-    window.dismissAlert = (id) => { state.alerts = state.alerts.filter(a => a.id !== id); toast('Alert dismissed'); render(); };
-    window.markAllRead = () => { state.notifs = state.notifs.map(n => ({ ...n, read: true })); render(); };
-    window.openNotif = (id, dest) => { state.notifs = state.notifs.map(n => n.id === id ? { ...n, read: true } : n); state.sub = null; state.tab = dest; render(); };
+    window.setTab = (t) => { state.tab = t; state.sub = null; saveState(); render(); };
+    window.openSub = (s) => { state.sub = s; saveState(); render(); };
+    window.goBack = () => { state.sub = null; state.proposeOpen = false; saveState(); render(); };
+    window.openVisit = (id) => { state.activeVisitId = id; state.sub = 'visit_detail'; saveState(); render(); };
+    window.openReport = (id) => { state.activeReportId = id; state.sub = 'report_detail'; saveState(); render(); };
+    window.setPlanSeg = (s) => { state.planSeg = s; saveState(); render(); };
+    window.setMood = (m, goToast = true) => { state.checkinMood = m; saveState(); if (goToast) toast('Check-in saved'); render(); };
+    window.saveFeeling = () => { state.checkinNote = document.getElementById('feel-note').value; saveState(); toast('Check-in details saved'); goBack(); };
+    window.toggleTask = (id) => { state.tasks = state.tasks.map(t => t.id === id ? { ...t, done: !t.done } : t); saveState(); render(); };
+    window.selectDay = (d) => { state.selectedDay = d; saveState(); render(); };
+    window.acceptVisit = (id) => { state.visits = state.visits.map(v => v.id === id ? { ...v, status: 'CONFIRMED' } : v); saveState(); toast('Visit confirmed'); render(); };
+    window.proposeVisit = (id) => {
+      const t = (document.getElementById('prop-time').value || '').trim();
+      if (!t) return;
+      state.visits = state.visits.map(v => v.id === id ? { ...v, time: t, status: 'PROPOSED' } : v);
+      state.proposeOpen = false; saveState(); toast('Proposed new time to nurse'); render();
+    };
+    window.setAlertFilter = (f) => { state.alertFilter = f; saveState(); render(); };
+    window.markAlertRead = (id) => { state.alerts = state.alerts.map(a => a.id === id ? { ...a, read: true } : a); saveState(); render(); };
+    window.dismissAlert = (id) => { state.alerts = state.alerts.filter(a => a.id !== id); saveState(); toast('Alert dismissed'); render(); };
+    window.markAllRead = () => { state.notifs = state.notifs.map(n => ({ ...n, read: true })); saveState(); render(); };
+    window.openNotif = (id, dest) => {
+      state.notifs = state.notifs.map(n => n.id === id ? { ...n, read: true } : n);
+      if (dest === 'reports') { state.sub = 'reports'; } else { state.sub = null; state.tab = dest; }
+      saveState(); render();
+    };
     window.sendChat = (e) => {
       e.preventDefault();
       const inp = document.getElementById('chat-in');
       const val = (inp.value || '').trim();
       if (!val) return;
-      state.msgs.push({ id: Date.now(), me: true, text: val, time: 'Just now' });
+      state.msgs.push({ id: Date.now(), me: true, type: 'TEXT', text: val, time: 'Just now', deleted: false });
       inp.value = '';
-      render();
+      saveState(); render();
+      setTimeout(() => {
+        if (state.sub === 'msgs') {
+          state.msgs.push({ id: Date.now() + 1, me: false, type: 'TEXT', text: 'Got it! I have noted this for your visit.', time: 'Just now', deleted: false });
+          saveState(); render();
+        }
+      }, 1000);
+    };
+    window.shareChatLoc = () => {
+      state.msgs.push({ id: Date.now(), me: true, type: 'LOC', active: true, text: 'Shared home location', time: 'Just now', deleted: false });
+      saveState(); toast('Live location shared'); render();
+    };
+    window.stopLoc = (id) => {
+      state.msgs = state.msgs.map(m => m.id === id ? { ...m, active: false } : m);
+      saveState(); toast('Location sharing stopped'); render();
+    };
+    window.openDeleteMsg = (id, isMine) => {
+      openModal(`<div class="sheet-modal" onclick="event.stopPropagation()">
+        <div style="font-size:16px;font-weight:800">Message Options</div>
+        <button class="btn btn-bad" onclick="deleteMsg(${id}, 'me')">Delete for me</button>
+        ${isMine ? `<button class="btn btn-bad" onclick="deleteMsg(${id}, 'all')">Delete for everyone</button>` : ''}
+        <button class="btn btn-out" onclick="closeModal()">Cancel</button>
+      </div>`);
+    };
+    window.deleteMsg = (id, scope) => {
+      if (scope === 'me') state.msgs = state.msgs.filter(m => m.id !== id);
+      else state.msgs = state.msgs.map(m => m.id === id ? { ...m, deleted: true, active: false } : m);
+      closeModal(); saveState(); toast('Message deleted'); render();
+    };
+    window.confirmClearChat = () => {
+      openModal(`<div class="sheet-modal" onclick="event.stopPropagation()">
+        <div style="font-size:16px;font-weight:800">Clear all messages?</div>
+        <div class="sub">This removes all messages from this chat.</div>
+        <button class="btn btn-bad" onclick="state.msgs=[];closeModal();saveState();toast('Chat cleared');render()">Clear Chat</button>
+        <button class="btn btn-out" onclick="closeModal()">Cancel</button>
+      </div>`);
+    };
+    window.addExtraReq = () => {
+      const t = (document.getElementById('extra-title').value || '').trim();
+      if (!t) return;
+      state.extraReqs.unshift({ id: Date.now(), title: t, status: 'REQUESTED', date: 'Pending schedule', fee: 'TBD' });
+      saveState(); toast('Extra care request submitted'); render();
+    };
+    window.addFamily = () => {
+      const n = (document.getElementById('fam-name').value || '').trim();
+      const r = (document.getElementById('fam-rel').value || '').trim() || 'Family';
+      if (!n) return;
+      state.family.push({ id: Date.now(), name: n, relation: r, phone: '+91 98000 00000', can_view_visits: true, can_view_care_plan: true, can_view_reports: false, can_tick_reminders: false });
+      saveState(); toast('Family member invited'); render();
+    };
+    window.removeFamily = (id) => { state.family = state.family.filter(f => f.id !== id); saveState(); toast('Member removed'); render(); };
+    window.toggleFamPerm = (id, key) => {
+      state.family = state.family.map(f => f.id === id ? { ...f, [key]: !f[key] } : f);
+      saveState(); render();
+    };
+    window.requestDelete = () => {
+      state.deleteRequests.unshift({ id: Date.now(), status: 'PENDING', date: 'Just now' });
+      saveState(); toast('Data deletion request submitted'); render();
+    };
+    window.addSupport = () => {
+      const s = (document.getElementById('sup-sub').value || '').trim();
+      if (!s) return;
+      state.supportTickets.unshift({ id: Date.now(), subject: s, status: 'OPEN', date: 'Just now' });
+      saveState(); toast('Support message sent'); render();
+    };
+    window.resetDemo = () => {
+      localStorage.removeItem(STORAGE_KEY);
+      state = defaultState();
+      toast('Demo data reset'); render();
     };
 
     render();

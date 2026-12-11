@@ -38,7 +38,8 @@ import {
   Visit,
   VisitPatientLocation,
 } from "../api";
-import { enqueuePendingVisitEvent } from "../storage/nurseOffline";
+import { enqueuePendingVisitEvent, loadVisitDraft, useNurseConnectivity } from "../storage/nurseOffline";
+import { VisitStepHeader } from "../components/nurse/VisitStepHeader";
 import { ErrorState, LoadingState } from "../components/States";
 import { CannotAttendSheet } from "../components/nurse/CannotAttendSheet";
 import { ProposeTimeSheet } from "../components/nurse/ProposeTimeSheet";
@@ -48,7 +49,6 @@ import {
   NurseSyncPill,
 } from "../components/nurse/NurseSyncPill";
 import { AppLang, getNurseStr, getStr } from "../i18n";
-import { loadVisitDraft } from "../storage/nurseOffline";
 import { getNurseFont, nurseTheme } from "../theme";
 import { formatFriendlyDate, formatFriendlyDateTime } from "../utils/dateFormat";
 
@@ -98,6 +98,7 @@ export default function VisitDetailScreen({
   const [arrivedAt, setArrivedAt] = useState<string | null>(visit.arrived_at || null);
   const [finishedAt, setFinishedAt] = useState<string | null>(visit.finished_at || null);
   const [elapsedText, setElapsedText] = useState("00:00");
+  const { isOnline } = useNurseConnectivity(token);
   const [offlineSavedMsg, setOfflineSavedMsg] = useState("");
   const [error, setError] = useState("");
 
@@ -275,83 +276,40 @@ export default function VisitDetailScreen({
   }
 
   const latestPlan = plans[0]?.plan;
-  const goals: string[] = [];
+  const medGoals: { title: string; sub: string }[] = [];
+  const dietGoals: string[] = [];
+  let followUpGoal = "";
   if (latestPlan) {
     for (const m of latestPlan.medicines || []) {
-      goals.push(
-        `Review ${m.name}${m.dose ? ` (${m.dose})` : ""}${m.timing ? ` · ${m.timing}` : ""}`
-      );
+      medGoals.push({
+        title: `Review ${m.name}`,
+        sub: [m.dose, m.timing].filter(Boolean).join(" · "),
+      });
     }
     for (const n of latestPlan.nutrition_advice || []) {
-      goals.push(n);
+      dietGoals.push(n);
     }
     if (latestPlan.follow_up?.date) {
-      goals.push(`Follow-up: ${formatFriendlyDate(latestPlan.follow_up.date, lang)}`);
+      followUpGoal = `Follow-up: ${formatFriendlyDate(latestPlan.follow_up.date, lang)}`;
     }
   }
+  const hasAnyGoals = medGoals.length > 0 || dietGoals.length > 0 || !!followUpGoal;
 
   const latestCheckin = checkins[0] || null;
   const hasAdviseDoctor = checkins.some((c) => c.alert_level === "ADVISE_DOCTOR");
 
   return (
-    <View style={{ flex: 1, backgroundColor: nurseTheme.colors.background }}>
+    <View style={{ flex: 1, backgroundColor: "#F5F3FF" }}>
+      <VisitStepHeader
+        title={isTerminal ? "Visit details" : "Prepare visit"}
+        currentStep={1}
+        onBack={onBack}
+        isOffline={!isOnline}
+      />
       <ScrollView
         contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
       >
-        <NurseSyncPill lang={lang} token={token} />
-
-        {/* Header */}
-        <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 12 }}>
-          <TouchableOpacity
-            onPress={onBack}
-            accessibilityLabel="Back"
-            style={{
-              width: 48,
-              height: 48,
-              borderRadius: 16,
-              backgroundColor: nurseTheme.colors.surface,
-              borderWidth: 1,
-              borderColor: nurseTheme.colors.line,
-              alignItems: "center",
-              justifyContent: "center",
-              ...nurseTheme.shadow.card,
-            }}
-          >
-            <ChevronLeft size={22} color={nurseTheme.colors.ink} strokeWidth={2.2} />
-          </TouchableOpacity>
-          <Text
-            style={{
-              flex: 1,
-              textAlign: "center",
-              marginRight: 48,
-              fontSize: 19,
-              fontFamily: getNurseFont(lang, "bold"),
-              fontWeight: "700",
-              color: nurseTheme.colors.ink,
-            }}
-          >
-            {isTerminal ? "Visit details" : getNurseStr(lang, "prepareVisit")}
-          </Text>
-        </View>
-
-        {/* 5-step progress indicator (Step 1 active when preparing) */}
-        {!isTerminal ? (
-          <View style={{ flexDirection: "row", gap: 6, marginBottom: 16 }}>
-            {[0, 1, 2, 3, 4].map((idx) => (
-              <View
-                key={idx}
-                style={{
-                  flex: 1,
-                  height: 5,
-                  borderRadius: 3,
-                  backgroundColor:
-                    idx === 0 ? nurseTheme.colors.primary : nurseTheme.colors.lavender,
-                }}
-              />
-            ))}
-          </View>
-        ) : null}
 
         {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
 
@@ -697,62 +655,133 @@ export default function VisitDetailScreen({
             {/* Goals for this visit */}
             <Text
               style={{
-                fontSize: 18,
+                fontSize: 12.5,
                 fontFamily: getNurseFont(lang, "bold"),
                 fontWeight: "700",
-                color: nurseTheme.colors.ink,
+                color: nurseTheme.colors.muted,
+                letterSpacing: 0.5,
                 marginBottom: 8,
               }}
             >
-              {getNurseStr(lang, "goalsForVisit")}
+              GOALS FOR THIS VISIT
             </Text>
             <View
               style={{
                 backgroundColor: nurseTheme.colors.surface,
-                borderRadius: nurseTheme.radii.card,
+                borderRadius: 20,
                 borderWidth: 1,
                 borderColor: nurseTheme.colors.line,
-                paddingHorizontal: 16,
+                padding: 16,
                 marginBottom: 16,
+                gap: 12,
                 ...nurseTheme.shadow.card,
               }}
             >
-              {goals.length === 0 ? (
-                <Text
-                  style={{
-                    paddingVertical: 16,
-                    fontSize: 15.5,
-                    color: nurseTheme.colors.muted,
-                  }}
-                >
+              {!hasAnyGoals ? (
+                <Text style={{ fontSize: 15, color: nurseTheme.colors.muted }}>
                   Standard vitals and clinical observation check.
                 </Text>
               ) : (
-                goals.map((g, idx) => (
-                  <View
-                    key={`${idx}-${g}`}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 10,
-                      paddingVertical: 14,
-                      borderTopWidth: idx === 0 ? 0 : 1,
-                      borderTopColor: nurseTheme.colors.line,
-                    }}
-                  >
-                    <CheckSquare size={18} color={nurseTheme.colors.primary} />
-                    <Text
-                      style={{
-                        flex: 1,
-                        fontSize: 16,
-                        fontFamily: getNurseFont(lang, "medium"),
-                        color: nurseTheme.colors.ink,
-                      }}
-                    >
-                      {g}
-                    </Text>
-                  </View>
-                ))
+                <>
+                  {medGoals.length > 0 ? (
+                    <View style={{ gap: 8 }}>
+                      <Text style={{ fontSize: 13, fontWeight: "700", color: "#4B27B8" }}>
+                        Medicines to review ({medGoals.length})
+                      </Text>
+                      {medGoals.map((mg, idx) => (
+                        <View
+                          key={`med-${idx}`}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "flex-start",
+                            gap: 10,
+                            paddingTop: idx === 0 ? 0 : 8,
+                            borderTopWidth: idx === 0 ? 0 : 1,
+                            borderTopColor: "#EFEAF8",
+                          }}
+                        >
+                          <View
+                            style={{
+                              width: 20,
+                              height: 20,
+                              borderRadius: 10,
+                              borderWidth: 1.5,
+                              borderColor: "#B7A6F6",
+                              marginTop: 1,
+                            }}
+                          />
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 14.5, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                              {mg.title}
+                            </Text>
+                            {mg.sub ? (
+                              <Text style={{ fontSize: 12.5, color: nurseTheme.colors.muted, marginTop: 1 }}>
+                                {mg.sub}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {dietGoals.length > 0 ? (
+                    <View style={{ gap: 8 }}>
+                      <Text style={{ fontSize: 13, fontWeight: "700", color: "#4B27B8" }}>
+                        Diet and advice
+                      </Text>
+                      {dietGoals.map((dg, idx) => (
+                        <View
+                          key={`diet-${idx}`}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "flex-start",
+                            gap: 10,
+                            paddingTop: idx === 0 ? 0 : 8,
+                            borderTopWidth: idx === 0 ? 0 : 1,
+                            borderTopColor: "#EFEAF8",
+                          }}
+                        >
+                          <View
+                            style={{
+                              width: 20,
+                              height: 20,
+                              borderRadius: 10,
+                              borderWidth: 1.5,
+                              borderColor: "#B7A6F6",
+                              marginTop: 1,
+                            }}
+                          />
+                          <Text style={{ flex: 1, fontSize: 14.5, fontWeight: "600", color: nurseTheme.colors.ink }}>
+                            {dg}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {followUpGoal ? (
+                    <View style={{ gap: 8 }}>
+                      <Text style={{ fontSize: 13, fontWeight: "700", color: "#4B27B8" }}>
+                        Follow-up
+                      </Text>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                        <View
+                          style={{
+                            width: 20,
+                            height: 20,
+                            borderRadius: 10,
+                            borderWidth: 1.5,
+                            borderColor: "#B7A6F6",
+                          }}
+                        />
+                        <Text style={{ flex: 1, fontSize: 14.5, fontWeight: "600", color: nurseTheme.colors.ink }}>
+                          {followUpGoal}
+                        </Text>
+                      </View>
+                    </View>
+                  ) : null}
+                </>
               )}
             </View>
 
@@ -862,9 +891,9 @@ export default function VisitDetailScreen({
               disabled={busy !== null}
               onPress={arrivedAt ? handleFinish : handleArrive}
               style={{
-                backgroundColor: arrivedAt ? nurseTheme.colors.okText : nurseTheme.colors.accent,
-                borderRadius: nurseTheme.radii.control,
-                minHeight: 54,
+                backgroundColor: arrivedAt ? nurseTheme.colors.okText : "#5B33D6",
+                borderRadius: 16,
+                minHeight: 52,
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "center",
@@ -912,8 +941,10 @@ export default function VisitDetailScreen({
             disabled={busy !== null}
             onPress={handlePrepare}
             style={{
-              backgroundColor: nurseTheme.colors.primary,
-              borderRadius: nurseTheme.radii.control,
+              backgroundColor: "#FFFFFF",
+              borderWidth: 1.5,
+              borderColor: "#E5DEFF",
+              borderRadius: 16,
               minHeight: 50,
               flexDirection: "row",
               alignItems: "center",
@@ -924,14 +955,12 @@ export default function VisitDetailScreen({
             }}
           >
             {busy === "prepare" ? (
-              <ActivityIndicator size="small" color="#FFFFFF" />
+              <ActivityIndicator size="small" color="#4B27B8" />
             ) : (
-              <ClipboardList size={18} color="#FFFFFF" />
+              <ClipboardList size={18} color="#4B27B8" />
             )}
-            <Text style={{ fontSize: 16, fontWeight: "700", color: "#FFFFFF" }}>
-              {hasDraft
-                ? "Resume draft report"
-                : getNurseStr(lang, "prepareVisit")}
+            <Text style={{ fontSize: 16, fontWeight: "700", color: "#4B27B8" }}>
+              {hasDraft ? "Resume draft report" : "Start visit"}
             </Text>
           </TouchableOpacity>
         ) : null}

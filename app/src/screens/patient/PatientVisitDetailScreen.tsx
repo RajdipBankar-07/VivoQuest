@@ -3,7 +3,6 @@ import { ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { Calendar, CheckCircle2, FileText, MessageCircle, UserCheck } from "lucide-react-native";
 import { acceptVisit, ApiError, Visit } from "../../api";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
-import { VisitLocationShareCard } from "../../components/patient/VisitLocationShareCard";
 import { getFriendlyStatusLabel, StatusBadge } from "../../components/StatusBadge";
 import { AppLang, getStr } from "../../i18n";
 import { theme } from "../../theme";
@@ -44,6 +43,10 @@ export default function PatientVisitDetailScreen({
 
   const isDone = visit.status === "COMPLETED";
   const isLocked = isDone || visit.status === "CANCELLED" || visit.status === "UNASSIGNED";
+  const visitTitle =
+    visit.visit_number && visit.visit_total
+      ? `Visit ${visit.visit_number} of ${visit.visit_total}`
+      : `Visit #${visit.id} Details`;
 
   async function handleAccept() {
     if (busy || isLocked) return;
@@ -53,7 +56,7 @@ export default function PatientVisitDetailScreen({
     try {
       const updated = await acceptVisit(token, visit.id);
       onUpdated(updated);
-      setSuccess(`Visit #${visit.id} is now ${getFriendlyStatusLabel(updated.status)}.`);
+      setSuccess(`${visitTitle} is now ${getFriendlyStatusLabel(updated.status)}.`);
     } catch (e: unknown) {
       if (e instanceof ApiError && e.status === 409 && e.code === "NURSE_TIME_CONFLICT") {
         setError("This nurse isn't available at that time. Please choose another time.");
@@ -67,7 +70,7 @@ export default function PatientVisitDetailScreen({
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
-      <PatientAppHeader title={`Visit #${visit.id} Details`} patientName={patientName} onBack={onBack} />
+      <PatientAppHeader title={visitTitle} patientName={patientName} onBack={onBack} />
 
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 14 }}>
         {error ? (
@@ -207,8 +210,6 @@ export default function PatientVisitDetailScreen({
             ) : null}
           </View>
         </View>
-
-        <VisitLocationShareCard token={token} visit={visit} lang={lang} />
 
         <View
           style={{

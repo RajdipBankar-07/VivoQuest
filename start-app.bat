@@ -10,8 +10,9 @@ if not exist "node_modules" (
   call npm install --legacy-peer-deps
 )
 echo Make sure your phone and laptop are on the same Wi-Fi.
-echo Backend URL in app\src\config.ts should match your laptop IP.
+echo Backend URL in app\src\config.ts auto-detects your laptop IP.
 echo Scan the QR code below using Expo Go on your phone.
 echo.
-npx expo start
+call node scripts\generate-build-info.js
+call npx expo start --clear
 pause

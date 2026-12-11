@@ -68,6 +68,7 @@ import {
 } from "./src/storage/localState";
 import { styles } from "./src/styles";
 import { nurseTheme, theme, TextScaleContext } from "./src/theme";
+import { BUILD_LABEL, logError, logInfo } from "./src/utils/logger";
 
 type Screen =
   | "home"
@@ -103,6 +104,23 @@ export default function App() {
   });
 
   const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    logInfo("App", "Started");
+    const globalAny = globalThis as unknown as {
+      ErrorUtils?: {
+        getGlobalHandler?: () => (err: unknown, isFatal?: boolean) => void;
+        setGlobalHandler?: (fn: (err: unknown, isFatal?: boolean) => void) => void;
+      };
+    };
+    const prevHandler = globalAny.ErrorUtils?.getGlobalHandler?.();
+    if (globalAny.ErrorUtils?.setGlobalHandler) {
+      globalAny.ErrorUtils.setGlobalHandler((err: unknown, isFatal?: boolean) => {
+        logError("Uncaught", isFatal ? "FATAL" : "NON_FATAL", err);
+        prevHandler?.(err, isFatal);
+      });
+    }
+  }, []);
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [screen, setScreen] = useState<Screen>("home");
@@ -893,6 +911,7 @@ export default function App() {
             }}
             onOpenPatientOverview={(pid) => openNursePatientOverview(pid)}
             onSeeAllVisits={() => setNurseSubScreen("todays_visits")}
+            onOpenReports={() => setNurseTab("reports")}
             onOpenNotifications={() => setScreen("notifications")}
             onOpenNurseChat={handleOpenNurseChat}
           />

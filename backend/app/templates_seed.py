@@ -8,13 +8,13 @@ from app.models import CarePlan, CareTemplate, Patient
 
 DRAFT_NOTE = "Draft, to be reviewed by the clinical team."
 
-_BP_SYS = {"key": "bp_systolic", "label": "BP Systolic", "type": "number", "unit": "mmHg", "min": 30, "max": 300, "required": True, "highlight_rule": {"op": "gte", "value": 160}}
-_BP_DIA = {"key": "bp_diastolic", "label": "BP Diastolic", "type": "number", "unit": "mmHg", "min": 20, "max": 200, "required": True, "highlight_rule": {"op": "gte", "value": 100}}
-_PULSE = {"key": "pulse", "label": "Pulse", "type": "number", "unit": "bpm", "min": 20, "max": 250, "required": True, "highlight_rule": {"op": "gte", "value": 110}}
-_TEMP = {"key": "temperature", "label": "Body temperature", "type": "number", "unit": "°F", "min": 30, "max": 112, "required": True, "highlight_rule": {"op": "gte", "value": 100.4}}
-_SPO2 = {"key": "spo2", "label": "Oxygen level (SpO2)", "type": "number", "unit": "%", "min": 40, "max": 100, "required": True, "highlight_rule": {"op": "lte", "value": 92}}
-_WEIGHT = {"key": "weight", "label": "Weight", "type": "number", "unit": "kg", "min": 1, "max": 350, "required": True}
-_SUGAR = {"key": "blood_sugar", "label": "Blood sugar", "type": "number", "unit": "mg/dL", "min": 10, "max": 1000, "required": True, "highlight_rule": {"op": "gte", "value": 250}}
+_BP_SYS = {"key": "bp_systolic", "label": "BP Systolic", "type": "number", "unit": "mmHg", "min": 30, "max": 300, "required": False, "section": "Vitals", "highlight_rule": {"op": "gte", "value": 160}}
+_BP_DIA = {"key": "bp_diastolic", "label": "BP Diastolic", "type": "number", "unit": "mmHg", "min": 20, "max": 200, "required": False, "section": "Vitals", "highlight_rule": {"op": "gte", "value": 100}}
+_PULSE = {"key": "pulse", "label": "Pulse", "type": "number", "unit": "bpm", "min": 20, "max": 250, "required": False, "section": "Vitals", "highlight_rule": {"op": "gte", "value": 110}}
+_TEMP = {"key": "temperature", "label": "Body temperature", "type": "number", "unit": "°F", "min": 30, "max": 112, "required": False, "section": "Vitals", "highlight_rule": {"op": "gte", "value": 100.4}}
+_SPO2 = {"key": "spo2", "label": "Oxygen level, SpO2", "type": "number", "unit": "%", "min": 40, "max": 100, "required": False, "section": "Vitals", "highlight_rule": {"op": "lte", "value": 92}}
+_WEIGHT = {"key": "weight", "label": "Weight", "type": "number", "unit": "kg", "min": 1, "max": 350, "required": False, "section": "Vitals"}
+_SUGAR = {"key": "blood_sugar", "label": "Blood sugar", "type": "number", "unit": "mg/dL", "min": 10, "max": 1000, "required": False, "section": "Vitals", "highlight_rule": {"op": "gte", "value": 250}}
 
 TEMPLATES = [
     {
@@ -29,10 +29,10 @@ TEMPLATES = [
         "description": f"{DRAFT_NOTE} Vitals plus blood sugar, foot check, leg swelling, and insulin.",
         "fields": [
             _BP_SYS, _BP_DIA, _PULSE, _TEMP, _SPO2, _WEIGHT, _SUGAR,
-            {"key": "blood_sugar_type", "label": "Blood sugar type", "type": "choice", "choices": ["fasting", "random"], "required": True},
-            {"key": "foot_check", "label": "Foot check done", "type": "yes_no", "required": True},
-            {"key": "leg_swelling", "label": "Swelling in legs", "type": "yes_no", "required": True, "highlight_rule": {"op": "eq", "value": "yes"}},
-            {"key": "insulin_given", "label": "Insulin given", "type": "yes_no", "required": True},
+            {"key": "blood_sugar_type", "label": "Blood sugar type", "question": "When was blood sugar checked?", "type": "choice", "choices": ["Fasting", "Random"], "required": False, "section": "DIABETES & HEART CHECK"},
+            {"key": "foot_check", "label": "Foot check done", "question": "Was a foot check done?", "type": "yes_no_unknown", "required": False, "section": "DIABETES & HEART CHECK"},
+            {"key": "leg_swelling", "label": "Swelling in legs", "question": "Is there swelling in the legs?", "type": "yes_no_unknown", "required": False, "section": "DIABETES & HEART CHECK", "highlight_rule": {"op": "eq", "value": "yes"}},
+            {"key": "insulin_given", "label": "Insulin given", "question": "Was insulin given?", "type": "yes_no_unknown", "required": False, "section": "DIABETES & HEART CHECK"},
         ],
     },
     {
@@ -41,14 +41,14 @@ TEMPLATES = [
         "description": f"{DRAFT_NOTE} Temperature, pain, nausea, appetite, fluids, mouth sores, weight, fatigue, port site.",
         "fields": [
             _TEMP,
-            {"key": "pain_score", "label": "Pain score", "type": "scale", "min": 0, "max": 10, "required": True, "highlight_rule": {"op": "gte", "value": 7}},
-            {"key": "nausea_vomiting", "label": "Nausea or vomiting", "type": "choice", "choices": ["none", "mild", "severe"], "required": True, "highlight_rule": {"op": "eq", "value": "severe"}},
-            {"key": "appetite", "label": "Appetite", "type": "choice", "choices": ["good", "low", "none"], "required": True, "highlight_rule": {"op": "eq", "value": "none"}},
-            {"key": "fluid_intake", "label": "Fluid intake", "type": "choice", "choices": ["adequate", "low"], "required": True, "highlight_rule": {"op": "eq", "value": "low"}},
-            {"key": "mouth_sores", "label": "Mouth sores", "type": "yes_no", "required": True, "highlight_rule": {"op": "eq", "value": "yes"}},
+            {"key": "pain_score", "label": "Pain score", "type": "scale", "min": 0, "max": 10, "hint": "0 = no pain · 10 = worst pain", "required": False, "section": "Vitals", "highlight_rule": {"op": "gte", "value": 7}},
             _WEIGHT,
-            {"key": "fatigue", "label": "Fatigue", "type": "scale", "min": 0, "max": 10, "required": True, "highlight_rule": {"op": "gte", "value": 7}},
-            {"key": "port_site_normal", "label": "Port or injection site looks normal", "type": "yes_no", "required": True, "highlight_rule": {"op": "eq", "value": "no"}},
+            {"key": "fatigue", "label": "Fatigue", "type": "scale", "min": 0, "max": 10, "hint": "0 = no fatigue · 10 = severe fatigue", "required": False, "section": "Vitals", "highlight_rule": {"op": "gte", "value": 7}},
+            {"key": "nausea_vomiting", "label": "Nausea or vomiting", "question": "Nausea or vomiting", "type": "choice", "choices": ["None", "Mild", "Severe"], "required": False, "section": "SYMPTOMS & INTAKE", "highlight_rule": {"op": "eq", "value": "severe"}},
+            {"key": "appetite", "label": "Appetite", "question": "Appetite", "type": "choice", "choices": ["Good", "Low", "None"], "required": False, "section": "SYMPTOMS & INTAKE", "highlight_rule": {"op": "eq", "value": "none"}},
+            {"key": "fluid_intake", "label": "Fluid intake", "question": "Fluid intake", "type": "choice", "choices": ["Adequate", "Low"], "required": False, "section": "SYMPTOMS & INTAKE", "highlight_rule": {"op": "eq", "value": "low"}},
+            {"key": "mouth_sores", "label": "Mouth sores", "question": "Are there mouth sores?", "type": "yes_no_unknown", "required": False, "section": "SYMPTOMS & INTAKE", "highlight_rule": {"op": "eq", "value": "yes"}},
+            {"key": "port_site_normal", "label": "Port or injection site looks normal", "question": "Does the port or injection site look normal?", "type": "yes_no_unknown", "required": False, "section": "SYMPTOMS & INTAKE", "highlight_rule": {"op": "eq", "value": "no"}},
         ],
     },
     {
@@ -56,13 +56,13 @@ TEMPLATES = [
         "name": "Fracture and bone",
         "description": f"{DRAFT_NOTE} Pain, swelling, extremity warmth/colour/movement, cast, calf check, mobility.",
         "fields": [
-            {"key": "pain_score", "label": "Pain score", "type": "scale", "min": 0, "max": 10, "required": True, "highlight_rule": {"op": "gte", "value": 7}},
-            {"key": "swelling", "label": "Swelling", "type": "choice", "choices": ["none", "mild", "severe"], "required": True, "highlight_rule": {"op": "eq", "value": "severe"}},
-            {"key": "extremity_warmth_colour", "label": "Warmth and colour of fingers or toes", "type": "choice", "choices": ["normal", "not normal"], "required": True, "highlight_rule": {"op": "eq", "value": "not normal"}},
-            {"key": "extremity_movement", "label": "Movement of fingers or toes", "type": "yes_no", "required": True, "highlight_rule": {"op": "eq", "value": "no"}},
-            {"key": "cast_splint_intact", "label": "Cast or splint intact", "type": "yes_no", "required": True, "highlight_rule": {"op": "eq", "value": "no"}},
-            {"key": "calf_pain_swelling", "label": "Calf pain or swelling", "type": "yes_no", "required": True, "highlight_rule": {"op": "eq", "value": "yes"}},
-            {"key": "mobility", "label": "Mobility", "type": "choice", "choices": ["bed", "wheelchair", "walker", "walking"], "required": True},
+            {"key": "pain_score", "label": "Pain score", "type": "scale", "min": 0, "max": 10, "hint": "0 = no pain · 10 = worst pain", "required": False, "section": "Vitals", "highlight_rule": {"op": "gte", "value": 7}},
+            {"key": "extremity_movement", "label": "Movement of fingers or toes", "question": "Can the patient move fingers or toes?", "type": "yes_no_unknown", "required": False, "section": "CAST AND MOVEMENT", "highlight_rule": {"op": "eq", "value": "no"}},
+            {"key": "cast_splint_intact", "label": "Cast or splint intact", "question": "Is the cast or splint intact?", "type": "yes_no_unknown", "required": False, "section": "CAST AND MOVEMENT", "highlight_rule": {"op": "eq", "value": "no"}},
+            {"key": "calf_pain_swelling", "label": "Calf pain or swelling", "question": "Is there calf pain or swelling?", "type": "yes_no_unknown", "required": False, "section": "CAST AND MOVEMENT", "highlight_rule": {"op": "eq", "value": "yes"}},
+            {"key": "swelling", "label": "Swelling", "question": "Swelling", "type": "choice", "choices": ["None", "Mild", "Severe"], "required": False, "section": "SWELLING AND CIRCULATION", "highlight_rule": {"op": "eq", "value": "severe"}},
+            {"key": "extremity_warmth_colour", "label": "Warmth and colour of fingers or toes", "question": "Warmth and colour of fingers or toes", "type": "choice", "choices": ["Normal", "Not normal"], "required": False, "section": "SWELLING AND CIRCULATION", "highlight_rule": {"op": "eq", "value": "not normal"}},
+            {"key": "mobility", "label": "Mobility", "question": "How does the patient move around?", "type": "choice", "choices": ["Bed", "Wheelchair", "Walker", "Walking"], "required": False, "section": "MOBILITY"},
         ],
     },
     {
@@ -71,10 +71,10 @@ TEMPLATES = [
         "description": f"{DRAFT_NOTE} Temperature, pain, wound appearance, discharge, dressing change, photo.",
         "fields": [
             _TEMP,
-            {"key": "pain_score", "label": "Pain score", "type": "scale", "min": 0, "max": 10, "required": True, "highlight_rule": {"op": "gte", "value": 7}},
-            {"key": "wound_looks", "label": "Wound looks", "type": "choice", "choices": ["clean", "redness", "pus"], "required": True, "highlight_rule": {"op": "eq", "value": "pus"}},
-            {"key": "wound_discharge", "label": "Discharge", "type": "choice", "choices": ["none", "some", "heavy"], "required": True, "highlight_rule": {"op": "eq", "value": "heavy"}},
-            {"key": "dressing_changed", "label": "Dressing changed", "type": "yes_no", "required": True},
+            {"key": "pain_score", "label": "Pain score", "type": "scale", "min": 0, "max": 10, "hint": "0 = no pain · 10 = worst pain", "required": False, "section": "Vitals", "highlight_rule": {"op": "gte", "value": 7}},
+            {"key": "wound_looks", "label": "Wound looks", "question": "How does the wound look?", "type": "choice", "choices": ["Clean", "Redness", "Pus"], "required": False, "section": "WOUND CHECK", "highlight_rule": {"op": "eq", "value": "pus"}},
+            {"key": "wound_discharge", "label": "Discharge", "question": "Discharge", "type": "choice", "choices": ["None", "Some", "Heavy"], "required": False, "section": "WOUND CHECK", "highlight_rule": {"op": "eq", "value": "heavy"}},
+            {"key": "dressing_changed", "label": "Dressing changed", "question": "Was the dressing changed?", "type": "yes_no_unknown", "required": False, "section": "WOUND CHECK"},
         ],
     },
     {
@@ -83,10 +83,10 @@ TEMPLATES = [
         "description": f"{DRAFT_NOTE} Vitals, position change, pressure sore check, food/fluid intake, urine/bowel.",
         "fields": [
             _BP_SYS, _BP_DIA, _PULSE, _SPO2,
-            {"key": "position_changed", "label": "Position changed", "type": "yes_no", "required": True},
-            {"key": "pressure_sore", "label": "Pressure sore check", "type": "choice", "choices": ["none", "redness", "open"], "required": True, "highlight_rule": {"op": "eq", "value": "open"}},
-            {"key": "food_fluid_intake", "label": "Food and fluid intake", "type": "choice", "choices": ["adequate", "low", "none"], "required": True, "highlight_rule": {"op": "eq", "value": "none"}},
-            {"key": "urine_bowel_ok", "label": "Urine and bowel normal", "type": "yes_no", "required": True, "highlight_rule": {"op": "eq", "value": "no"}},
+            {"key": "position_changed", "label": "Position changed", "question": "Was the patient's position changed?", "type": "yes_no_unknown", "required": False, "section": "DAILY CARE CHECK"},
+            {"key": "pressure_sore", "label": "Pressure sore check", "question": "Pressure sore check", "type": "choice", "choices": ["None", "Redness", "Open"], "required": False, "section": "DAILY CARE CHECK", "highlight_rule": {"op": "eq", "value": "open"}},
+            {"key": "food_fluid_intake", "label": "Food and fluid intake", "question": "Food and fluid intake", "type": "choice", "choices": ["Adequate", "Low", "None"], "required": False, "section": "DAILY CARE CHECK", "highlight_rule": {"op": "eq", "value": "none"}},
+            {"key": "urine_bowel_ok", "label": "Urine and bowel normal", "question": "Are urine and bowel movements normal?", "type": "yes_no_unknown", "required": False, "section": "DAILY CARE CHECK", "highlight_rule": {"op": "eq", "value": "no"}},
         ],
     },
 ]
@@ -125,6 +125,13 @@ def seed_care_templates(db: Session) -> None:
                     is_active=True,
                 )
             )
+        else:
+            try:
+                cur_fields = json.loads(existing.fields_json or "[]")
+            except Exception:
+                cur_fields = []
+            if any(f.get("required") or "section" not in f for f in cur_fields if isinstance(f, dict)):
+                existing.fields_json = json.dumps(tpl["fields"])
     for dtpl in DRAFT_TEMPLATES:
         existing = db.query(CareTemplate).filter(CareTemplate.slug == dtpl["slug"]).first()
         if not existing:

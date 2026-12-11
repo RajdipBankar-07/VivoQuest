@@ -1,5 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 import { API_BASE_URL } from "./config";
+import { BUILD_LABEL, logWarn } from "./utils/logger";
 
 const TOKEN_KEY = "vq_token";
 const USER_KEY = "vq_user";
@@ -98,7 +99,9 @@ export interface CareTemplateField {
   label: string;
   type:
     | "number"
+    | "number_pair"
     | "yes_no"
+    | "yes_no_unknown"
     | "choice"
     | "single_select"
     | "multi_select"
@@ -113,6 +116,12 @@ export interface CareTemplateField {
   choices?: string[];
   min?: number;
   max?: number;
+  normalMin?: number | null;
+  normalMax?: number | null;
+  last_value?: string | null;
+  last_unit?: string | null;
+  question?: string;
+  hint?: string;
   required?: boolean;
   section?: string;
   visibility?: "shared" | "internal";
@@ -223,11 +232,13 @@ export function setUnauthorizedHandler(cb: () => void) {
 export class ApiError extends Error {
   status: number;
   code?: string;
+  build: string;
   detailObj?: Record<string, unknown>;
 
   constructor(message: string, status: number, detailObj?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.build = BUILD_LABEL;
     this.detailObj = detailObj;
     this.code = typeof detailObj?.code === "string" ? detailObj.code : undefined;
   }
@@ -249,12 +260,13 @@ async function apiFetch(path: string, token: string, init: RequestInit = {}) {
   if (!res.ok) {
     const det = data?.detail;
     if (det && typeof det === "object") {
-      throw new ApiError(det.message || `Request failed (${res.status})`, res.status, det);
+      const msg = det.message || `Request failed (${res.status})`;
+      logWarn("API", `${init.method || "GET"} ${path} -> ${res.status}: ${msg}`);
+      throw new ApiError(msg, res.status, det);
     }
-    throw new ApiError(
-      typeof det === "string" ? det : `Request failed (${res.status})`,
-      res.status
-    );
+    const msg = typeof det === "string" ? det : `Request failed (${res.status})`;
+    logWarn("API", `${init.method || "GET"} ${path} -> ${res.status}: ${msg}`);
+    throw new ApiError(msg, res.status);
   }
   return data;
 }
@@ -340,6 +352,11 @@ export async function submitVisitReport(
     temperature?: string;
     temperature_unit: "F" | "C";
     notes: string;
+    internal_notes?: string;
+    notes_lang?: string;
+    notes_translated_text?: string | null;
+    notes_translated_lang?: string | null;
+    skipped_reasons?: Record<string, string>;
     photos: { file_name: string; content_type: string; data_base64: string }[];
   }
 ) {
@@ -348,6 +365,15 @@ export async function submitVisitReport(
     notes: form.notes,
     photos: form.photos,
   };
+  if (form.internal_notes !== undefined) {
+    payload.internal_notes = form.internal_notes;
+  }
+  if (form.notes_lang) payload.notes_lang = form.notes_lang;
+  if (form.notes_translated_text) payload.notes_translated_text = form.notes_translated_text;
+  if (form.notes_translated_lang) payload.notes_translated_lang = form.notes_translated_lang;
+  if (form.skipped_reasons && Object.keys(form.skipped_reasons).length > 0) {
+    payload.skipped_reasons = form.skipped_reasons;
+  }
   if (form.answers) {
     payload.answers = form.answers;
   }
@@ -376,6 +402,19 @@ export async function submitVisitReport(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+  });
+}
+
+export function translateNurseNotePreview(
+  token: string,
+  text: string,
+  target_lang: string,
+  source_lang = "auto"
+): Promise<{ translated_text: string; target_lang: string; source_lang: string }> {
+  return apiFetch("/nurse/translate-preview", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, target_lang, source_lang }),
   });
 }
 
@@ -455,9 +494,15 @@ export interface PatientMessageItem {
   recipient_user_id: number;
   is_mine: boolean;
   body: string;
-  message_type?: "TEXT" | "LOCATION";
+  message_type?: "TEXT" | "LOCATION" | "LIVE_LOCATION";
   lat?: number | null;
   lng?: number | null;
+  live_is_active?: boolean;
+  live_expires_at?: string | null;
+  live_ended_at?: string | null;
+  live_duration_label?: string | null;
+  deleted_for_everyone?: boolean;
+  can_delete_for_everyone?: boolean;
   is_read: boolean;
   read_at: string | null;
   created_at: string;
@@ -487,7 +532,14 @@ export function sendMessage(
   token: string,
   body: string,
   patientId?: number,
-  options?: { message_type?: "TEXT" | "LOCATION"; lat?: number; lng?: number }
+  options?: {
+    message_type?: "TEXT" | "LOCATION" | "LIVE_LOCATION";
+    lat?: number;
+    lng?: number;
+    duration_minutes?: number;
+    duration_label?: string;
+    live_expires_at?: string;
+  }
 ): Promise<PatientMessageItem> {
   return apiFetch("/messages", token, {
     method: "POST",
@@ -498,7 +550,54 @@ export function sendMessage(
       ...(options?.message_type ? { message_type: options.message_type } : {}),
       ...(options?.lat !== undefined ? { lat: options.lat } : {}),
       ...(options?.lng !== undefined ? { lng: options.lng } : {}),
+      ...(options?.duration_minutes !== undefined ? { duration_minutes: options.duration_minutes } : {}),
+      ...(options?.duration_label ? { duration_label: options.duration_label } : {}),
+      ...(options?.live_expires_at ? { live_expires_at: options.live_expires_at } : {}),
     }),
+  });
+}
+
+export function updateChatLiveLocation(
+  token: string,
+  messageId: number,
+  lat: number,
+  lng: number
+): Promise<PatientMessageItem> {
+  return apiFetch(`/messages/${messageId}/live-location`, token, {
+    method: "PATCH",
+    body: JSON.stringify({ lat, lng }),
+  });
+}
+
+export function stopChatLiveLocation(
+  token: string,
+  messageId: number
+): Promise<PatientMessageItem> {
+  return apiFetch(`/messages/${messageId}/stop-live`, token, {
+    method: "POST",
+  });
+}
+
+export function deleteChatMessages(
+  token: string,
+  messageIds: number[],
+  scope: "for_me" | "for_everyone"
+): Promise<{ deleted_ids: number[]; scope: "for_me" | "for_everyone" }> {
+  return apiFetch("/messages/delete", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message_ids: messageIds, scope }),
+  });
+}
+
+export function clearChatMessages(
+  token: string,
+  patientId?: number
+): Promise<{ cleared: boolean; patient_id: number }> {
+  return apiFetch("/messages/clear", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patientId ? { patient_id: patientId } : {}),
   });
 }
 
@@ -709,6 +808,27 @@ export interface CareRequestItem {
   updated_at: string | null;
 }
 
+export async function transcribeSpeechAudio(
+  token: string,
+  fileUri: string
+): Promise<{ text: string; language_code: string }> {
+  const form = new FormData();
+  form.append("file", {
+    uri: fileUri,
+    name: "voice.m4a",
+    type: "audio/m4a",
+  } as unknown as Blob);
+  const res = await fetch(`${API_BASE_URL}/patient/speech-to-text`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  if (!res.ok) {
+    throw new Error(`STT failed (${res.status})`);
+  }
+  return res.json();
+}
+
 export function fetchPatientCareRequests(token: string): Promise<CareRequestItem[]> {
   return apiFetch("/patient/care-requests", token);
 }
@@ -751,7 +871,8 @@ export interface MedicineHistoryDose {
   slot: string;
   scheduled_time: string | null;
   taken_at: string | null;
-  status: "TAKEN" | "MISSED" | "UPCOMING" | "NO_DATA" | "AS_NEEDED_TAKEN";
+  status: "TAKEN" | "MISSED" | "UPCOMING" | "NO_DATA" | "AS_NEEDED_TAKEN" | "AS_NEEDED";
+  taken_late?: boolean;
 }
 
 export interface MedicineHistoryDay {
@@ -1608,6 +1729,7 @@ export interface ExtraTestItem {
   source_note: string;
   doctor_confirmation: string;
   flag: string;
+  price?: number | null;
   interpretation: string;
   note: string;
   version: number;

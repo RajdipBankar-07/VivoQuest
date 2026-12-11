@@ -170,7 +170,7 @@ export default function PatientSettingsScreen({
       if (!agreed) return;
       const req = await Location.requestForegroundPermissionsAsync();
       if (req.status !== "granted") {
-        setError(getStr(lang, "locationPermissionBody"));
+        setError("Allow location for VivoQuest in your phone settings.");
         return;
       }
     }
@@ -247,7 +247,7 @@ export default function PatientSettingsScreen({
       const created = await requestPrivacyDelete(token, "Patient requested account and data deletion");
       setDeleteReqs((prev) => [created, ...prev]);
       setConfirmDeleteReq(false);
-      showToast("Deletion request sent for admin review.");
+      showToast("Deletion request sent to VivoQuest.");
     } catch (e: unknown) {
       setConfirmDeleteReq(false);
       setError(e instanceof Error ? e.message : "Could not submit request");
@@ -664,13 +664,13 @@ export default function PatientSettingsScreen({
                 <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
                   <ShieldCheck size={18} color={COLORS.btnEnd} style={{ marginTop: 2 }} />
                   <Text style={{ fontFamily: FONT_FAMILY, flex: 1, fontSize: s(13.5), color: COLORS.textSecondary, lineHeight: 20 }}>
-                    Only your assigned care team (doctor, nurse, and admin) can view your clinical records. Family members see only what you explicitly share.
+                    Only your assigned care team (doctor, nurse, and VivoQuest) can view your clinical records. Family members see only what you explicitly share.
                   </Text>
                 </View>
 
                 {latestDeleteReq ? (
                   <Text style={{ fontFamily: FONT_FAMILY, fontSize: s(14), fontWeight: "700", color: theme.colors.warningText }}>
-                    Deletion request #{latestDeleteReq.id}: {latestDeleteReq.status} (pending admin review)
+                    Deletion request #{latestDeleteReq.id}: {latestDeleteReq.status} (pending VivoQuest review)
                   </Text>
                 ) : null}
 

@@ -11,9 +11,11 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { AlertTriangle, ChevronLeft, MapPin, MessageSquare, Send } from "lucide-react-native";
+import { AlertTriangle, ChevronLeft, MapPin, MessageSquare, MoreVertical, Send } from "lucide-react-native";
 import {
   CheckinInputMethod,
+  clearChatMessages,
+  deleteChatMessages,
   fetchMessages,
   fetchNursePatients,
   fetchNurseThreadMessages,
@@ -28,6 +30,16 @@ import {
   sendNurseThreadMessage,
 } from "../../api";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
+import { ChatLocationCard } from "../../components/ChatLocationCard";
+import {
+  ChatConfirmDialog,
+  ChatDeleteActionSheet,
+  ChatHeaderMenuModal,
+  ChatSelectionBar,
+  copyTextSafely,
+  getChatDeleteStrings,
+  isMessageDeletableForEveryone,
+} from "../../components/ChatDeleteModals";
 import { getInitials, NurseSyncPill } from "../../components/nurse/NurseSyncPill";
 import { VoiceLangChoice, VoiceNoteInput } from "../../components/VoiceNoteInput";
 import { AppLang, getNurseStr } from "../../i18n";
@@ -88,6 +100,72 @@ export default function NurseMessagesScreen({
   const [sending, setSending] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+
+  // WhatsApp-style Delete & Clear Chat state (for patient-nurse thread)
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [actionSheetOpen, setActionSheetOpen] = useState(false);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [confirmScope, setConfirmScope] = useState<"for_me" | "for_everyone" | "clear" | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const delStr = getChatDeleteStrings(lang);
+
+  const selectedMessages = messages.filter((m) => selectedIds.includes(m.id));
+  const canDeleteSelectedForEveryone =
+    selectedMessages.length > 0 && selectedMessages.every(isMessageDeletableForEveryone);
+  const canCopySelected =
+    selectedMessages.length === 1 &&
+    !selectedMessages[0].deleted_for_everyone &&
+    (!selectedMessages[0].message_type || selectedMessages[0].message_type === "TEXT");
+
+  function toggleSelectMessage(id: number) {
+    setSelectedIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      if (next.length === 0) setMultiSelectMode(false);
+      return next;
+    });
+  }
+
+  async function handleConfirmDeleteOrClear() {
+    if (!confirmScope || deleteBusy || !selectedPatient) return;
+    setDeleteBusy(true);
+    try {
+      if (confirmScope === "clear") {
+        await clearChatMessages(token, selectedPatient.id);
+        setMessages([]);
+        setSelectedIds([]);
+        setMultiSelectMode(false);
+      } else {
+        await deleteChatMessages(token, selectedIds, confirmScope);
+        if (confirmScope === "for_me") {
+          const rm = new Set(selectedIds);
+          setMessages((prev) => prev.filter((m) => !rm.has(m.id)));
+        } else {
+          const upd = new Set(selectedIds);
+          setMessages((prev) =>
+            prev.map((m) =>
+              upd.has(m.id)
+                ? {
+                    ...m,
+                    deleted_for_everyone: true,
+                    body: delStr.deletedPlaceholder,
+                    message_type: "TEXT",
+                    live_is_active: false,
+                  }
+                : m
+            )
+          );
+        }
+        setSelectedIds([]);
+        setMultiSelectMode(false);
+      }
+      setConfirmScope(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not complete action");
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
 
   const loadList = useCallback(
     async (isRefresh = false) => {
@@ -207,6 +285,23 @@ export default function NurseMessagesScreen({
       setSending(false);
     }
   }
+
+  const hasActiveLive = messages.some(
+    (m) => m.message_type === "LIVE_LOCATION" && m.live_is_active
+  );
+
+  useEffect(() => {
+    if (!selectedPatient || !hasActiveLive) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetchMessages(token, selectedPatient.id);
+        setMessages(res.messages || []);
+      } catch {
+        // ignore transient poll error
+      }
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [selectedPatient?.id, hasActiveLive, token]);
 
   async function openThread(patient: NursePatient) {
     setSelectedPatient(patient);
@@ -501,8 +596,36 @@ export default function NurseMessagesScreen({
                 Patient · Non-urgent messages
               </Text>
             </View>
+            <TouchableOpacity
+              accessibilityLabel="Chat options"
+              onPress={() => setHeaderMenuOpen(true)}
+              style={{
+                width: 48,
+                height: 48,
+                borderRadius: 16,
+                backgroundColor: nurseTheme.colors.surface,
+                borderWidth: 1,
+                borderColor: nurseTheme.colors.line,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <MoreVertical size={20} color={nurseTheme.colors.ink} />
+            </TouchableOpacity>
           </View>
         </View>
+
+        {multiSelectMode ? (
+          <ChatSelectionBar
+            count={selectedIds.length}
+            lang={lang}
+            onDeletePress={() => setActionSheetOpen(true)}
+            onCancelPress={() => {
+              setMultiSelectMode(false);
+              setSelectedIds([]);
+            }}
+          />
+        ) : null}
 
         {error ? (
           <View style={{ paddingHorizontal: 16 }}>
@@ -525,99 +648,111 @@ export default function NurseMessagesScreen({
           ) : (
             messages.map((m) => {
               const isLocation =
-                m.message_type === "LOCATION" &&
-                m.lat !== null &&
-                m.lat !== undefined &&
-                m.lng !== null &&
-                m.lng !== undefined;
+                !m.deleted_for_everyone &&
+                (m.message_type === "LOCATION" || m.message_type === "LIVE_LOCATION");
+              const isSelected = selectedIds.includes(m.id);
               return (
-                <View
+                <TouchableOpacity
                   key={m.id}
+                  activeOpacity={0.85}
+                  onLongPress={() => {
+                    if (!multiSelectMode) {
+                      setSelectedIds([m.id]);
+                      setActionSheetOpen(true);
+                    } else {
+                      toggleSelectMessage(m.id);
+                    }
+                  }}
+                  onPress={() => {
+                    if (multiSelectMode) toggleSelectMessage(m.id);
+                  }}
                   style={{
                     alignSelf: m.is_mine ? "flex-end" : "flex-start",
                     maxWidth: "82%",
-                    backgroundColor: m.is_mine
-                      ? nurseTheme.colors.primary
-                      : nurseTheme.colors.surface,
-                    borderWidth: m.is_mine ? 0 : 1,
-                    borderColor: nurseTheme.colors.line,
-                    borderRadius: 18,
-                    paddingHorizontal: 14,
-                    paddingVertical: 11,
                     marginBottom: 10,
+                    borderRadius: 20,
+                    padding: isSelected ? 4 : 0,
+                    backgroundColor: isSelected ? "#EDE7FF" : "transparent",
                   }}
                 >
-                  {isLocation ? (
-                    <View style={{ gap: 8 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <MapPin
-                          size={16}
-                          color={m.is_mine ? "#FFFFFF" : nurseTheme.colors.primary}
-                        />
-                        <Text
-                          style={{
-                            flex: 1,
-                            fontSize: 15,
-                            fontWeight: "600",
-                            color: m.is_mine ? "#FFFFFF" : nurseTheme.colors.ink,
-                            lineHeight: 20,
-                          }}
-                        >
-                          {m.body}
-                        </Text>
-                      </View>
-                      <TouchableOpacity
-                        onPress={() => {
-                          const url = `https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}`;
-                          Linking.openURL(url).catch(() => {});
-                        }}
-                        style={{
-                          minHeight: 44,
-                          borderRadius: 10,
-                          backgroundColor: m.is_mine
-                            ? "rgba(255,255,255,0.18)"
-                            : nurseTheme.colors.lavender,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          paddingHorizontal: 12,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 14,
-                            fontWeight: "700",
-                            color: m.is_mine ? "#FFFFFF" : nurseTheme.colors.primary,
-                          }}
-                        >
-                          {getNurseStr(lang, "openInMaps")}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  ) : (
-                    <Text
+                  {m.deleted_for_everyone ? (
+                    <View
                       style={{
-                        fontSize: 16,
-                        color: m.is_mine ? "#FFFFFF" : nurseTheme.colors.ink,
-                        lineHeight: 22,
+                        backgroundColor: "#F8F7FC",
+                        borderWidth: 1,
+                        borderColor: nurseTheme.colors.line,
+                        borderRadius: 18,
+                        paddingHorizontal: 14,
+                        paddingVertical: 11,
                       }}
                     >
-                      {m.body}
-                    </Text>
+                      <Text
+                        style={{
+                          fontSize: 15,
+                          fontStyle: "italic",
+                          color: nurseTheme.colors.muted,
+                        }}
+                      >
+                        {delStr.deletedPlaceholder}
+                      </Text>
+                    </View>
+                  ) : isLocation ? (
+                    <ChatLocationCard message={m} isMine={m.is_mine} />
+                  ) : (
+                    <View
+                      style={{
+                        backgroundColor: m.is_mine
+                          ? nurseTheme.colors.primary
+                          : nurseTheme.colors.surface,
+                        borderWidth: m.is_mine ? 0 : 1,
+                        borderColor: nurseTheme.colors.line,
+                        borderRadius: 18,
+                        paddingHorizontal: 14,
+                        paddingVertical: 11,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 16,
+                          color: m.is_mine ? "#FFFFFF" : nurseTheme.colors.ink,
+                          lineHeight: 22,
+                        }}
+                      >
+                        {m.body}
+                      </Text>
+                    </View>
                   )}
-                  <Text
+                  <View
                     style={{
-                      fontSize: 11.5,
-                      color: m.is_mine ? "rgba(255,255,255,0.78)" : nurseTheme.colors.muted,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: m.is_mine ? "flex-end" : "flex-start",
+                      gap: 6,
                       marginTop: 4,
-                      alignSelf: "flex-end",
                     }}
                   >
-                    {new Date(m.created_at).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </Text>
-                </View>
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        color: nurseTheme.colors.muted,
+                      }}
+                    >
+                      {m.created_at ? new Date(m.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}
+                    </Text>
+                    {!multiSelectMode ? (
+                      <TouchableOpacity
+                        accessibilityLabel="Message options"
+                        onPress={() => {
+                          setSelectedIds([m.id]);
+                          setActionSheetOpen(true);
+                        }}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        <MoreVertical size={14} color={nurseTheme.colors.muted} />
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                </TouchableOpacity>
               );
             })
           )}
@@ -673,6 +808,63 @@ export default function NurseMessagesScreen({
             )}
           </TouchableOpacity>
         </View>
+
+        <ChatDeleteActionSheet
+          visible={actionSheetOpen}
+          lang={lang}
+          canDeleteForEveryone={canDeleteSelectedForEveryone}
+          canCopy={canCopySelected}
+          showSelectMultiple={!multiSelectMode && selectedIds.length === 1}
+          onDeleteForMe={() => {
+            setActionSheetOpen(false);
+            setConfirmScope("for_me");
+          }}
+          onDeleteForEveryone={() => {
+            setActionSheetOpen(false);
+            setConfirmScope("for_everyone");
+          }}
+          onCopy={async () => {
+            if (selectedMessages[0]) {
+              await copyTextSafely(selectedMessages[0].body);
+            }
+            setActionSheetOpen(false);
+            setSelectedIds([]);
+          }}
+          onSelectMultiple={() => {
+            setActionSheetOpen(false);
+            setMultiSelectMode(true);
+          }}
+          onClose={() => {
+            setActionSheetOpen(false);
+            if (!multiSelectMode) setSelectedIds([]);
+          }}
+        />
+
+        <ChatHeaderMenuModal
+          visible={headerMenuOpen}
+          lang={lang}
+          onClearChat={() => {
+            setHeaderMenuOpen(false);
+            setConfirmScope("clear");
+          }}
+          onClose={() => setHeaderMenuOpen(false)}
+        />
+
+        <ChatConfirmDialog
+          visible={confirmScope !== null}
+          message={
+            confirmScope === "clear"
+              ? delStr.confirmClearChat
+              : selectedIds.length > 1
+                ? delStr.confirmDeleteMulti(selectedIds.length)
+                : delStr.confirmDeleteSingle
+          }
+          confirmLabel={confirmScope === "clear" ? delStr.clearBtn : delStr.deleteBtn}
+          cancelLabel={delStr.cancel}
+          busy={deleteBusy}
+          onConfirm={handleConfirmDeleteOrClear}
+          onCancel={() => setConfirmScope(null)}
+        />
       </KeyboardAvoidingView>
     );
   }

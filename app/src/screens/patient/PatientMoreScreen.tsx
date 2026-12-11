@@ -32,6 +32,7 @@ import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { AppLang, getStr } from "../../i18n";
 import { cancelAllScheduledReminders } from "../../notifications";
 import { theme } from "../../theme";
+import { BUILD_LABEL } from "../../generated/buildInfo";
 
 export type MoreDestination =
   | "reports"
@@ -383,6 +384,18 @@ export default function PatientMoreScreen({
               {getStr(lang, "helpEmergencyDisclaimer")}
             </Text>
           </View>
+
+          <Text
+            style={{
+              fontFamily: FONT_FAMILY,
+              fontSize: 12,
+              color: "#8B85A3",
+              textAlign: "center",
+              marginTop: 6,
+            }}
+          >
+            {BUILD_LABEL}
+          </Text>
         </ScrollView>
       </View>
     );
@@ -738,6 +751,19 @@ export default function PatientMoreScreen({
               </Text>
             </TouchableOpacity>
           ) : null}
+
+          <Text
+            style={{
+              fontFamily: FONT_FAMILY,
+              fontSize: 11.5,
+              color: "#8B85A3",
+              textAlign: "center",
+              marginTop: 4,
+              marginBottom: 8,
+            }}
+          >
+            {BUILD_LABEL}
+          </Text>
         </View>
       </ScrollView>
 

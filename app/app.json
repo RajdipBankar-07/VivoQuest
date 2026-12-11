@@ -8,8 +8,41 @@
     "splash": {
       "backgroundColor": "#F7F5FF"
     },
+    "ios": {
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "VivoQuest uses your location only when you choose to share it with your assigned nurse in chat.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "VivoQuest uses background location only while your live share is active so your nurse can see updates.",
+        "NSMicrophoneUsageDescription": "VivoQuest uses your voice only to write down what you say.",
+        "NSSpeechRecognitionUsageDescription": "VivoQuest uses speech recognition to convert your voice into text."
+      }
+    },
+    "android": {
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "RECORD_AUDIO"
+      ]
+    },
     "plugins": [
       "expo-secure-store",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "VivoQuest uses your voice only to write down what you say."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "VivoQuest uses your location only when you choose to share it with your assigned nurse in chat.",
+          "locationAlwaysAndWhenInUsePermission": "VivoQuest uses background location only while your live share is active.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
       [
         "expo-image-picker",
         {
@@ -18,7 +51,8 @@
         }
       ],
       "expo-sharing",
-      "expo-font"
+      "expo-font",
+      "expo-status-bar"
     ]
   }
 }

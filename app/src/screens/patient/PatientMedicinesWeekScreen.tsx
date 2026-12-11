@@ -1,68 +1,123 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { CheckCircle2, ChevronLeft, ChevronRight, Clock, MinusCircle, XCircle } from "lucide-react-native";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ActivityIndicator,
+  Platform,
+  RefreshControl,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import {
+  ArrowLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  Info,
+  Pill,
+  X,
+} from "lucide-react-native";
+import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import {
   fetchPatientMedicineHistory,
-  fetchReminders,
   getLocalIsoDate,
   MedicineHistoryDay,
   MedicineHistoryDose,
   MedicineHistoryResponse,
-  ReminderItem,
 } from "../../api";
-import { PatientAppHeader } from "../../components/PatientAppHeader";
-import { EmptyState, ErrorState, LoadingState } from "../../components/States";
-import { useTodaysCare } from "../../hooks/useTodaysCare";
-import { AppLang, STRINGS } from "../../i18n";
-import { getSlotScheduleInfo } from "../../notifications";
-import { getLocalTicksForDate } from "../../storage/localState";
 import { theme } from "../../theme";
-import { formatFriendlyDate } from "../../utils/dateFormat";
 
-const DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
-function getMondayOfWeek(baseDate: Date, weekOffset: number): Date {
-  const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
-  const jsDay = d.getDay(); // 0=Sun..6=Sat
-  const diffToMon = jsDay === 0 ? -6 : 1 - jsDay;
-  d.setDate(d.getDate() + diffToMon + weekOffset * 7);
-  return d;
+interface Props {
+  token: string;
+  patientName?: string;
+  lang?: string;
+  onBack: () => void;
 }
 
-function formatTakenTime(iso: string | null): string {
+const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function addDaysIso(iso: string, delta: number): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d + delta);
+  const yy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function getMondayOfWeekIso(todayIso: string, weekOffset = 0): string {
+  const [y, m, d] = todayIso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  const dow = dt.getDay(); // 0=Sun, 1=Mon
+  const diffToMonday = dow === 0 ? -6 : 1 - dow;
+  return addDaysIso(todayIso, diffToMonday + weekOffset * 7);
+}
+
+function formatDayShortDate(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return `${DAY_SHORT[dt.getDay()]} ${d} ${MONTH_SHORT[m - 1]}`;
+}
+
+function formatWeekRange(monIso: string, sunIso: string): string {
+  return `${formatDayShortDate(monIso)} – ${formatDayShortDate(sunIso)}`;
+}
+
+function formatMarkedTime(iso: string | null): string {
   if (!iso) return "";
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return "";
   return dt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-export default function PatientMedicinesWeekScreen({
-  token,
-  patientName,
-  lang = "en",
-  onBack,
-}: {
-  token: string;
-  patientName: string;
-  lang?: AppLang;
-  onBack: () => void;
-}) {
+function slotRank(slot: string): number {
+  const s = slot.trim().toLowerCase();
+  if (s === "morning") return 1;
+  if (s === "afternoon") return 2;
+  if (s === "evening") return 3;
+  if (s === "night") return 4;
+  if (s === "when needed" || s === "as needed" || s === "prn" || s === "sos") return 5;
+  return 6;
+}
+
+function slotSectionTitle(slot: string, scheduledTime: string | null): string {
+  const s = slot.trim().toLowerCase();
+  if (s === "when needed" || s === "as needed" || s === "prn" || s === "sos") {
+    return "WHEN NEEDED";
+  }
+  const upper = slot.trim().toUpperCase();
+  return scheduledTime ? `${upper} · ${scheduledTime}` : upper;
+}
+
+function isWhenNeededDose(dose: MedicineHistoryDose): boolean {
+  const s = dose.slot.trim().toLowerCase();
+  return (
+    dose.status === "AS_NEEDED" ||
+    dose.status === "AS_NEEDED_TAKEN" ||
+    s === "when needed" ||
+    s === "as needed" ||
+    s === "prn" ||
+    s === "sos"
+  );
+}
+
+export default function PatientMedicinesWeekScreen({ token, onBack }: Props) {
+  const topPad = Platform.OS === "android" ? (StatusBar.currentHeight || 24) + 10 : 52;
+  const todayIso = useMemo(() => getLocalIsoDate(), []);
   const [weekOffset, setWeekOffset] = useState(0);
+  const [selectedDate, setSelectedDate] = useState(todayIso);
   const [history, setHistory] = useState<MedicineHistoryResponse | null>(null);
-  const [reminders, setReminders] = useState<ReminderItem[]>([]);
-  const [localTickIds, setLocalTickIds] = useState<Set<number>>(new Set());
-  const [selectedDate, setSelectedDate] = useState<string>(getLocalIsoDate());
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [headerSize, setHeaderSize] = useState({ width: 0, height: 0 });
 
-  const t = STRINGS[lang];
-  const todayIso = getLocalIsoDate();
-
-  const monDate = getMondayOfWeek(new Date(), weekOffset);
-  const sunDate = new Date(monDate.getFullYear(), monDate.getMonth(), monDate.getDate() + 6);
-  const fromIso = getLocalIsoDate(monDate);
-  const toIso = getLocalIsoDate(sunDate);
+  const monIso = useMemo(() => getMondayOfWeekIso(todayIso, weekOffset), [todayIso, weekOffset]);
+  const sunIso = useMemo(() => addDaysIso(monIso, 6), [monIso]);
 
   const load = useCallback(
     async (isRefresh = false) => {
@@ -70,406 +125,750 @@ export default function PatientMedicinesWeekScreen({
       else setLoading(true);
       setError("");
       try {
-        const [histRes, rems, ticks] = await Promise.all([
-          fetchPatientMedicineHistory(token, fromIso, toIso)
-            .then((data) => ({ data, err: "" }))
-            .catch(() => ({ data: null as MedicineHistoryResponse | null, err: "Couldn't load your medicine history. Try again." })),
-          fetchReminders(token).catch(() => []),
-          getLocalTicksForDate(getLocalIsoDate()).catch(() => new Set<number>()),
-        ]);
-        setHistory(histRes.data);
-        setError(histRes.err);
-        setReminders(rems);
-        setLocalTickIds(ticks);
-        setSelectedDate((prev) => (prev >= fromIso && prev <= toIso ? prev : weekOffset === 0 ? todayIso : fromIso));
-      } catch {
-        setError("Couldn't load your medicine history. Try again.");
+        const res = await fetchPatientMedicineHistory(token, monIso, sunIso);
+        setHistory(res);
+      } catch (e: any) {
+        setError(e?.message || "Could not load medicine history");
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [fromIso, toIso, token, todayIso, weekOffset]
+    [token, monIso, sunIso]
   );
 
   useEffect(() => {
     load(false);
   }, [load]);
 
-  const care = useTodaysCare(reminders, localTickIds);
+  useEffect(() => {
+    if (weekOffset === 0) {
+      setSelectedDate(todayIso);
+    } else {
+      setSelectedDate(monIso);
+    }
+  }, [weekOffset, monIso, todayIso]);
+
   const days = history?.days || [];
-  const selectedDay: MedicineHistoryDay | null = days.find((d) => d.date === selectedDate) || days[0] || null;
+  const weekTotals = useMemo(() => {
+    let taken = 0;
+    let expected = 0;
+    for (const d of days) {
+      taken += d.taken;
+      expected += d.expected;
+    }
+    return { taken, expected };
+  }, [days]);
 
-  const weekTaken = days.reduce((acc, d) => acc + d.taken, 0);
-  const weekExpected = days.reduce((acc, d) => acc + d.expected, 0);
+  const pct =
+    weekTotals.expected > 0
+      ? Math.min(100, Math.round((weekTotals.taken / weekTotals.expected) * 100))
+      : 0;
 
-  // For today, also include any live "When needed" medicine as "As needed" if not yet ticked
-  const todayPrnLive: MedicineHistoryDose[] =
-    selectedDay?.date === todayIso
-      ? care.items
-          .filter((i) => {
-            const sl = (i.time_of_day || "").trim().toLowerCase();
-            return (
-              (i.reminder_type || "medicine").toLowerCase() === "medicine" &&
-              (sl === "when needed" || sl === "as needed" || sl === "prn" || sl === "sos")
-            );
-          })
-          .filter(
-            (i) =>
-              !(selectedDay?.doses || []).some(
-                (d) => d.status === "AS_NEEDED_TAKEN" && d.medicine.toLowerCase() === i.title.trim().toLowerCase()
-              )
-          )
-          .map((i) => ({
-            medicine: i.title,
-            slot: i.time_of_day || "When needed",
-            scheduled_time: null,
-            taken_at: null,
-            status: "AS_NEEDED_TAKEN",
-          }))
-      : [];
+  const selectedDay: MedicineHistoryDay | undefined = useMemo(
+    () => days.find((d) => d.date === selectedDate) || days.find((d) => d.date === todayIso) || days[0],
+    [days, selectedDate, todayIso]
+  );
 
-  const displayDoses = [...(selectedDay?.doses || []), ...todayPrnLive];
+  const groupedSections = useMemo(() => {
+    if (!selectedDay) return [];
+    const sorted = [...selectedDay.doses].sort((a, b) => slotRank(a.slot) - slotRank(b.slot));
+    const groups: { key: string; title: string; items: MedicineHistoryDose[] }[] = [];
+    for (const dose of sorted) {
+      const title = slotSectionTitle(dose.slot, dose.scheduled_time);
+      const key = isWhenNeededDose(dose) ? "WHEN_NEEDED" : `${dose.slot.toLowerCase()}__${dose.scheduled_time || ""}`;
+      const existing = groups.find((g) => g.key === key);
+      if (existing) existing.items.push(dose);
+      else groups.push({ key, title, items: [dose] });
+    }
+    return groups;
+  }, [selectedDay]);
 
-  // Fallback doses for today when history endpoint fails
-  const fallbackTodayDoses: MedicineHistoryDose[] = care.items
-    .filter((i) => (i.reminder_type || "medicine").toLowerCase() === "medicine")
-    .map((i) => {
-      const sl = (i.time_of_day || "").trim().toLowerCase();
-      const isPrn = sl === "when needed" || sl === "as needed" || sl === "prn" || sl === "sos";
-      const sched = getSlotScheduleInfo(i.time_of_day, i.timing, i.done_today);
-      return {
-        medicine: i.title,
-        slot: i.time_of_day || "Daily",
-        scheduled_time: isPrn ? null : sched.timeText || null,
-        taken_at: null,
-        status: isPrn
-          ? "AS_NEEDED_TAKEN"
-          : i.done_today
-            ? "TAKEN"
-            : sched.doseState === "MISSED"
-              ? "MISSED"
-              : "UPCOMING",
-      };
-    });
+  const weekTitle =
+    weekOffset === 0 ? "This Week" : weekOffset === -1 ? "Last Week" : `${Math.abs(weekOffset)} Weeks Ago`;
+  const rangeLabel = formatWeekRange(monIso, sunIso);
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
-      <PatientAppHeader title={t.tileWeekMeds} patientName={patientName} onBack={onBack} />
-      <ScrollView
-        contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 14 }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
+    <View style={styles.root}>
+      {/* Purple Gradient Header with Summary Card */}
+      <View
+        style={[styles.hero, { paddingTop: topPad }]}
+        onLayout={(e) => {
+          const { width, height } = e.nativeEvent.layout;
+          if (width !== headerSize.width || height !== headerSize.height) {
+            setHeaderSize({ width, height });
+          }
+        }}
       >
-        {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
-
-        {loading ? (
-          <LoadingState count={4} />
-        ) : !history ? (
-          fallbackTodayDoses.length === 0 ? (
-            <EmptyState
-              title="No active medicines today"
-              description="Active medicines from your approved care plan will appear here."
+        {headerSize.width > 0 && headerSize.height > 0 && (
+          <Svg
+            width={headerSize.width}
+            height={headerSize.height}
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          >
+            <Defs>
+              <LinearGradient id="medWeekHeroGrad" x1="0" y1="0" x2="1" y2="1">
+                <Stop offset="0" stopColor="#5B33D6" />
+                <Stop offset="1" stopColor="#7C5CFA" />
+              </LinearGradient>
+            </Defs>
+            <Rect
+              x="0"
+              y="0"
+              width={headerSize.width}
+              height={headerSize.height}
+              fill="url(#medWeekHeroGrad)"
             />
-          ) : (
-            <View style={{ gap: 10 }}>
-              <Text style={{ fontSize: 18, fontWeight: "700", color: theme.colors.textPrimary }}>
-                Today's Medicines ({care.scheduledMedsDoneCount} of {care.scheduledMedsTotalCount})
-              </Text>
-              {fallbackTodayDoses.map((dose, idx) => {
-                const isTaken = dose.status === "TAKEN";
-                const isAsNeeded = dose.status === "AS_NEEDED_TAKEN";
-                const isMissed = dose.status === "MISSED";
-                const StatusIcon = isTaken || isAsNeeded ? CheckCircle2 : isMissed ? XCircle : Clock;
-                const statusColor =
-                  isTaken || isAsNeeded
-                    ? theme.colors.successText
-                    : isMissed
-                      ? theme.colors.dangerText
-                      : theme.colors.primary;
-                const statusText = isAsNeeded ? t.asNeeded : isTaken ? "Taken" : isMissed ? "Missed" : "Upcoming";
-                return (
-                  <View
-                    key={`fallback-${dose.medicine}-${dose.slot}-${idx}`}
-                    style={{
-                      minHeight: 68,
-                      backgroundColor: isMissed ? theme.colors.dangerBg : theme.colors.card,
-                      borderRadius: theme.radii.lg,
-                      borderWidth: 1,
-                      borderColor: isMissed ? theme.colors.dangerBorder : theme.colors.border,
-                      padding: 14,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 12,
-                    }}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
-                        {dose.medicine}
-                      </Text>
-                      <Text style={{ fontSize: 15, color: theme.colors.textSecondary, marginTop: 2 }}>
-                        {[dose.slot, dose.scheduled_time].filter(Boolean).join(" • ")}
-                      </Text>
-                    </View>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <StatusIcon size={18} color={statusColor} />
-                      <Text style={{ fontSize: 16, fontWeight: "700", color: statusColor }}>{statusText}</Text>
-                    </View>
-                  </View>
-                );
-              })}
-            </View>
-          )
+          </Svg>
+        )}
+
+        <View style={styles.topNavRow}>
+          <TouchableOpacity
+            onPress={onBack}
+            accessibilityLabel="Back"
+            style={styles.backBtn}
+            activeOpacity={0.75}
+          >
+            <ArrowLeft size={20} color="#FFFFFF" />
+          </TouchableOpacity>
+          <Text style={styles.headerTitle}>This Week's Medicines</Text>
+        </View>
+
+        <View style={styles.summaryCard}>
+          <Text style={styles.summaryRangeUpper}>{rangeLabel.toUpperCase()}</Text>
+          <View style={styles.summaryCountRow}>
+            <Text style={styles.summaryCountBig}>{weekTotals.taken}</Text>
+            <Text style={styles.summaryCountSub}>
+              {" "}
+              of {weekTotals.expected} doses taken
+            </Text>
+          </View>
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${pct}%` }]} />
+          </View>
+          <View style={styles.streakPill}>
+            <Flame size={16} color="#5B33D6" />
+            <Text style={styles.streakText}>
+              Current streak: {history?.streak ?? 0}{" "}
+              {(history?.streak ?? 0) === 1 ? "day" : "days"}
+            </Text>
+          </View>
+        </View>
+      </View>
+
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: 36 }]}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={() => load(true)} tintColor={theme.colors.primary} />
+        }
+        showsVerticalScrollIndicator={false}
+      >
+        {loading && !history ? (
+          <View style={styles.loadingWrap}>
+            <ActivityIndicator size="large" color={theme.colors.primary} />
+          </View>
+        ) : error ? (
+          <View style={styles.errorCard}>
+            <Text style={styles.errorText}>{error}</Text>
+            <TouchableOpacity onPress={() => load(false)} style={styles.retryBtn}>
+              <Text style={styles.retryText}>Try again</Text>
+            </TouchableOpacity>
+          </View>
         ) : (
           <>
-            {/* Summary + Streak Card */}
-            <View
-              style={{
-                backgroundColor: theme.colors.primary,
-                borderRadius: theme.radii.xl,
-                padding: 18,
-                ...theme.shadow.elevated,
-              }}
-            >
-              <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.primarySoft }}>
-                {formatFriendlyDate(fromIso, lang)} – {formatFriendlyDate(toIso, lang)}
-              </Text>
-              <Text style={{ fontSize: 22, fontWeight: "700", color: "#FFFFFF", marginTop: 4 }}>
-                {weekTaken} of {weekExpected} doses taken
-              </Text>
-              <Text style={{ fontSize: 16, fontWeight: "600", color: "#FFFFFF", marginTop: 4 }}>
-                Current streak: {history.streak} {history.streak === 1 ? "day" : "days"}
-              </Text>
-            </View>
-
-            {/* Week Strip (Mon-Sun) with ◀ ▶ */}
-            <View
-              style={{
-                backgroundColor: theme.colors.card,
-                borderRadius: theme.radii.lg,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                padding: 12,
-                gap: 10,
-              }}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+            {/* Week Card */}
+            <View style={styles.weekCard}>
+              <View style={styles.weekNavRow}>
                 <TouchableOpacity
-                  accessibilityLabel="Previous week"
                   onPress={() => setWeekOffset((w) => w - 1)}
-                  style={{
-                    minWidth: 48,
-                    minHeight: 48,
-                    borderRadius: theme.radii.md,
-                    backgroundColor: theme.colors.primaryTint,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
+                  accessibilityLabel="Previous week"
+                  style={styles.weekArrowBtn}
+                  activeOpacity={0.7}
                 >
-                  <ChevronLeft size={22} color={theme.colors.primary} />
+                  <ChevronLeft size={18} color="#5B33D6" />
                 </TouchableOpacity>
-                <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
-                  {weekOffset === 0 ? "This Week" : `${formatFriendlyDate(fromIso, lang)}`}
-                </Text>
+
+                <View style={styles.weekNavCenter}>
+                  <Text style={styles.weekNavTitle}>{weekTitle}</Text>
+                  <Text style={styles.weekNavSub}>{rangeLabel}</Text>
+                </View>
+
                 <TouchableOpacity
-                  accessibilityLabel="Next week"
-                  disabled={weekOffset >= 0}
                   onPress={() => setWeekOffset((w) => Math.min(0, w + 1))}
-                  style={{
-                    minWidth: 48,
-                    minHeight: 48,
-                    borderRadius: theme.radii.md,
-                    backgroundColor: weekOffset >= 0 ? theme.colors.neutralBg : theme.colors.primaryTint,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    opacity: weekOffset >= 0 ? 0.4 : 1,
-                  }}
+                  disabled={weekOffset >= 0}
+                  accessibilityLabel="Next week"
+                  style={[styles.weekArrowBtn, weekOffset >= 0 && styles.weekArrowDisabled]}
+                  activeOpacity={0.7}
                 >
-                  <ChevronRight size={22} color={theme.colors.primary} />
+                  <ChevronRight
+                    size={18}
+                    color={weekOffset >= 0 ? "#B8B2D4" : "#5B33D6"}
+                  />
                 </TouchableOpacity>
               </View>
 
-              <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 4 }}>
-                {days.map((d, idx) => {
+              <View style={styles.daysGrid}>
+                {days.map((d) => {
+                  const [yy, mm, dd] = d.date.split("-").map(Number);
+                  const dt = new Date(yy, mm - 1, dd);
+                  const dowShort = DAY_SHORT[dt.getDay()];
+                  const isToday = d.date === todayIso;
                   const isSelected = d.date === selectedDate;
-                  const hasMissed = d.doses.some((dose) => dose.status === "MISSED");
-                  const isNoDataOrFuture = d.expected === 0 || d.date > todayIso;
-                  const isAllTaken = d.expected > 0 && d.taken === d.expected && !hasMissed;
-                  const isTodayPartial = d.date === todayIso && d.expected > 0 && d.taken < d.expected && !hasMissed;
+                  const isFuture = d.date > todayIso;
+                  const hasMissed = d.doses.some((x) => x.status === "MISSED");
+                  const allTaken = !isFuture && d.expected > 0 && d.taken === d.expected;
+                  const noDataOnly =
+                    d.doses.length > 0 && d.doses.every((x) => x.status === "NO_DATA" || isWhenNeededDose(x));
+
+                  let tileBg = "#FAF9FD";
+                  let tileBorder = "#ECE8FA";
+                  let labelColor = "#4B476B";
+
+                  if (isToday) {
+                    tileBg = "#5B33D6";
+                    tileBorder = "#5B33D6";
+                    labelColor = "#FFFFFF";
+                  } else if (isSelected) {
+                    tileBg = "#F3F0FF";
+                    tileBorder = "#5B33D6";
+                    labelColor = "#5B33D6";
+                  }
 
                   return (
                     <TouchableOpacity
                       key={d.date}
-                      accessibilityLabel={`${DAY_LABELS[idx] || ""} ${d.date}`}
                       onPress={() => setSelectedDate(d.date)}
-                      style={{
-                        flex: 1,
-                        minHeight: 64,
-                        borderRadius: theme.radii.md,
-                        borderWidth: isSelected ? 2 : 1,
-                        borderColor: isSelected ? theme.colors.primary : theme.colors.border,
-                        backgroundColor: isSelected ? theme.colors.primaryTint : "#FFFFFF",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        paddingVertical: 6,
-                        gap: 4,
-                      }}
+                      activeOpacity={0.75}
+                      style={[
+                        styles.dayTile,
+                        { backgroundColor: tileBg, borderColor: tileBorder },
+                      ]}
                     >
-                      <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.textSecondary }}>
-                        {DAY_LABELS[idx] || ""}
-                      </Text>
-                      {hasMissed ? (
-                        <XCircle size={18} color={theme.colors.dangerText} />
-                      ) : isAllTaken ? (
-                        <CheckCircle2 size={18} color={theme.colors.successText} />
-                      ) : isTodayPartial ? (
-                        <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.primary }}>
+                      <Text style={[styles.dayTileDow, { color: labelColor }]}>{dowShort}</Text>
+
+                      {isToday ? (
+                        <Text style={styles.todayRatioText}>
                           {d.taken}/{d.expected}
                         </Text>
-                      ) : isNoDataOrFuture ? (
-                        <View
-                          style={{
-                            width: 10,
-                            height: 10,
-                            borderRadius: 5,
-                            backgroundColor: theme.colors.border,
-                          }}
-                        />
+                      ) : allTaken ? (
+                        <View style={styles.iconCircleGreen}>
+                          <Check size={13} color="#FFFFFF" strokeWidth={3} />
+                        </View>
+                      ) : hasMissed ? (
+                        <View style={styles.iconCircleRed}>
+                          <X size={13} color="#DC2626" strokeWidth={2.5} />
+                        </View>
+                      ) : isFuture || noDataOnly || d.expected === 0 ? (
+                        <View style={styles.dotUpcoming} />
                       ) : (
-                        <Clock size={16} color={theme.colors.primary} />
+                        <View style={styles.dotUpcoming} />
                       )}
                     </TouchableOpacity>
                   );
                 })}
               </View>
+
+              {/* Legend row */}
+              <View style={styles.legendRow}>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendIconCircle, { backgroundColor: "#FDE8E6" }]}>
+                    <X size={10} color="#DC2626" strokeWidth={2.5} />
+                  </View>
+                  <Text style={styles.legendText}>Missed</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={styles.legendDot} />
+                  <Text style={styles.legendText}>Coming up</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendIconCircle, { backgroundColor: "#15803D" }]}>
+                    <Check size={10} color="#FFFFFF" strokeWidth={3} />
+                  </View>
+                  <Text style={styles.legendText}>All taken</Text>
+                </View>
+              </View>
             </View>
 
-            {/* Schedule warnings (missing start date or duration) */}
-            {history.schedule_warnings.length > 0 ? (
-              <View
-                style={{
-                  backgroundColor: theme.colors.warningBg,
-                  borderRadius: theme.radii.md,
-                  borderWidth: 1,
-                  borderColor: theme.colors.warningBorder,
-                  padding: 12,
-                }}
-              >
-                {history.schedule_warnings.map((w, i) => (
-                  <Text key={i} style={{ fontSize: 15, color: theme.colors.warningText, fontWeight: "600" }}>
-                    {w}
-                  </Text>
-                ))}
-              </View>
-            ) : null}
-
-            {/* Selected Day Doses */}
-            <Text style={{ fontSize: 18, fontWeight: "700", color: theme.colors.textPrimary }}>
-              {selectedDay ? formatFriendlyDate(selectedDay.date, lang) : ""}
-            </Text>
-
-            {displayDoses.length === 0 ? (
-              <EmptyState
-                title="No doses for this day"
-                description="Scheduled doses from your approved care plan appear here."
-              />
-            ) : (
-              <View style={{ gap: 10 }}>
-                {displayDoses.map((dose, idx) => {
-                  const isTaken = dose.status === "TAKEN";
-                  const isAsNeeded = dose.status === "AS_NEEDED_TAKEN";
-                  const isMissed = dose.status === "MISSED";
-                  const isNoData = dose.status === "NO_DATA";
-
-                  const StatusIcon =
-                    isTaken || isAsNeeded
-                      ? CheckCircle2
-                      : isMissed
-                        ? XCircle
-                        : isNoData
-                          ? MinusCircle
-                          : Clock;
-
-                  const statusColor =
-                    isTaken || isAsNeeded
-                      ? theme.colors.successText
-                      : isMissed
-                        ? theme.colors.dangerText
-                        : isNoData
-                          ? theme.colors.textMuted
-                          : theme.colors.primary;
-
-                  const statusText = isAsNeeded
-                    ? t.asNeeded
-                    : isTaken
-                      ? "Taken"
-                      : isMissed
-                        ? "Missed"
-                        : isNoData
-                          ? t.noData
-                          : "Upcoming";
-
-                  const liveMatch =
-                    selectedDay?.date === todayIso
-                      ? care.items.find(
-                          (ci) =>
-                            ci.title.trim().toLowerCase() === dose.medicine.trim().toLowerCase() &&
-                            (ci.time_of_day || "daily").trim().toLowerCase() === dose.slot.trim().toLowerCase()
-                        )
-                      : undefined;
-                  const lockedEarly = Boolean(liveMatch && !liveMatch.done_today && !liveMatch.canTick);
-                  const takenTime = formatTakenTime(dose.taken_at);
-
-                  return (
-                    <View
-                      key={`${dose.medicine}-${dose.slot}-${idx}`}
-                      style={{
-                        minHeight: 68,
-                        backgroundColor: isMissed ? theme.colors.dangerBg : theme.colors.card,
-                        borderRadius: theme.radii.lg,
-                        borderWidth: 1,
-                        borderColor: isMissed ? theme.colors.dangerBorder : theme.colors.border,
-                        padding: 14,
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 12,
-                        opacity: lockedEarly ? 0.72 : 1,
-                      }}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
-                          {dose.medicine}
-                        </Text>
-                        <Text style={{ fontSize: 15, color: theme.colors.textSecondary, marginTop: 2 }}>
-                          {[
-                            dose.slot,
-                            dose.scheduled_time,
-                            takenTime ? `Taken ${takenTime}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" • ")}
-                        </Text>
-                        {lockedEarly && liveMatch?.availableFrom ? (
-                          <Text style={{ fontSize: 13, fontWeight: "600", color: theme.colors.textMuted, marginTop: 2 }}>
-                            {t.availableFrom} {liveMatch.availableFrom}
-                          </Text>
-                        ) : null}
-                      </View>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <StatusIcon size={18} color={statusColor} />
-                        <Text style={{ fontSize: 16, fontWeight: "700", color: statusColor }}>
-                          {statusText}
-                        </Text>
-                      </View>
+            {/* Selected Day Section */}
+            {selectedDay && (
+              <View style={styles.selectedSection}>
+                <View style={styles.selectedHeaderRow}>
+                  <Text style={styles.selectedDateTitle}>{formatDayShortDate(selectedDay.date)}</Text>
+                  {selectedDay.date === todayIso && (
+                    <View style={styles.todayBadge}>
+                      <Text style={styles.todayBadgeText}>Today</Text>
                     </View>
-                  );
-                })}
+                  )}
+                </View>
+
+                {groupedSections.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Text style={styles.emptyText}>No medicines scheduled for this day.</Text>
+                  </View>
+                ) : (
+                  groupedSections.map((group) => (
+                    <View key={group.key} style={styles.groupWrap}>
+                      <Text style={styles.groupHeader}>{group.title}</Text>
+                      {group.items.map((dose, idx) => {
+                        const whenNeeded = isWhenNeededDose(dose);
+                        const markedTime = formatMarkedTime(dose.taken_at);
+                        const slotCap = dose.slot.charAt(0).toUpperCase() + dose.slot.slice(1);
+                        const subtitle = whenNeeded
+                          ? "When needed"
+                          : dose.scheduled_time
+                            ? `${slotCap} · ${dose.scheduled_time}`
+                            : slotCap;
+
+                        let pillBg = "#FEF3C7";
+                        let pillColor = "#92400E";
+                        let pillText = "Upcoming";
+
+                        if (dose.status === "TAKEN") {
+                          if (dose.taken_late) {
+                            pillBg = "#FEF3C7";
+                            pillColor = "#92400E";
+                            pillText = "Taken late";
+                          } else {
+                            pillBg = "#E6F6EC";
+                            pillColor = "#14693A";
+                            pillText = "Taken";
+                          }
+                        } else if (dose.status === "MISSED") {
+                          pillBg = "#FDE8E6";
+                          pillColor = "#A31F18";
+                          pillText = "Missed";
+                        } else if (dose.status === "AS_NEEDED_TAKEN") {
+                          pillBg = "#E6F6EC";
+                          pillColor = "#14693A";
+                          pillText = "Taken";
+                        } else if (dose.status === "AS_NEEDED") {
+                          pillBg = "#EDE7FF";
+                          pillColor = "#5B33D6";
+                          pillText = "As needed";
+                        } else if (dose.status === "NO_DATA") {
+                          pillBg = "#F1F0F7";
+                          pillColor = "#6B6687";
+                          pillText = "Not tracked";
+                        }
+
+                        const showAvailableHint =
+                          dose.status === "UPCOMING" &&
+                          selectedDay.date === todayIso &&
+                          !!dose.scheduled_time &&
+                          slotRank(dose.slot) >= 2;
+
+                        return (
+                          <View
+                            key={`${dose.medicine}_${dose.slot}_${idx}`}
+                            style={styles.doseCard}
+                          >
+                            <View style={styles.doseIconBox}>
+                              <Pill size={20} color="#5B33D6" />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.doseName}>{dose.medicine}</Text>
+                              <Text style={styles.doseSub}>{subtitle}</Text>
+                              {(dose.status === "TAKEN" || dose.status === "AS_NEEDED_TAKEN") &&
+                                !!markedTime && (
+                                  <Text
+                                    style={[
+                                      styles.markedText,
+                                      dose.taken_late && { color: "#B45309" },
+                                    ]}
+                                  >
+                                    {dose.taken_late
+                                      ? `Taken late · Marked at ${markedTime}`
+                                      : `Marked at ${markedTime}`}
+                                  </Text>
+                                )}
+                              {showAvailableHint && (
+                                <Text style={styles.availableHint}>
+                                  Available from {dose.scheduled_time}
+                                </Text>
+                              )}
+                            </View>
+                            <View style={[styles.statusPill, { backgroundColor: pillBg }]}>
+                              <Text style={[styles.statusPillText, { color: pillColor }]}>
+                                {pillText}
+                              </Text>
+                            </View>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  ))
+                )}
               </View>
             )}
+
+            {/* Bottom info banner */}
+            <View style={styles.infoBanner}>
+              <Info
+                size={18}
+                color="#5B33D6"
+                style={{ marginTop: 1 }}
+              />
+              <Text style={styles.infoBannerText}>
+                Mark a medicine as taken from Today's Care or My Plan. It will show here on the day
+                you marked it.
+              </Text>
+            </View>
           </>
         )}
       </ScrollView>
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: "#F5F3FF",
+  },
+  hero: {
+    paddingHorizontal: 16,
+    paddingBottom: 20,
+    borderBottomLeftRadius: 26,
+    borderBottomRightRadius: 26,
+    overflow: "hidden",
+  },
+  topNavRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 14,
+    gap: 12,
+  },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: "rgba(255,255,255,0.2)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  headerTitle: {
+    fontSize: 20,
+    fontWeight: "700",
+    color: "#FFFFFF",
+  },
+  summaryCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 20,
+    padding: 18,
+    shadowColor: "#1E1147",
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 3,
+  },
+  summaryRangeUpper: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#5B33D6",
+    letterSpacing: 0.6,
+    marginBottom: 6,
+  },
+  summaryCountRow: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    marginBottom: 10,
+  },
+  summaryCountBig: {
+    fontSize: 30,
+    fontWeight: "800",
+    color: "#5B33D6",
+  },
+  summaryCountSub: {
+    fontSize: 16,
+    fontWeight: "600",
+    color: "#4B476B",
+  },
+  progressTrack: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "#ECE8FA",
+    overflow: "hidden",
+    marginBottom: 12,
+  },
+  progressFill: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "#5B33D6",
+  },
+  streakPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#F5F3FF",
+    borderRadius: 12,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+  },
+  streakText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#2C2559",
+  },
+  scrollContent: {
+    padding: 16,
+    gap: 16,
+  },
+  loadingWrap: {
+    paddingVertical: 48,
+    alignItems: "center",
+  },
+  errorCard: {
+    backgroundColor: "#FDE8E6",
+    borderRadius: 16,
+    padding: 16,
+    alignItems: "center",
+    gap: 10,
+  },
+  errorText: {
+    fontSize: 14,
+    color: "#A31F18",
+    textAlign: "center",
+  },
+  retryBtn: {
+    backgroundColor: "#FFFFFF",
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  retryText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#A31F18",
+  },
+  weekCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 20,
+    padding: 16,
+    shadowColor: "#1E1147",
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  weekNavRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 14,
+  },
+  weekArrowBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: "#F3F0FF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  weekArrowDisabled: {
+    backgroundColor: "#F7F6FC",
+  },
+  weekNavCenter: {
+    alignItems: "center",
+  },
+  weekNavTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#1A1633",
+  },
+  weekNavSub: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: "#6B6687",
+    marginTop: 2,
+  },
+  daysGrid: {
+    flexDirection: "row",
+    gap: 6,
+  },
+  dayTile: {
+    flex: 1,
+    minHeight: 64,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 10,
+    paddingHorizontal: 2,
+  },
+  dayTileDow: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  todayRatioText: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#FFFFFF",
+  },
+  iconCircleGreen: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: "#15803D",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  iconCircleRed: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: "#FDE8E6",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  dotUpcoming: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: "#DCD6F7",
+    marginBottom: 4,
+  },
+  legendRow: {
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 18,
+    marginTop: 14,
+  },
+  legendItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  legendIconCircle: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  legendDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: "#DCD6F7",
+  },
+  legendText: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: "#5C567A",
+  },
+  selectedSection: {
+    gap: 12,
+  },
+  selectedHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  selectedDateTitle: {
+    fontSize: 18,
+    fontWeight: "800",
+    color: "#1A1633",
+  },
+  todayBadge: {
+    backgroundColor: "#EDE7FF",
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  todayBadgeText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#5B33D6",
+  },
+  groupWrap: {
+    gap: 8,
+  },
+  groupHeader: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#6B6687",
+    letterSpacing: 0.6,
+    marginTop: 2,
+  },
+  doseCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 18,
+    padding: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    shadowColor: "#1E1147",
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  doseIconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: "#F3F0FF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  doseName: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#1A1633",
+  },
+  doseSub: {
+    fontSize: 13,
+    fontWeight: "500",
+    color: "#6B6687",
+    marginTop: 2,
+  },
+  markedText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#15803D",
+    marginTop: 3,
+  },
+  availableHint: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#5B33D6",
+    marginTop: 3,
+  },
+  statusPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+  },
+  statusPillText: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  emptyCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 16,
+    padding: 20,
+    alignItems: "center",
+  },
+  emptyText: {
+    fontSize: 14,
+    color: "#6B6687",
+  },
+  infoBanner: {
+    backgroundColor: "#EFEBFD",
+    borderRadius: 16,
+    padding: 14,
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+  },
+  infoBannerText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 18,
+    fontWeight: "500",
+    color: "#3F3A60",
+  },
+});

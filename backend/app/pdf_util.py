@@ -452,9 +452,9 @@ def build_visit_report_pdf(
     margin_x = 34.0
     content_w = page_w - 2 * margin_x
 
-    doc = BaseDocTemplate(buf, pagesize=A4, leftMargin=margin_x, rightMargin=margin_x, topMargin=164, bottomMargin=54)
-    frame_p1 = Frame(margin_x, 54, content_w, page_h - 164 - 54, leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0, id="p1")
-    frame_later = Frame(margin_x, 54, content_w, page_h - 70 - 54, leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0, id="later")
+    doc = BaseDocTemplate(buf, pagesize=A4, leftMargin=margin_x, rightMargin=margin_x, topMargin=164, bottomMargin=56)
+    frame_p1 = Frame(margin_x, 56, content_w, page_h - 164 - 56, leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0, id="p1")
+    frame_later = Frame(margin_x, 56, content_w, page_h - 70 - 56, leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0, id="later")
 
     def _switch_to_later(canv, _doc):
         _doc.handle_nextPageTemplate("later")
@@ -468,19 +468,19 @@ def build_visit_report_pdf(
     s_section = ParagraphStyle("Sec", fontName="PJS-Bold", fontSize=9.0, leading=12, textColor=C_PURPLE_TAG)
     s_kv_label = ParagraphStyle("KVL", fontName="PJS-Regular", fontSize=8.5, leading=11.5, textColor=C_TEXT_SEC)
     s_kv_val = ParagraphStyle("KVV", fontName="PJS-Bold", fontSize=8.8, leading=11.5, textColor=C_TEXT, alignment=2)
-    s_tile_lbl = ParagraphStyle("TL", fontName="PJS-Bold", fontSize=7.5, leading=10, textColor=C_TEXT_SEC)
-    s_tile_val = ParagraphStyle("TV", fontName="PJS-ExtraBold", fontSize=18.0, leading=21, textColor=C_PURPLE_DARK)
-    s_tile_unit = ParagraphStyle("TU", fontName="PJS-Medium", fontSize=8.5, leading=11, textColor=C_TEXT_SEC)
-    s_tile_meta = ParagraphStyle("TM", fontName="PJS-Regular", fontSize=7.5, leading=10, textColor=C_TEXT_SEC)
-    s_chip_ok = ParagraphStyle("COK", fontName="PJS-Bold", fontSize=7.5, leading=9.5, textColor=C_IN_RANGE_TEXT, alignment=1)
-    s_chip_rev = ParagraphStyle("CREV", fontName="PJS-Bold", fontSize=7.5, leading=9.5, textColor=C_REVIEW_TEXT, alignment=1)
+    s_tbl_hdr = ParagraphStyle("TH", fontName="PJS-Bold", fontSize=7.5, leading=10, textColor=C_PURPLE_TAG)
+    s_tbl_test = ParagraphStyle("TT", fontName="PJS-SemiBold", fontSize=8.8, leading=11.5, textColor=C_TEXT)
+    s_tbl_res = ParagraphStyle("TR", fontName="PJS-Bold", fontSize=9.2, leading=11.5, textColor=C_TEXT)
+    s_tbl_res_red = ParagraphStyle("TRR", fontName="PJS-Bold", fontSize=9.2, leading=11.5, textColor=C_REVIEW_TEXT)
+    s_tbl_cell = ParagraphStyle("TC", fontName="PJS-Regular", fontSize=8.5, leading=11.5, textColor=C_TEXT_SEC)
+    s_tbl_prev = ParagraphStyle("TP", fontName="PJS-Regular", fontSize=8.2, leading=10.5, textColor=C_TEXT_SEC)
+    s_stat_ok = ParagraphStyle("SOK", fontName="PJS-Bold", fontSize=8.4, leading=11, textColor=C_IN_RANGE_TEXT)
+    s_stat_red = ParagraphStyle("SRED", fontName="PJS-Bold", fontSize=8.4, leading=11, textColor=C_REVIEW_TEXT)
+    s_stat_neu = ParagraphStyle("SNEU", fontName="PJS-Regular", fontSize=8.4, leading=11, textColor=C_TEXT_SEC)
     s_body = ParagraphStyle("Body", fontName="PJS-Regular", fontSize=9.5, leading=14, textColor=C_TEXT)
-    s_sub = ParagraphStyle("Sub", fontName="PJS-Regular", fontSize=8.5, leading=12, textColor=C_TEXT_SEC)
-    s_bold = ParagraphStyle("Bold", fontName="PJS-Bold", fontSize=9.8, leading=13.5, textColor=C_TEXT)
-    s_plan_pill_ok = ParagraphStyle("PPOK", fontName="PJS-Bold", fontSize=10.5, leading=13, textColor=C_PURPLE_TAG, alignment=1)
-    s_plan_pill_neu = ParagraphStyle("PPN", fontName="PJS-Bold", fontSize=10.5, leading=13, textColor=C_TEXT_SEC, alignment=1)
-
-    story: list = []
+    s_sub = ParagraphStyle("Sub", fontName="PJS-Regular", fontSize=8.0, leading=11, textColor=C_TEXT_SEC)
+    s_sig_name = ParagraphStyle("SN", fontName="PJS-Bold", fontSize=9.2, leading=12, textColor=C_TEXT)
+    s_sig_role = ParagraphStyle("SR", fontName="PJS-Regular", fontSize=8.0, leading=11, textColor=C_TEXT_SEC)
 
     # ------------------------------------------------------------------
     # 1. Patient Information & Visit Information (side-by-side cards)
@@ -505,11 +505,11 @@ def build_visit_report_pdf(
             ("BACKGROUND", (0, 0), (-1, -1), C_WHITE),
             ("BOX", (0, 0), (-1, -1), 0.9, C_BORDER_CARD),
             ("ROUNDEDCORNERS", [12, 12, 12, 12]),
-            ("TOPPADDING", (0, 0), (-1, 0), 11),
-            ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
-            ("TOPPADDING", (0, 1), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 1), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
+            ("TOPPADDING", (0, 0), (-1, 0), 10),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
+            ("TOPPADDING", (0, 1), (-1, -1), 3.5),
+            ("BOTTOMPADDING", (0, 1), (-1, -1), 3.5),
+            ("BOTTOMPADDING", (0, -1), (-1, -1), 9),
             ("LEFTPADDING", (0, 0), (-1, -1), 12),
             ("RIGHTPADDING", (0, 0), (-1, -1), 12),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -519,6 +519,7 @@ def build_visit_report_pdf(
         t.setStyle(TableStyle(style_cmds))
         return t
 
+    visit_date_card_str = f"{friendly_date}, {visit_time}" if visit_time else friendly_date
     gap_w = 12.0
     card_w = (content_w - gap_w) / 2.0
     pat_card = _info_card(
@@ -534,8 +535,8 @@ def build_visit_report_pdf(
     vis_card = _info_card(
         "VISIT INFORMATION",
         [
+            ("Visit Date", visit_date_card_str or "Not recorded"),
             ("Assigned Nurse", nurse_name or "Not recorded"),
-            ("Treating Doctor", treating_doctor or "Not recorded"),
             ("Completed At", _format_friendly_datetime(completed_at)),
             ("Follow-Up Date", _format_friendly_date(follow_up_date) or "Not scheduled"),
         ],
@@ -549,359 +550,267 @@ def build_visit_report_pdf(
         ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
     ]))
-    story.append(KeepTogether([top_cards]))
-    story.append(Spacer(1, 14))
 
     # ------------------------------------------------------------------
-    # 2. Vital Measurements (3-column data-driven grid)
+    # 2. Vital Measurements (clean hospital/lab table, one reading per line)
     # ------------------------------------------------------------------
-    if metrics or vitals:
-        story.append(Paragraph("VITAL MEASUREMENTS", s_section))
-        story.append(Spacer(1, 7))
+    def _fmt_rng(v: float | None) -> str:
+        if v is None:
+            return ""
+        fv = float(v)
+        return str(int(fv)) if fv.is_integer() else f"{fv:g}"
 
-        tile_gap = 10.0
-        tile_w = (content_w - 2 * tile_gap) / 3.0
-        has_any_previous = (
-            any(not m.get("is_first_reading", True) and m.get("measured_this_visit") for m in metrics)
-            if metrics
-            else any(
-                c.get("previous_value") is not None and str(c.get("previous_value")).strip() != ""
-                for c in (comparisons or [])
-            )
+    has_any_previous = (
+        any(not m.get("is_first_reading", True) and m.get("measured_this_visit") for m in metrics)
+        if metrics
+        else any(
+            c.get("previous_value") is not None and str(c.get("previous_value")).strip() != ""
+            for c in (comparisons or [])
         )
+    )
 
-        def _fmt_rng(v: float | None) -> str:
-            if v is None:
-                return ""
-            fv = float(v)
-            return str(int(fv)) if fv.is_integer() else f"{fv:g}"
+    table_items: list[dict] = []
 
-        tiles: list[Table] = []
-        if metrics:
-            for m in metrics:
-                label = str(m.get("label") or "").strip()
-                unit = str(m.get("unit") or "").strip()
-                measured = bool(m.get("measured_this_visit", True))
+    def _build_status_fields(
+        measured: bool,
+        has_range: bool,
+        status: str,
+        out_of_range: bool,
+        nmin: float | None,
+        nmax: float | None,
+    ) -> tuple[str, str, str]:
+        if not measured:
+            rng_txt = f"{_fmt_rng(nmin)} – {_fmt_rng(nmax)}" if has_range else "Set by care team"
+            return rng_txt, "Not done", "neu"
+        rng_txt = f"{_fmt_rng(nmin)} – {_fmt_rng(nmax)}" if has_range else "Set by care team"
+        if not has_range:
+            return rng_txt, "—", "neu"
+        if status == "higher":
+            return rng_txt, "▲ Higher", "red"
+        if status == "lower":
+            return rng_txt, "▼ Lower", "red"
+        if out_of_range:
+            return rng_txt, "▲ Out of range", "red"
+        return rng_txt, "● In range", "ok"
+
+    if metrics:
+        for m in metrics:
+            label = str(m.get("label") or "").strip()
+            unit = str(m.get("unit") or "").strip()
+            measured = bool(m.get("measured_this_visit", True))
+            if measured and m.get("type") == "pair" and m.get("sub_metrics"):
+                for sub in m["sub_metrics"]:
+                    sub_lbl = str(sub.get("label") or "").strip()
+                    row_name = f"{label} · {sub_lbl}" if sub_lbl else label
+                    val_raw = str(sub.get("current_value") or "—").strip()
+                    has_rng = bool(sub.get("has_range"))
+                    st = str(sub.get("status") or "")
+                    oor = bool(sub.get("out_of_range"))
+                    rng_txt, stat_txt, stat_kind = _build_status_fields(
+                        True, has_rng, st, oor, sub.get("normalMin"), sub.get("normalMax")
+                    )
+                    prev_v = sub.get("previous_value")
+                    chg = str(sub.get("change_text") or "").strip()
+                    prev_str = "—" if sub.get("is_first_reading") or prev_v is None else (f"{prev_v}\n{chg}" if chg else str(prev_v))
+                    table_items.append({
+                        "test": row_name,
+                        "result": val_raw,
+                        "previous": prev_str,
+                        "unit": unit,
+                        "normal_range": rng_txt,
+                        "status_text": stat_txt,
+                        "status_kind": stat_kind,
+                    })
+            else:
                 val_raw = str(m.get("current_value") or "—").strip() if measured else "—"
-                has_range = bool(m.get("has_range"))
-                out_of_range = bool(m.get("out_of_range"))
-                status = str(m.get("status") or "")
-                status_label = str(m.get("status_label") or "")
-
-                val_markup = f'<font name="PJS-ExtraBold" size="18" color="#3F1FA8">{_xml_escape(val_raw)}</font>'
-                if unit and measured:
-                    val_markup += f' <font name="PJS-Medium" size="8.5" color="#5B5478">{_xml_escape(unit)}</font>'
-
-                chip_cell: object = ""
-                if measured and has_range:
-                    if status == "higher":
-                        chip_txt = "Higher"
-                    elif status == "lower":
-                        chip_txt = "Lower"
-                    else:
-                        chip_txt = "In range"
-                    chip_style = s_chip_rev if out_of_range else s_chip_ok
-                    chip_bg = C_REVIEW_BG if out_of_range else C_IN_RANGE_BG
-                    chip_tbl = Table([[Paragraph(chip_txt, chip_style)]], colWidths=[52])
-                    chip_tbl.setStyle(TableStyle([
-                        ("BACKGROUND", (0, 0), (-1, -1), chip_bg),
-                        ("ROUNDEDCORNERS", [7, 7, 7, 7]),
-                        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
-                        ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-                    ]))
-                    chip_cell = chip_tbl
-
-                meta_lines: list[object] = []
-                if not measured:
-                    meta_lines.append(Paragraph(_rich("Not measured this visit"), s_tile_meta))
-                elif m.get("type") == "pair" and m.get("sub_metrics"):
-                    for sub in m["sub_metrics"]:
-                        s_rng = (
-                            f"Normal {_fmt_rng(sub.get('normalMin'))}–{_fmt_rng(sub.get('normalMax'))}"
-                            if sub.get("has_range")
-                            else "Normal range: set by your care team"
-                        )
-                        s_prev = "First reading" if sub.get("is_first_reading") else f"Last {sub.get('previous_value')} ({sub.get('change_text')})"
-                        meta_lines.append(Paragraph(_rich(f"{sub.get('label', '')}: {s_rng}"), s_tile_meta))
-                        meta_lines.append(Paragraph(_rich(s_prev), s_tile_meta))
-                    if chip_cell:
-                        meta_lines.insert(0, chip_cell)
-                else:
-                    range_str = (
-                        f"Normal {_fmt_rng(m.get('normalMin'))}–{_fmt_rng(m.get('normalMax'))}"
-                        if has_range
-                        else "Normal range: set by your care team"
-                    )
-                    if chip_cell:
-                        meta_row = Table(
-                            [[Paragraph(_rich(range_str), s_tile_meta), chip_cell]],
-                            colWidths=[tile_w - 22 - 54, 54],
-                        )
-                        meta_row.setStyle(TableStyle([
-                            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                            ("TOPPADDING", (0, 0), (-1, -1), 0),
-                            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                            ("ALIGN", (1, 0), (1, 0), "RIGHT"),
-                        ]))
-                        meta_lines.append(meta_row)
-                    else:
-                        meta_lines.append(Paragraph(_rich(range_str), s_tile_meta))
-
-                    if m.get("is_first_reading"):
-                        meta_lines.append(Paragraph(_rich("First reading"), s_tile_meta))
-                    elif m.get("previous_value") is not None:
-                        prev_line = f"Last visit {m.get('previous_value')} · {m.get('change_text') or ''}".strip(" ·")
-                        meta_lines.append(Paragraph(_rich(prev_line), s_tile_meta))
-
-                tile_rows = [
-                    [Paragraph(_rich(label.upper(), bold=True), s_tile_lbl)],
-                    [Paragraph(val_markup, s_tile_val)],
-                ]
-                for ml in meta_lines:
-                    tile_rows.append([ml])
-                if len(tile_rows) == 2:
-                    tile_rows.append([Spacer(1, 12)])
-
-                t = Table(tile_rows, colWidths=[tile_w - 22])
-                t.setStyle(TableStyle([
-                    ("BACKGROUND", (0, 0), (-1, -1), C_WHITE),
-                    ("BOX", (0, 0), (-1, -1), 0.9, C_BORDER_CARD),
-                    ("ROUNDEDCORNERS", [10, 10, 10, 10]),
-                    ("TOPPADDING", (0, 0), (-1, 0), 10),
-                    ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
-                    ("TOPPADDING", (0, 1), (-1, 1), 2),
-                    ("BOTTOMPADDING", (0, 1), (-1, 1), 6),
-                    ("TOPPADDING", (0, 2), (-1, -1), 2),
-                    ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 11),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 11),
-                ]))
-                tiles.append(t)
-        else:
-            for vt in vitals:
-                label = str(vt.get("name") or vt.get("label") or "").strip()
-                val_raw = str(vt.get("value") or "—").strip()
-                unit = str(vt.get("unit") or "").strip()
-                cmp_row = _match_comparison(label, comparisons or [])
-
-                rng_min = vt.get("normalMin")
-                rng_max = vt.get("normalMax")
-                if rng_min is None and rng_max is None:
-                    vkey = _vital_key_from_name(label, unit)
-                    if vkey == "bp":
-                        vkey = "bp_systolic"
-                    rng_min, rng_max = _default_range_for_key(vkey)
-
-                status_flag = (cmp_row.get("status") if cmp_row else None) or ""
-                is_review = status_flag in ("review", "urgent", "attention") or bool(vt.get("out_of_range"))
-                if not is_review and rng_min is not None and rng_max is not None:
-                    num_v = _extract_numeric(val_raw.split("/")[0] if "/" in val_raw else val_raw)
-                    if num_v is not None and (num_v < float(rng_min) or num_v > float(rng_max)):
-                        is_review = True
-
-                has_range = rng_min is not None and rng_max is not None
-                range_str = (
-                    f"Normal {_fmt_rng(rng_min)}–{_fmt_rng(rng_max)}"
-                    if has_range
-                    else "Normal range: set by your care team"
+                has_rng = bool(m.get("has_range"))
+                st = str(m.get("status") or "")
+                oor = bool(m.get("out_of_range"))
+                rng_txt, stat_txt, stat_kind = _build_status_fields(
+                    measured, has_rng, st, oor, m.get("normalMin"), m.get("normalMax")
                 )
+                prev_v = m.get("previous_value")
+                chg = str(m.get("change_text") or "").strip()
+                prev_str = "—" if m.get("is_first_reading") or prev_v is None else (f"{prev_v}\n{chg}" if chg else str(prev_v))
+                table_items.append({
+                    "test": label,
+                    "result": val_raw,
+                    "previous": prev_str,
+                    "unit": unit,
+                    "normal_range": rng_txt,
+                    "status_text": stat_txt,
+                    "status_kind": stat_kind,
+                })
+    else:
+        for vt in vitals:
+            label = str(vt.get("name") or vt.get("label") or "").strip()
+            val_raw = str(vt.get("value") or "—").strip()
+            unit = str(vt.get("unit") or "").strip()
+            cmp_row = _match_comparison(label, comparisons or [])
+            vkey = _vital_key_from_name(label, unit)
 
-                val_markup = f'<font name="PJS-ExtraBold" size="18" color="#3F1FA8">{_xml_escape(val_raw)}</font>'
-                if unit:
-                    val_markup += f' <font name="PJS-Medium" size="8.5" color="#5B5478">{_xml_escape(unit)}</font>'
+            if "/" in val_raw and vkey == "bp":
+                parts = [p.strip() for p in val_raw.split("/", 1)]
+                for idx, (sub_lbl, sub_key) in enumerate([("Systolic (upper)", "bp_systolic"), ("Diastolic (lower)", "bp_diastolic")]):
+                    sub_val = parts[idx] if idx < len(parts) else "—"
+                    nmin, nmax = _default_range_for_key(sub_key)
+                    has_rng = nmin is not None and nmax is not None
+                    num_v = _extract_numeric(sub_val)
+                    st = "in_range"
+                    oor = False
+                    if has_rng and num_v is not None:
+                        if num_v < float(nmin):
+                            st = "lower"
+                            oor = True
+                        elif num_v > float(nmax):
+                            st = "higher"
+                            oor = True
+                    rng_txt, stat_txt, stat_kind = _build_status_fields(True, has_rng, st, oor, nmin, nmax)
+                    table_items.append({
+                        "test": f"{label} · {sub_lbl}",
+                        "result": sub_val,
+                        "previous": "—",
+                        "unit": unit,
+                        "normal_range": rng_txt,
+                        "status_text": stat_txt,
+                        "status_kind": stat_kind,
+                    })
+                continue
 
-                chip_cell: object = ""
-                if has_range:
-                    chip_txt = "Review" if is_review else "In range"
-                    chip_style = s_chip_rev if is_review else s_chip_ok
-                    chip_bg = C_REVIEW_BG if is_review else C_IN_RANGE_BG
-                    chip_tbl = Table([[Paragraph(chip_txt, chip_style)]], colWidths=[52])
-                    chip_tbl.setStyle(TableStyle([
-                        ("BACKGROUND", (0, 0), (-1, -1), chip_bg),
-                        ("ROUNDEDCORNERS", [7, 7, 7, 7]),
-                        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
-                        ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-                    ]))
-                    chip_cell = chip_tbl
+            rng_min = vt.get("normalMin")
+            rng_max = vt.get("normalMax")
+            if rng_min is None and rng_max is None:
+                rng_min, rng_max = _default_range_for_key(vkey)
+            has_rng = rng_min is not None and rng_max is not None
+            num_v = _extract_numeric(val_raw)
+            st = "in_range"
+            oor = bool(vt.get("out_of_range"))
+            if has_rng and num_v is not None:
+                if num_v < float(rng_min):
+                    st = "lower"
+                    oor = True
+                elif num_v > float(rng_max):
+                    st = "higher"
+                    oor = True
+            rng_txt, stat_txt, stat_kind = _build_status_fields(True, has_rng, st, oor, rng_min, rng_max)
+            prev_v = cmp_row.get("previous_value") if cmp_row else None
+            chg = str(cmp_row.get("change_text") or "").strip() if cmp_row else ""
+            prev_str = "—" if prev_v is None else (f"{prev_v}\n{chg}" if chg else str(prev_v))
+            table_items.append({
+                "test": label,
+                "result": val_raw,
+                "previous": prev_str,
+                "unit": unit,
+                "normal_range": rng_txt,
+                "status_text": stat_txt,
+                "status_kind": stat_kind,
+            })
 
-                meta_lines: list[object] = []
-                if chip_cell:
-                    meta_row = Table(
-                        [[Paragraph(_rich(range_str), s_tile_meta), chip_cell]],
-                        colWidths=[tile_w - 22 - 54, 54],
-                    )
-                    meta_row.setStyle(TableStyle([
-                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                        ("TOPPADDING", (0, 0), (-1, -1), 0),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                        ("ALIGN", (1, 0), (1, 0), "RIGHT"),
-                    ]))
-                    meta_lines.append(meta_row)
-                else:
-                    meta_lines.append(Paragraph(_rich(range_str), s_tile_meta))
+    if has_any_previous:
+        col_widths = [
+            content_w * 0.27,
+            content_w * 0.11,
+            content_w * 0.17,
+            content_w * 0.11,
+            content_w * 0.18,
+            content_w * 0.16,
+        ]
+        header_row = [
+            Paragraph("TEST", s_tbl_hdr),
+            Paragraph("RESULT", s_tbl_hdr),
+            Paragraph("PREVIOUS", s_tbl_hdr),
+            Paragraph("UNIT", s_tbl_hdr),
+            Paragraph("NORMAL RANGE", s_tbl_hdr),
+            Paragraph("STATUS", s_tbl_hdr),
+        ]
+    else:
+        col_widths = [
+            content_w * 0.34,
+            content_w * 0.12,
+            content_w * 0.12,
+            content_w * 0.23,
+            content_w * 0.19,
+        ]
+        header_row = [
+            Paragraph("TEST", s_tbl_hdr),
+            Paragraph("RESULT", s_tbl_hdr),
+            Paragraph("UNIT", s_tbl_hdr),
+            Paragraph("NORMAL RANGE", s_tbl_hdr),
+            Paragraph("STATUS", s_tbl_hdr),
+        ]
 
-                if cmp_row and cmp_row.get("previous_value") is not None:
-                    prev_v = cmp_row.get("previous_value")
-                    chg = cmp_row.get("change_text") or ""
-                    prev_line = f"Previous {prev_v}" + (f" · {chg}" if chg else "")
-                    meta_lines.append(Paragraph(_rich(prev_line), s_tile_meta))
+    data_rows: list[list] = []
+    for item in table_items:
+        res_style = s_tbl_res_red if item["status_kind"] == "red" else s_tbl_res
+        stat_style = (
+            s_stat_red
+            if item["status_kind"] == "red"
+            else (s_stat_ok if item["status_kind"] == "ok" else s_stat_neu)
+        )
+        if has_any_previous:
+            data_rows.append([
+                Paragraph(_rich(item["test"], bold=True), s_tbl_test),
+                Paragraph(_rich(item["result"], bold=True), res_style),
+                Paragraph(_rich(item["previous"]).replace("\n", "<br/>"), s_tbl_prev),
+                Paragraph(_rich(item["unit"] or "—"), s_tbl_cell),
+                Paragraph(_rich(item["normal_range"]), s_tbl_cell),
+                Paragraph(_rich(item["status_text"], bold=(item["status_kind"] != "neu")), stat_style),
+            ])
+        else:
+            data_rows.append([
+                Paragraph(_rich(item["test"], bold=True), s_tbl_test),
+                Paragraph(_rich(item["result"], bold=True), res_style),
+                Paragraph(_rich(item["unit"] or "—"), s_tbl_cell),
+                Paragraph(_rich(item["normal_range"]), s_tbl_cell),
+                Paragraph(_rich(item["status_text"], bold=(item["status_kind"] != "neu")), stat_style),
+            ])
 
-                tile_rows = [
-                    [Paragraph(_rich(label.upper(), bold=True), s_tile_lbl)],
-                    [Paragraph(val_markup, s_tile_val)],
-                ]
-                for ml in meta_lines:
-                    tile_rows.append([ml])
-                if len(tile_rows) == 2:
-                    tile_rows.append([Spacer(1, 12)])
-
-                t = Table(tile_rows, colWidths=[tile_w - 22])
-                t.setStyle(TableStyle([
-                    ("BACKGROUND", (0, 0), (-1, -1), C_WHITE),
-                    ("BOX", (0, 0), (-1, -1), 0.9, C_BORDER_CARD),
-                    ("ROUNDEDCORNERS", [10, 10, 10, 10]),
-                    ("TOPPADDING", (0, 0), (-1, 0), 10),
-                    ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
-                    ("TOPPADDING", (0, 1), (-1, 1), 2),
-                    ("BOTTOMPADDING", (0, 1), (-1, 1), 6),
-                    ("TOPPADDING", (0, 2), (-1, -1), 2),
-                    ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 11),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 11),
-                ]))
-                tiles.append(t)
-
-        # Render 3 tiles per row wrapped in KeepTogether so no tile splits across pages
-        for i in range(0, len(tiles), 3):
-            chunk = tiles[i : i + 3]
-            while len(chunk) < 3:
-                chunk.append("")  # type: ignore[arg-type]
-            row_tbl = Table(
-                [[chunk[0], "", chunk[1], "", chunk[2]]],
-                colWidths=[tile_w, tile_gap, tile_w, tile_gap, tile_w],
-            )
-            row_tbl.setStyle(TableStyle([
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]))
-            story.append(KeepTogether([row_tbl, Spacer(1, 10)]))
-
-        if not has_any_previous:
-            story.append(Paragraph("No previous visit readings are available for comparison.", s_sub))
-            story.append(Spacer(1, 12))
+    def _make_vitals_table(rows_list: list[list]) -> Table:
+        tbl = Table(rows_list, colWidths=col_widths, repeatRows=1)
+        tbl.setStyle(TableStyle([
+            ("LINEABOVE", (0, 0), (-1, 0), 1.3, C_PURPLE_MAIN),
+            ("BACKGROUND", (0, 0), (-1, 0), C_HEADER_BG),
+            ("LINEBELOW", (0, 0), (-1, 0), 0.8, C_BORDER_STRONG),
+            ("LINEBELOW", (0, 1), (-1, -1), 0.5, C_BORDER_CARD),
+            ("TOPPADDING", (0, 0), (-1, 0), 8.0),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 8.0),
+            ("TOPPADDING", (0, 1), (-1, -1), 9.0),
+            ("BOTTOMPADDING", (0, 1), (-1, -1), 9.0),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ]))
+        return tbl
 
     # ------------------------------------------------------------------
-    # 3. Nurse Notes & Observations (hide if empty)
+    # 3. Nurse Notes & Observations (plain text between two thin lines; hide if empty)
     # ------------------------------------------------------------------
+    notes_flowables: list = []
     clean_notes = str(notes or "").strip()
     if clean_notes:
-        notes_card = Table(
-            [
-                [Paragraph("NURSE NOTES &amp; OBSERVATIONS", s_section)],
-                [Paragraph(_rich(clean_notes).replace("\n", "<br/>"), s_body)],
-            ],
+        notes_tbl = Table(
+            [[Paragraph(_rich(clean_notes).replace("\n", "<br/>"), s_body)]],
             colWidths=[content_w],
         )
-        notes_card.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), C_WHITE),
-            ("BOX", (0, 0), (-1, -1), 0.9, C_BORDER_CARD),
-            ("ROUNDEDCORNERS", [12, 12, 12, 12]),
-            ("TOPPADDING", (0, 0), (-1, 0), 12),
-            ("BOTTOMPADDING", (0, 0), (-1, 0), 4),
-            ("TOPPADDING", (0, 1), (-1, 1), 2),
-            ("BOTTOMPADDING", (0, 1), (-1, 1), 12),
-            ("LEFTPADDING", (0, 0), (-1, -1), 14),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 14),
+        notes_tbl.setStyle(TableStyle([
+            ("LINEABOVE", (0, 0), (-1, 0), 0.7, C_BORDER_CARD),
+            ("LINEBELOW", (0, 0), (-1, 0), 0.7, C_BORDER_CARD),
+            ("TOPPADDING", (0, 0), (-1, -1), 8),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+            ("LEFTPADDING", (0, 0), (-1, -1), 2),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 2),
         ]))
-        story.append(KeepTogether([notes_card, Spacer(1, 12)]))
+        notes_flowables = [
+            Paragraph("NURSE NOTES &amp; OBSERVATIONS", s_section),
+            Spacer(1, 5),
+            notes_tbl,
+            Spacer(1, 10),
+        ]
 
     # ------------------------------------------------------------------
-    # 4. Doctor Review & Follow-Up
+    # 4. Optional Care Checklist / Extra Tests / Photos
     # ------------------------------------------------------------------
-    doc_status_raw = str(doctor_review_status or "PENDING").strip().upper()
-    is_approved = doc_status_raw == "APPROVED"
-    pill_bg = C_TAG_BG if is_approved else C_HEADER_BG
-    pill_border = C_PURPLE_MAIN if is_approved else C_BORDER_STRONG
-    pill_style = s_plan_pill_ok if is_approved else s_plan_pill_neu
-    pill_label = f"✓ {doc_status_raw}" if is_approved else doc_status_raw
-
-    status_pill = Table([[Paragraph(_rich(pill_label, bold=True), pill_style)]], colWidths=[144])
-    status_pill.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), pill_bg),
-        ("BOX", (0, 0), (-1, -1), 1.1, pill_border),
-        ("ROUNDEDCORNERS", [14, 14, 14, 14]),
-        ("TOPPADDING", (0, 0), (-1, -1), 7),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-    ]))
-
-    right_col = Table(
-        [
-            [Paragraph("Care Plan Status", ParagraphStyle("CPS", fontName="PJS-Regular", fontSize=8.5, leading=11, textColor=C_TEXT_SEC, alignment=1))],
-            [status_pill],
-        ],
-        colWidths=[150],
-    )
-    right_col.setStyle(TableStyle([
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-        ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-    ]))
-
-    left_col = Table(
-        [
-            [Paragraph("Approving Doctor", s_kv_label)],
-            [Paragraph(_rich(treating_doctor or "Pending", bold=True), s_bold)],
-            [Spacer(1, 4)],
-            [Paragraph("Scheduled Follow-Up", s_kv_label)],
-            [Paragraph(_rich(_format_friendly_date(follow_up_date) or "Not scheduled", bold=True), s_bold)],
-        ],
-        colWidths=[content_w - 28 - 160],
-    )
-    left_col.setStyle(TableStyle([
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-        ("TOPPADDING", (0, 0), (-1, -1), 1),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-    ]))
-
-    doc_card = Table(
-        [
-            [Paragraph("DOCTOR REVIEW &amp; FOLLOW-UP", s_section), ""],
-            [left_col, right_col],
-        ],
-        colWidths=[content_w - 28 - 156, 156],
-    )
-    doc_card.setStyle(TableStyle([
-        ("SPAN", (0, 0), (1, 0)),
-        ("BACKGROUND", (0, 0), (-1, -1), C_WHITE),
-        ("BOX", (0, 0), (-1, -1), 0.9, C_BORDER_CARD),
-        ("ROUNDEDCORNERS", [12, 12, 12, 12]),
-        ("TOPPADDING", (0, 0), (-1, 0), 12),
-        ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
-        ("TOPPADDING", (0, 1), (-1, 1), 2),
-        ("BOTTOMPADDING", (0, 1), (-1, 1), 12),
-        ("LEFTPADDING", (0, 0), (-1, -1), 14),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 14),
-        ("VALIGN", (0, 1), (-1, 1), "MIDDLE"),
-    ]))
-    story.append(KeepTogether([doc_card, Spacer(1, 12)]))
-
-    # ------------------------------------------------------------------
-    # 5. Optional Care Checklist Answers / Extra Tests / Photos
-    # ------------------------------------------------------------------
+    extra_flowables: list = []
     if answers:
         ans_rows = [[Paragraph("CARE CHECKLIST", s_section), ""]]
         for ans in answers:
@@ -913,18 +822,17 @@ def build_visit_report_pdf(
             ans_card = Table(ans_rows, colWidths=[content_w * 0.55, content_w * 0.45])
             ans_card.setStyle(TableStyle([
                 ("SPAN", (0, 0), (1, 0)),
-                ("BACKGROUND", (0, 0), (-1, -1), C_WHITE),
-                ("BOX", (0, 0), (-1, -1), 0.9, C_BORDER_CARD),
-                ("ROUNDEDCORNERS", [12, 12, 12, 12]),
-                ("TOPPADDING", (0, 0), (-1, 0), 11),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
-                ("TOPPADDING", (0, 1), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, 1), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
-                ("LEFTPADDING", (0, 0), (-1, -1), 14),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 14),
+                ("LINEABOVE", (0, 0), (-1, 0), 0.7, C_BORDER_CARD),
+                ("LINEBELOW", (0, -1), (-1, -1), 0.7, C_BORDER_CARD),
+                ("TOPPADDING", (0, 0), (-1, 0), 7),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 4),
+                ("TOPPADDING", (0, 1), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 1), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 7),
+                ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
             ]))
-            story.append(KeepTogether([ans_card, Spacer(1, 12)]))
+            extra_flowables.append(KeepTogether([ans_card, Spacer(1, 8)]))
 
     if extra_tests:
         et_rows = [[Paragraph("ADDITIONAL TESTS", s_section), ""]]
@@ -935,18 +843,17 @@ def build_visit_report_pdf(
         et_card = Table(et_rows, colWidths=[content_w * 0.55, content_w * 0.45])
         et_card.setStyle(TableStyle([
             ("SPAN", (0, 0), (1, 0)),
-            ("BACKGROUND", (0, 0), (-1, -1), C_WHITE),
-            ("BOX", (0, 0), (-1, -1), 0.9, C_BORDER_CARD),
-            ("ROUNDEDCORNERS", [12, 12, 12, 12]),
-            ("TOPPADDING", (0, 0), (-1, 0), 11),
-            ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
-            ("TOPPADDING", (0, 1), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 1), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
-            ("LEFTPADDING", (0, 0), (-1, -1), 14),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 14),
+            ("LINEABOVE", (0, 0), (-1, 0), 0.7, C_BORDER_CARD),
+            ("LINEBELOW", (0, -1), (-1, -1), 0.7, C_BORDER_CARD),
+            ("TOPPADDING", (0, 0), (-1, 0), 7),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 4),
+            ("TOPPADDING", (0, 1), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 1), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, -1), (-1, -1), 7),
+            ("LEFTPADDING", (0, 0), (-1, -1), 2),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 2),
         ]))
-        story.append(KeepTogether([et_card, Spacer(1, 12)]))
+        extra_flowables.append(KeepTogether([et_card, Spacer(1, 8)]))
 
     if photo_blobs:
         img_cells: list = []
@@ -955,7 +862,7 @@ def build_visit_report_pdf(
                 ir = ImageReader(io.BytesIO(raw))
                 iw, ih = ir.getSize()
                 max_w = (content_w - 44) / 3.0
-                scale = min(max_w / max(1, iw), 110.0 / max(1, ih))
+                scale = min(max_w / max(1, iw), 100.0 / max(1, ih))
                 img_cells.append(Image(io.BytesIO(raw), width=iw * scale, height=ih * scale))
             except Exception:
                 continue
@@ -971,17 +878,109 @@ def build_visit_report_pdf(
             )
             p_card.setStyle(TableStyle([
                 ("SPAN", (0, 0), (2, 0)),
-                ("BACKGROUND", (0, 0), (-1, -1), C_WHITE),
-                ("BOX", (0, 0), (-1, -1), 0.9, C_BORDER_CARD),
-                ("ROUNDEDCORNERS", [12, 12, 12, 12]),
-                ("TOPPADDING", (0, 0), (-1, 0), 11),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
-                ("BOTTOMPADDING", (0, 1), (-1, 1), 12),
-                ("LEFTPADDING", (0, 0), (-1, -1), 14),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 14),
+                ("LINEABOVE", (0, 0), (-1, 0), 0.7, C_BORDER_CARD),
+                ("LINEBELOW", (0, -1), (-1, -1), 0.7, C_BORDER_CARD),
+                ("TOPPADDING", (0, 0), (-1, 0), 7),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
+                ("BOTTOMPADDING", (0, 1), (-1, 1), 8),
+                ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
                 ("VALIGN", (0, 1), (-1, 1), "MIDDLE"),
             ]))
-            story.append(KeepTogether([p_card, Spacer(1, 12)]))
+            extra_flowables.append(KeepTogether([p_card, Spacer(1, 8)]))
+
+    # ------------------------------------------------------------------
+    # 5. Signature Area (46px empty space + solid line, Nurse & Doctor)
+    # ------------------------------------------------------------------
+    sig_gap = 28.0
+    sig_col_w = (content_w - sig_gap) / 2.0
+    sig_block = Table(
+        [
+            [Spacer(1, 46), "", Spacer(1, 46)],
+            [
+                Paragraph(_rich(nurse_name or "Assigned Nurse", bold=True), s_sig_name),
+                "",
+                Paragraph(_rich(treating_doctor or "Treating Doctor", bold=True), s_sig_name),
+            ],
+            [
+                Paragraph("Assigned Nurse", s_sig_role),
+                "",
+                Paragraph("Treating Doctor · Signature &amp; Date", s_sig_role),
+            ],
+        ],
+        colWidths=[sig_col_w, sig_gap, sig_col_w],
+    )
+    sig_block.setStyle(TableStyle([
+        ("LINEABOVE", (0, 0), (-1, 0), 1.5, C_PURPLE_MAIN),
+        ("LINEBELOW", (0, 0), (0, 0), 1.0, C_TEXT_SEC),
+        ("LINEBELOW", (2, 0), (2, 0), 1.0, C_TEXT_SEC),
+        ("TOPPADDING", (0, 0), (-1, 0), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 0),
+        ("TOPPADDING", (0, 1), (-1, 1), 6),
+        ("BOTTOMPADDING", (0, 1), (-1, 1), 1),
+        ("TOPPADDING", (0, 2), (-1, 2), 0),
+        ("BOTTOMPADDING", (0, 2), (-1, 2), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+    ]))
+
+    # ------------------------------------------------------------------
+    # Assemble story with exact Page-1 fit check & 2-row tail keep-together
+    # ------------------------------------------------------------------
+    story: list = [KeepTogether([top_cards]), Spacer(1, 12)]
+
+    after_table_flowables: list = []
+    if data_rows and not has_any_previous:
+        after_table_flowables.append(Spacer(1, 5))
+        after_table_flowables.append(
+            Paragraph(
+                "First reading. No previous visit readings are available for comparison.",
+                s_sub,
+            )
+        )
+        after_table_flowables.append(Spacer(1, 10))
+    elif data_rows:
+        after_table_flowables.append(Spacer(1, 10))
+    after_table_flowables.extend(notes_flowables)
+    after_table_flowables.extend(extra_flowables)
+
+    def _measure_height(flowable, w: float) -> float:
+        if isinstance(flowable, KeepTogether):
+            return sum(_measure_height(c, w) for c in flowable._content)
+        return float(flowable.wrap(w, 10000)[1])
+
+    if data_rows:
+        vitals_heading = [Paragraph("VITAL MEASUREMENTS", s_section), Spacer(1, 6)]
+        full_tbl = _make_vitals_table([header_row] + data_rows)
+
+        avail_p1 = page_h - 164 - 56
+        top_h = sum(_measure_height(f, content_w) for f in story)
+        head_h = sum(_measure_height(f, content_w) for f in vitals_heading)
+        tbl_h = _measure_height(full_tbl, content_w)
+        after_h = sum(_measure_height(f, content_w) for f in after_table_flowables)
+        sig_h = _measure_height(sig_block, content_w)
+
+        total_h = top_h + head_h + tbl_h + after_h + sig_h
+        if total_h <= avail_p1:
+            story.extend(vitals_heading)
+            story.append(full_tbl)
+            story.extend(after_table_flowables)
+            rem_space = avail_p1 - total_h
+            if rem_space > 8:
+                story.append(Spacer(1, rem_space))
+            story.append(KeepTogether([sig_block]))
+        elif len(data_rows) >= 3:
+            head_tbl = _make_vitals_table([header_row] + data_rows[:-2])
+            tail_tbl = _make_vitals_table([header_row] + data_rows[-2:])
+            story.extend(vitals_heading)
+            story.append(head_tbl)
+            story.append(KeepTogether([tail_tbl] + after_table_flowables + [sig_block]))
+        else:
+            story.extend(vitals_heading)
+            story.append(KeepTogether([full_tbl] + after_table_flowables + [sig_block]))
+    else:
+        story.extend(after_table_flowables)
+        story.append(KeepTogether([sig_block]))
 
     doc.build(
         story,

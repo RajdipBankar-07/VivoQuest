@@ -59,11 +59,19 @@ export default function PatientFeelingScreen({
     setNote((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
   }, []);
 
-  const { voiceAvailable, listening, voiceError, startListening, stopListening } =
-    useVoiceDictation({
-      lang: "auto",
-      onTranscript: handleVoiceTranscript,
-    });
+  const {
+    listening,
+    processing,
+    permissionDenied,
+    voiceError,
+    startListening,
+    stopListening,
+    openSettings,
+  } = useVoiceDictation({
+    token,
+    lang: "auto",
+    onTranscript: handleVoiceTranscript,
+  });
 
   const load = useCallback(
     async (isRefresh = false) => {
@@ -271,9 +279,9 @@ export default function PatientFeelingScreen({
                   }}
                 />
                 <TouchableOpacity
-                  accessibilityLabel={listening ? "Stop voice input" : "Speak in any language"}
+                  accessibilityLabel="Speak instead of typing"
                   onPress={listening ? stopListening : startListening}
-                  disabled={!voiceAvailable}
+                  disabled={processing}
                   style={{
                     width: 54,
                     height: 54,
@@ -281,20 +289,49 @@ export default function PatientFeelingScreen({
                     backgroundColor: listening ? theme.colors.dangerText : theme.colors.primary,
                     alignItems: "center",
                     justifyContent: "center",
-                    opacity: voiceAvailable ? 1 : 0.55,
                   }}
                 >
-                  {listening ? <MicOff size={24} color="#FFFFFF" /> : <Mic size={24} color="#FFFFFF" />}
+                  {processing ? (
+                    <ActivityIndicator color="#FFFFFF" size="small" />
+                  ) : listening ? (
+                    <MicOff size={24} color="#FFFFFF" />
+                  ) : (
+                    <Mic size={24} color="#FFFFFF" />
+                  )}
                 </TouchableOpacity>
               </View>
 
               <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary }}>
-                VivoQuest uses your voice only to write down what you say.
+                {listening
+                  ? "Listening... tap to stop"
+                  : processing
+                    ? "Writing it down..."
+                    : "VivoQuest uses your voice only to write down what you say."}
               </Text>
               {voiceError ? (
-                <Text style={{ fontSize: 13, color: theme.colors.dangerText }}>
-                  {voiceError} You can still type your message above.
-                </Text>
+                <View style={{ gap: 6 }}>
+                  <Text style={{ fontSize: 13, color: theme.colors.dangerText, fontWeight: "600" }}>
+                    {voiceError}
+                  </Text>
+                  {permissionDenied ? (
+                    <TouchableOpacity
+                      onPress={openSettings}
+                      style={{
+                        alignSelf: "flex-start",
+                        paddingHorizontal: 12,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: theme.colors.dangerBorder,
+                        backgroundColor: theme.colors.dangerBg,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.colors.dangerText }}>
+                        Open settings
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
               ) : null}
 
               {/* Save Button */}

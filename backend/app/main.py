@@ -173,6 +173,12 @@ def _ensure_patient_columns() -> None:
         ("family_consents", "can_view_visits", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_visits BOOLEAN NOT NULL DEFAULT FALSE"),
         ("family_consents", "can_view_care_plan", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_care_plan BOOLEAN NOT NULL DEFAULT FALSE"),
         ("family_consents", "can_view_medication_records", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_medication_records BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("patient_messages", "deleted_for_sender", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS deleted_for_sender BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("patient_messages", "deleted_for_recipient", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS deleted_for_recipient BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("patient_messages", "deleted_for_everyone", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS deleted_for_everyone BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("patient_messages", "deleted_for_everyone_at", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS deleted_for_everyone_at TIMESTAMPTZ"),
+        ("patient_messages", "deleted_by_user_id", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS deleted_by_user_id INTEGER REFERENCES users(id)"),
+        ("extra_tests", "price", "ALTER TABLE extra_tests ADD COLUMN IF NOT EXISTS price INTEGER"),
         ("family_consents", "can_view_reports", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_reports BOOLEAN NOT NULL DEFAULT FALSE"),
         ("family_consents", "can_view_checkins", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_checkins BOOLEAN NOT NULL DEFAULT FALSE"),
         ("visits", "duration_minutes", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS duration_minutes INTEGER NOT NULL DEFAULT 60"),
@@ -230,6 +236,11 @@ def _ensure_patient_columns() -> None:
         ("patient_checkins", "translations_cache_json", "ALTER TABLE patient_checkins ADD COLUMN IF NOT EXISTS translations_cache_json TEXT NOT NULL DEFAULT '{}'"),
         ("notification_preferences", "daily_checkin_reminder", "ALTER TABLE notification_preferences ADD COLUMN IF NOT EXISTS daily_checkin_reminder BOOLEAN NOT NULL DEFAULT TRUE"),
         ("notification_preferences", "daily_checkin_reminder_time", "ALTER TABLE notification_preferences ADD COLUMN IF NOT EXISTS daily_checkin_reminder_time VARCHAR(8) NOT NULL DEFAULT '09:00'"),
+        ("patient_messages", "live_is_active", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS live_is_active BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("patient_messages", "live_expires_at", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS live_expires_at TIMESTAMPTZ"),
+        ("patient_messages", "live_ended_at", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS live_ended_at TIMESTAMPTZ"),
+        ("patient_messages", "live_duration_label", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS live_duration_label VARCHAR(32)"),
+        ("visits", "plan_id_nullable", "ALTER TABLE visits ALTER COLUMN plan_id DROP NOT NULL"),
     ]
     with engine.begin() as conn:
         existing_cols = {
@@ -1550,9 +1561,20 @@ def _serialize_visit(db: Session, v: Visit, include_pricing: bool = True) -> dic
         a = ev.arrived_at if ev.arrived_at.tzinfo else ev.arrived_at.replace(tzinfo=timezone.utc)
         f = ev.finished_at if ev.finished_at.tzinfo else ev.finished_at.replace(tzinfo=timezone.utc)
         actual_dur = max(0, int((f - a).total_seconds() // 60))
+    non_cancelled = (
+        db.query(Visit.id)
+        .filter(Visit.patient_id == v.patient_id, Visit.status != "CANCELLED")
+        .order_by(Visit.visit_date.asc(), Visit.id.asc())
+        .all()
+    )
+    nc_ids = [row[0] for row in non_cancelled]
+    visit_total = len(nc_ids) if nc_ids else 1
+    visit_number = (nc_ids.index(v.id) + 1) if v.id in nc_ids else 1
     out = {
         "id": v.id,
         "patient_id": v.patient_id,
+        "visit_number": visit_number,
+        "visit_total": visit_total,
         "patient_name": patient_name,
         "plan_id": v.plan_id,
         "nurse_id": v.nurse_id,
@@ -1970,6 +1992,7 @@ def assign_nurse(
     acquire_patient_lock(db, patient.id)
 
     patient.assigned_nurse_id = nurse.id
+    _sync_live_location_shares(db, patient)
     now = datetime.now(timezone.utc)
     for v in unassigned:
         s_utc, _, e_buf_utc = compute_visit_window_utc(
@@ -2807,10 +2830,13 @@ def _persist_visit_report_submission(
     internal_notes: str,
     photo_payloads: list[tuple[str, bytes]],
     note_lines: list[str],
+    notes_meta: dict | None = None,
 ) -> dict:
     now = datetime.now(timezone.utc)
     v_num, v_tot = compute_visit_numbering(db, visit)
     snapshot = build_snapshot_payload(db, visit, patient, cleaned, temp_unit, notes, internal_notes)
+    if notes_meta:
+        snapshot.update(notes_meta)
     pdf_bytes = generate_snapshot_pdf_bytes(
         visit, patient, user.full_name, snapshot, visit_number=v_num, visit_total=v_tot
     )
@@ -2886,6 +2912,47 @@ def _persist_visit_report_submission(
         curr_payload = _build_report_from_care(db, visit, patient, report)
         prev_payload = _get_previous_report_for_visit(db, visit, patient)
         evaluate_visit_report_alerts(db, visit=visit, current_report=curr_payload, previous_report=prev_payload)
+    except Exception:
+        pass
+
+    # Notify patient and approved family of any extra tests / items with cost on this visit
+    try:
+        extra_tests_rows = (
+            db.query(ExtraTest)
+            .filter(ExtraTest.visit_id == visit.id, ExtraTest.price.isnot(None), ExtraTest.price > 0)
+            .all()
+        )
+        extra_items_rows = (
+            db.query(VisitExtraItem)
+            .filter(VisitExtraItem.visit_id == visit.id)
+            .all()
+        )
+        cost_parts: list[str] = []
+        for et in extra_tests_rows:
+            cost_parts.append(f"{et.test_name}: Rs {int(et.price or 0)}")
+        for ei in extra_items_rows:
+            cost_parts.append(f"{ei.name} x{ei.quantity}: Rs {int(ei.total or 0)}")
+        if cost_parts:
+            msg_body = "Extra visit charges recorded: " + ", ".join(cost_parts)
+            recipient_uids: list[int] = []
+            if patient.patient_user_id:
+                recipient_uids.append(patient.patient_user_id)
+            fam_consents = (
+                db.query(FamilyConsent)
+                .filter(FamilyConsent.patient_id == patient.id, FamilyConsent.revoked_at.is_(None))
+                .all()
+            )
+            for fc in fam_consents:
+                if fc.family_user_id and fc.family_user_id not in recipient_uids:
+                    recipient_uids.append(fc.family_user_id)
+            for uid in recipient_uids:
+                db.add(
+                    Notification(
+                        user_id=uid,
+                        text=msg_body,
+                    )
+                )
+            db.commit()
     except Exception:
         pass
 
@@ -2965,6 +3032,7 @@ def _save_visit_report(
         internal_notes=internal_notes,
         photo_payloads=photo_payloads,
         note_lines=note_lines,
+        notes_meta=notes_meta,
     )
 
 
@@ -2987,6 +3055,10 @@ class SubmitReportJsonRequest(BaseModel):
     internal_notes: str = ""
     answers: dict | None = None
     photos: list[PhotoBase64Item] = []
+    notes_lang: str = "en"
+    notes_translated_text: str | None = None
+    notes_translated_lang: str | None = None
+    skipped_reasons: dict[str, str] | None = None
 
 
 class EditReportRequest(BaseModel):
@@ -3032,8 +3104,6 @@ def _validate_dynamic_answers(
             continue
         val = answers.get(key)
         is_empty = val is None or (isinstance(val, list) and len(val) == 0) or (not isinstance(val, list) and str(val).strip() == "")
-        if f.get("required") and is_empty:
-            raise HTTPException(status_code=400, detail=f"{label} is required")
         if is_empty:
             continue
 
@@ -3042,38 +3112,29 @@ def _validate_dynamic_answers(
                 num = float(val)
             except (TypeError, ValueError):
                 raise HTTPException(status_code=400, detail=f"{label} must be a number")
-            if key == "temperature":
-                if temp_unit == "F" and not (85 <= num <= 112):
-                    raise HTTPException(status_code=400, detail="Body temperature must be between 85 and 112 °F")
-                if temp_unit == "C" and not (30 <= num <= 45):
-                    raise HTTPException(status_code=400, detail="Body temperature must be between 30 and 45 °C")
-            else:
-                fmin = f.get("min")
-                fmax = f.get("max")
-                if fmin is not None and num < fmin:
-                    raise HTTPException(status_code=400, detail=f"{label} must be at least {fmin}")
-                if fmax is not None and num > fmax:
-                    raise HTTPException(status_code=400, detail=f"{label} must be at most {fmax}")
             cleaned[key] = int(num) if ftype == "scale" or key in ("bp_systolic", "bp_diastolic", "pulse", "spo2") else num
-        elif ftype == "yes_no":
+        elif ftype in ("yes_no", "yes_no_unknown"):
             sval = str(val).strip().lower()
-            if sval not in ("yes", "no"):
-                raise HTTPException(status_code=400, detail=f"{label} must be yes or no")
+            if sval == "not_checked":
+                sval = "unknown"
+            if sval not in ("yes", "no", "unknown"):
+                raise HTTPException(status_code=400, detail=f"{label} must be yes, no, or unknown")
             cleaned[key] = sval
         elif ftype == "checklist":
             if isinstance(val, bool):
                 cleaned[key] = "yes" if val else "no"
             else:
                 sval = str(val).strip().lower()
-                if sval not in ("yes", "no", "true", "false"):
+                if sval not in ("yes", "no", "true", "false", "unknown"):
                     raise HTTPException(status_code=400, detail=f"{label} must be yes/no or true/false")
-                cleaned[key] = "yes" if sval in ("yes", "true") else "no"
+                cleaned[key] = "yes" if sval in ("yes", "true") else ("unknown" if sval == "unknown" else "no")
         elif ftype in ("choice", "single_select"):
             sval = str(val).strip()
             choices = f.get("choices") or []
-            if sval not in choices:
+            matched = next((c for c in choices if str(c).strip().lower() == sval.lower()), None)
+            if choices and matched is None:
                 raise HTTPException(status_code=400, detail=f"{label} must be one of: {', '.join(choices)}")
-            cleaned[key] = sval
+            cleaned[key] = matched if matched is not None else sval
         elif ftype == "multi_select":
             vals = val if isinstance(val, list) else [x.strip() for x in str(val).split(",") if x.strip()]
             choices = set(f.get("choices") or [])
@@ -3100,6 +3161,7 @@ def _validate_and_save_dynamic_report(
     notes: str,
     photo_payloads: list[tuple[str, bytes]],
     internal_notes: str = "",
+    notes_meta: dict | None = None,
 ) -> dict:
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit:
@@ -3135,6 +3197,7 @@ def _validate_and_save_dynamic_report(
         internal_notes=internal_notes,
         photo_payloads=photo_payloads,
         note_lines=note_lines,
+        notes_meta=notes_meta,
     )
 
 
@@ -3165,6 +3228,12 @@ def submit_visit_report_json(
             photo_payloads.append((Path(p.file_name or "photo.jpg").name, raw))
 
     if body.answers is not None:
+        notes_meta = {
+            "notes_lang": body.notes_lang or "en",
+            "notes_translated_text": body.notes_translated_text,
+            "notes_translated_lang": body.notes_translated_lang,
+            "skipped_reasons": body.skipped_reasons or {},
+        }
         return _validate_and_save_dynamic_report(
             db=db,
             visit_id=visit_id,
@@ -3175,6 +3244,7 @@ def submit_visit_report_json(
             notes=body.notes,
             photo_payloads=photo_payloads,
             internal_notes=body.internal_notes,
+            notes_meta=notes_meta,
         )
 
     if None in (
@@ -4121,6 +4191,94 @@ def _resolve_message_participants(db: Session, user: User, patient_id: int | Non
     raise HTTPException(status_code=403, detail="Only patients and their assigned nurse can access messages")
 
 
+import os as _os
+
+DELETE_FOR_EVERYONE_WINDOW_MINUTES = int(_os.getenv("DELETE_FOR_EVERYONE_WINDOW_MINUTES", "60"))
+
+
+def _serialize_chat_message(m: PatientMessage, current_user_id: int) -> dict:
+    is_deleted_all = bool(getattr(m, "deleted_for_everyone", False))
+    created_utc = (
+        m.created_at.replace(tzinfo=timezone.utc)
+        if m.created_at and m.created_at.tzinfo is None
+        else m.created_at
+    )
+    now = datetime.now(timezone.utc)
+    can_delete_all = (
+        not is_deleted_all
+        and m.sender_user_id == current_user_id
+        and created_utc is not None
+        and (now - created_utc) <= timedelta(minutes=DELETE_FOR_EVERYONE_WINDOW_MINUTES)
+    )
+    if is_deleted_all:
+        return {
+            "id": m.id,
+            "patient_id": m.patient_id,
+            "sender_user_id": m.sender_user_id,
+            "recipient_user_id": m.recipient_user_id,
+            "is_mine": m.sender_user_id == current_user_id,
+            "body": "This message was deleted",
+            "message_type": "TEXT",
+            "lat": None,
+            "lng": None,
+            "live_is_active": False,
+            "live_expires_at": None,
+            "live_ended_at": None,
+            "live_duration_label": None,
+            "deleted_for_everyone": True,
+            "can_delete_for_everyone": False,
+            "is_read": m.is_read,
+            "read_at": m.read_at.isoformat() if m.read_at else None,
+            "created_at": m.created_at.isoformat(),
+        }
+    return {
+        "id": m.id,
+        "patient_id": m.patient_id,
+        "sender_user_id": m.sender_user_id,
+        "recipient_user_id": m.recipient_user_id,
+        "is_mine": m.sender_user_id == current_user_id,
+        "body": m.body,
+        "message_type": getattr(m, "message_type", "TEXT"),
+        "lat": getattr(m, "lat", None),
+        "lng": getattr(m, "lng", None),
+        "live_is_active": bool(getattr(m, "live_is_active", False)),
+        "live_expires_at": m.live_expires_at.isoformat() if getattr(m, "live_expires_at", None) else None,
+        "live_ended_at": m.live_ended_at.isoformat() if getattr(m, "live_ended_at", None) else None,
+        "live_duration_label": getattr(m, "live_duration_label", None),
+        "deleted_for_everyone": False,
+        "can_delete_for_everyone": can_delete_all,
+        "is_read": m.is_read,
+        "read_at": m.read_at.isoformat() if m.read_at else None,
+        "created_at": m.created_at.isoformat(),
+    }
+
+
+def _sync_live_location_shares(db: Session, patient: Patient) -> None:
+    """Stop any live location shares that have expired or whose recipient is no longer the assigned nurse."""
+    now = datetime.now(timezone.utc)
+    active_rows = (
+        db.query(PatientMessage)
+        .filter(
+            PatientMessage.patient_id == patient.id,
+            PatientMessage.message_type == "LIVE_LOCATION",
+            PatientMessage.live_is_active.is_(True),
+        )
+        .all()
+    )
+    changed = False
+    for m in active_rows:
+        exp = m.live_expires_at
+        if exp and exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        nurse_changed = patient.assigned_nurse_id != m.recipient_user_id
+        if nurse_changed or (exp is not None and now >= exp):
+            m.live_is_active = False
+            m.live_ended_at = now if nurse_changed else exp
+            changed = True
+    if changed:
+        db.commit()
+
+
 @app.get("/messages")
 def list_patient_nurse_messages(
     patient_id: int | None = None,
@@ -4129,6 +4287,7 @@ def list_patient_nurse_messages(
 ):
     """Fetch one-to-one messages between a patient and their assigned nurse."""
     patient, pat_user, nurse = _resolve_message_participants(db, user, patient_id)
+    _sync_live_location_shares(db, patient)
     now = datetime.now(timezone.utc)
     # Mark incoming messages addressed to the current user as read
     (
@@ -4144,7 +4303,11 @@ def list_patient_nurse_messages(
 
     rows = (
         db.query(PatientMessage)
-        .filter(PatientMessage.patient_id == patient.id)
+        .filter(
+            PatientMessage.patient_id == patient.id,
+            ~((PatientMessage.sender_user_id == user.id) & PatientMessage.deleted_for_sender.is_(True)),
+            ~((PatientMessage.recipient_user_id == user.id) & PatientMessage.deleted_for_recipient.is_(True)),
+        )
         .order_by(PatientMessage.id.asc())
         .limit(100)
         .all()
@@ -4153,32 +4316,24 @@ def list_patient_nurse_messages(
         "patient_id": patient.id,
         "patient_name": pat_user.full_name if pat_user else f"Patient #{patient.id}",
         "assigned_nurse": {"id": nurse.id, "full_name": nurse.full_name} if nurse else None,
-        "messages": [
-            {
-                "id": m.id,
-                "patient_id": m.patient_id,
-                "sender_user_id": m.sender_user_id,
-                "recipient_user_id": m.recipient_user_id,
-                "is_mine": m.sender_user_id == user.id,
-                "body": m.body,
-                "message_type": getattr(m, "message_type", "TEXT"),
-                "lat": getattr(m, "lat", None),
-                "lng": getattr(m, "lng", None),
-                "is_read": m.is_read,
-                "read_at": m.read_at.isoformat() if m.read_at else None,
-                "created_at": m.created_at.isoformat(),
-            }
-            for m in rows
-        ],
+        "messages": [_serialize_chat_message(m, user.id) for m in rows],
     }
 
 
 class SendMessageRequest(BaseModel):
     body: str
     patient_id: int | None = None
-    message_type: Literal["TEXT", "LOCATION"] = "TEXT"
+    message_type: Literal["TEXT", "LOCATION", "LIVE_LOCATION"] = "TEXT"
     lat: float | None = None
     lng: float | None = None
+    duration_minutes: int | None = None
+    duration_label: str | None = None
+    live_expires_at: str | None = None
+
+
+class UpdateLiveLocationRequest(BaseModel):
+    lat: float
+    lng: float
 
 
 @app.post("/messages", status_code=status.HTTP_201_CREATED)
@@ -4188,7 +4343,7 @@ def send_patient_nurse_message(
     user: User = Depends(require_roles("patient", "nurse")),
     db: Session = Depends(get_db),
 ):
-    """Send a message between a patient and their assigned nurse."""
+    """Send a message (text, current location, or live location) between a patient and their assigned nurse."""
     text = (req_body.body or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
@@ -4200,6 +4355,31 @@ def send_patient_nurse_message(
     if not recipient:
         raise HTTPException(status_code=400, detail="Recipient account is not linked yet")
 
+    now = datetime.now(timezone.utc)
+    is_live = req_body.message_type == "LIVE_LOCATION"
+    expires_at: datetime | None = None
+    if is_live:
+        # Stop any prior active live share for this patient
+        (
+            db.query(PatientMessage)
+            .filter(
+                PatientMessage.patient_id == patient.id,
+                PatientMessage.message_type == "LIVE_LOCATION",
+                PatientMessage.live_is_active.is_(True),
+            )
+            .update({"live_is_active": False, "live_ended_at": now}, synchronize_session=False)
+        )
+        if req_body.live_expires_at:
+            try:
+                expires_at = datetime.fromisoformat(req_body.live_expires_at.replace("Z", "+00:00"))
+                if expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+            except ValueError:
+                expires_at = now + timedelta(minutes=60)
+        else:
+            mins = max(1, min(int(req_body.duration_minutes or 60), 24 * 60))
+            expires_at = now + timedelta(minutes=mins)
+
     msg = PatientMessage(
         patient_id=patient.id,
         sender_user_id=user.id,
@@ -4208,6 +4388,9 @@ def send_patient_nurse_message(
         message_type=req_body.message_type,
         lat=req_body.lat,
         lng=req_body.lng,
+        live_is_active=is_live,
+        live_expires_at=expires_at,
+        live_duration_label=req_body.duration_label if is_live else None,
     )
     db.add(msg)
     _notify(db, recipient.id, f"New message from {user.full_name}: {text[:80]}")
@@ -4219,20 +4402,192 @@ def send_patient_nurse_message(
         action="patient_message_sent",
         user_id=user.id,
         resource=f"patient:{patient.id}:message:{msg.id}",
-        details=f"to={recipient.id}",
+        details=f"to={recipient.id}, type={req_body.message_type}",
         ip_address=request.client.host if request.client else "",
     )
-    return {
-        "id": msg.id,
-        "patient_id": msg.patient_id,
-        "sender_user_id": msg.sender_user_id,
-        "recipient_user_id": msg.recipient_user_id,
-        "is_mine": True,
-        "body": msg.body,
-        "is_read": msg.is_read,
-        "read_at": None,
-        "created_at": msg.created_at.isoformat(),
-    }
+    return _serialize_chat_message(msg, user.id)
+
+
+@app.patch("/messages/{message_id}/live-location")
+def update_chat_live_location(
+    message_id: int,
+    body: UpdateLiveLocationRequest,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: overwrite the latest point on an active LIVE_LOCATION message (no history stored)."""
+    patient = _get_patient_for_user(db, user)
+    msg = db.query(PatientMessage).filter(PatientMessage.id == message_id).first()
+    if not msg or msg.patient_id != patient.id or msg.sender_user_id != user.id:
+        raise HTTPException(status_code=404, detail="Live location message not found")
+    if msg.message_type != "LIVE_LOCATION":
+        raise HTTPException(status_code=400, detail="Message is not a live location share")
+
+    now = datetime.now(timezone.utc)
+    exp = msg.live_expires_at
+    if exp and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if not msg.live_is_active or (exp is not None and now >= exp) or patient.assigned_nurse_id != msg.recipient_user_id:
+        msg.live_is_active = False
+        msg.live_ended_at = msg.live_ended_at or now
+        db.commit()
+        db.refresh(msg)
+        return _serialize_chat_message(msg, user.id)
+
+    msg.lat = body.lat
+    msg.lng = body.lng
+    db.commit()
+    db.refresh(msg)
+    return _serialize_chat_message(msg, user.id)
+
+
+@app.post("/messages/{message_id}/stop-live")
+def stop_chat_live_location(
+    message_id: int,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: stop an active LIVE_LOCATION share immediately."""
+    patient = _get_patient_for_user(db, user)
+    msg = db.query(PatientMessage).filter(PatientMessage.id == message_id).first()
+    if not msg or msg.patient_id != patient.id or msg.sender_user_id != user.id:
+        raise HTTPException(status_code=404, detail="Live location message not found")
+    if msg.message_type != "LIVE_LOCATION":
+        raise HTTPException(status_code=400, detail="Message is not a live location share")
+
+    if msg.live_is_active:
+        msg.live_is_active = False
+        msg.live_ended_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(msg)
+    return _serialize_chat_message(msg, user.id)
+
+
+class DeleteMessagesRequest(BaseModel):
+    message_ids: list[int]
+    scope: Literal["for_me", "for_everyone"]
+
+
+class ClearChatRequest(BaseModel):
+    patient_id: int | None = None
+
+
+@app.post("/messages/delete")
+def delete_chat_messages(
+    req_body: DeleteMessagesRequest,
+    user: User = Depends(require_roles("patient", "nurse")),
+    db: Session = Depends(get_db),
+):
+    """WhatsApp-style message deletion: for_me or for_everyone (sender only, within configured window)."""
+    ids = list(dict.fromkeys(req_body.message_ids or []))
+    if not ids:
+        raise HTTPException(status_code=400, detail="No messages selected")
+
+    msgs = db.query(PatientMessage).filter(PatientMessage.id.in_(ids)).all()
+    if len(msgs) != len(ids):
+        raise HTTPException(status_code=404, detail="One or more messages not found")
+
+    for m in msgs:
+        if m.sender_user_id != user.id and m.recipient_user_id != user.id:
+            raise HTTPException(status_code=403, detail="Not authorized for this message")
+
+    now = datetime.now(timezone.utc)
+    if req_body.scope == "for_me":
+        for m in msgs:
+            if m.sender_user_id == user.id:
+                m.deleted_for_sender = True
+            if m.recipient_user_id == user.id:
+                m.deleted_for_recipient = True
+        db.commit()
+        return {"deleted_ids": ids, "scope": "for_me"}
+
+    # scope == "for_everyone": only sender, within DELETE_FOR_EVERYONE_WINDOW_MINUTES
+    cutoff = timedelta(minutes=DELETE_FOR_EVERYONE_WINDOW_MINUTES)
+    for m in msgs:
+        if m.sender_user_id != user.id:
+            raise HTTPException(status_code=403, detail="You can only delete your own messages for everyone")
+        created_utc = (
+            m.created_at.replace(tzinfo=timezone.utc)
+            if m.created_at and m.created_at.tzinfo is None
+            else m.created_at
+        )
+        if created_utc is None or (now - created_utc) > cutoff:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Messages can only be deleted for everyone within {DELETE_FOR_EVERYONE_WINDOW_MINUTES} minutes of sending",
+            )
+
+    for m in msgs:
+        m.deleted_for_everyone = True
+        m.deleted_for_everyone_at = now
+        m.deleted_by_user_id = user.id
+        if m.message_type == "LIVE_LOCATION" and m.live_is_active:
+            m.live_is_active = False
+            m.live_ended_at = now
+    db.commit()
+    return {"deleted_ids": ids, "scope": "for_everyone"}
+
+
+@app.post("/messages/clear")
+def clear_chat_messages(
+    req_body: ClearChatRequest,
+    user: User = Depends(require_roles("patient", "nurse")),
+    db: Session = Depends(get_db),
+):
+    """Clear all existing messages in the chat for the requesting user only."""
+    patient, _pat_user, _nurse = _resolve_message_participants(db, user, req_body.patient_id)
+    (
+        db.query(PatientMessage)
+        .filter(
+            PatientMessage.patient_id == patient.id,
+            PatientMessage.sender_user_id == user.id,
+        )
+        .update({"deleted_for_sender": True}, synchronize_session=False)
+    )
+    (
+        db.query(PatientMessage)
+        .filter(
+            PatientMessage.patient_id == patient.id,
+            PatientMessage.recipient_user_id == user.id,
+        )
+        .update({"deleted_for_recipient": True}, synchronize_session=False)
+    )
+    db.commit()
+    return {"cleared": True, "patient_id": patient.id}
+
+
+@app.get("/admin/patients/{patient_id}/messages/audit")
+def admin_audit_patient_messages(
+    patient_id: int,
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: inspect full message audit trail including messages deleted for everyone."""
+    rows = (
+        db.query(PatientMessage)
+        .filter(PatientMessage.patient_id == patient_id)
+        .order_by(PatientMessage.id.asc())
+        .all()
+    )
+    return [
+        {
+            "id": m.id,
+            "patient_id": m.patient_id,
+            "sender_user_id": m.sender_user_id,
+            "recipient_user_id": m.recipient_user_id,
+            "body": m.body,
+            "message_type": m.message_type,
+            "lat": m.lat,
+            "lng": m.lng,
+            "deleted_for_sender": m.deleted_for_sender,
+            "deleted_for_recipient": m.deleted_for_recipient,
+            "deleted_for_everyone": m.deleted_for_everyone,
+            "deleted_for_everyone_at": m.deleted_for_everyone_at.isoformat() if m.deleted_for_everyone_at else None,
+            "deleted_by_user_id": m.deleted_by_user_id,
+            "created_at": m.created_at.isoformat(),
+        }
+        for m in rows
+    ]
 
 
 @app.get("/family/me")
@@ -4726,11 +5081,86 @@ def get_patient_visit_form(
         if any_visit and not _nurse_has_active_patient_access(db, user.id, patient.id):
             raise HTTPException(status_code=403, detail="Access denied")
     templates, fields, supplies = get_combined_form_for_patient(db, patient)
+
+    # Enrich fields with patient/default normal ranges and previous visit reading
+    prev_answers: dict = {}
+    prev_temp_unit = "F"
+    latest_rep = (
+        db.query(VisitReport)
+        .join(Visit, VisitReport.visit_id == Visit.id)
+        .filter(Visit.patient_id == patient.id)
+        .order_by(VisitReport.id.desc())
+        .first()
+    )
+    if latest_rep and latest_rep.care_snapshot_json:
+        try:
+            snap = json.loads(latest_rep.care_snapshot_json)
+            prev_answers = snap.get("answers") or {}
+            prev_temp_unit = snap.get("temperature_unit") or "F"
+        except Exception:
+            pass
+
+    from app.vitals_config import VITALS_SAFE_RANGES
+    plan_ranges: dict[str, tuple[float | None, float | None]] = {}
+    latest_plan = (
+        db.query(CarePlan)
+        .filter(CarePlan.patient_id == patient.id, CarePlan.status == "APPROVED")
+        .order_by(CarePlan.id.desc())
+        .first()
+    )
+    if latest_plan and latest_plan.plan_json:
+        try:
+            pdata = json.loads(latest_plan.plan_json)
+            for pt in pdata.get("tests") or []:
+                if isinstance(pt, dict) and pt.get("key"):
+                    plan_ranges[str(pt["key"])] = (pt.get("normalMin"), pt.get("normalMax"))
+        except Exception:
+            pass
+
+    enriched_fields: list[dict] = []
+    for f in fields:
+        ef = dict(f)
+        k = ef.get("key", "")
+        nmin, nmax = plan_ranges.get(k, (ef.get("normalMin"), ef.get("normalMax")))
+        if nmin is None and nmax is None and k in VITALS_SAFE_RANGES:
+            nmin = VITALS_SAFE_RANGES[k]["min"]
+            nmax = VITALS_SAFE_RANGES[k]["max"]
+        ef["normalMin"] = nmin
+        ef["normalMax"] = nmax
+        if k in prev_answers and prev_answers[k] is not None and str(prev_answers[k]).strip() != "":
+            ef["last_value"] = str(prev_answers[k])
+            ef["last_unit"] = f"°{prev_temp_unit}" if k == "temperature" else ef.get("unit", "")
+        enriched_fields.append(ef)
+
     return {
         "patient_id": patient.id,
         "templates": [{"id": t.id, "slug": t.slug, "name": t.name} for t in templates],
-        "fields": fields,
+        "fields": enriched_fields,
         "supplies": supplies,
+    }
+
+
+class TranslatePreviewRequest(BaseModel):
+    text: str
+    target_lang: str = "en"
+    source_lang: str = "auto"
+
+
+@app.post("/nurse/translate-preview")
+def nurse_translate_preview(
+    body: TranslatePreviewRequest,
+    _user: User = Depends(require_roles("nurse", "doctor", "admin")),
+):
+    """Translate nurse visit notes into a target language for preview before saving."""
+    raw = (body.text or "").strip()
+    if not raw:
+        return {"translated_text": "", "target_lang": body.target_lang, "source_lang": body.source_lang}
+    tr = get_translator().translate_text(raw, body.source_lang or "auto", body.target_lang or "en")
+    return {
+        "translated_text": tr.translated_en or raw,
+        "target_lang": body.target_lang,
+        "source_lang": body.source_lang,
+        "status": tr.status,
     }
 
 
@@ -7776,6 +8206,12 @@ def doctor_get_patient_checkins(
 
 def _create_visits_for_care_request(db: Session, row: CareRequest, nurse: User) -> list[int]:
     """Create normal Visit row(s) in the Visits tab when an extra care request is confirmed."""
+    plan = (
+        db.query(CarePlan)
+        .filter(CarePlan.patient_id == row.patient_id)
+        .order_by(CarePlan.id.desc())
+        .first()
+    )
     start_d = date.fromisoformat(row.start_date)
     num_days = row.duration_value if row.duration_unit == "days" and row.duration_value >= 1 else 1
     visit_time = "09:00 AM" if row.duration_unit == "days" else "10:00 AM"
@@ -7784,10 +8220,13 @@ def _create_visits_for_care_request(db: Session, row: CareRequest, nurse: User) 
         vdate = (start_d + timedelta(days=offset)).isoformat()
         v = Visit(
             patient_id=row.patient_id,
+            plan_id=plan.id if plan else None,
             nurse_id=nurse.id,
             visit_date=vdate,
             visit_time=visit_time,
             status="CONFIRMED",
+            nurse_accepted=True,
+            patient_accepted=True,
         )
         db.add(v)
         db.flush()
@@ -7883,6 +8322,35 @@ def create_care_request(
         ip_address=request.client.host if request.client else "",
     )
     return _serialize_care_request(db, row)
+
+
+@app.post("/patient/speech-to-text")
+async def patient_speech_to_text(
+    file: UploadFile = File(...),
+    _user: User = Depends(require_roles("patient")),
+):
+    """Transcribe short patient voice input with auto-detect language; audio is never stored."""
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty audio")
+    api_key = (settings.stt_api_key or "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Speech-to-text service is not configured")
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client_http:
+            resp = await client_http.post(
+                "https://api.openai.com/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                data={"model": "whisper-1", "response_format": "verbose_json"},
+                files={"file": (file.filename or "voice.m4a", raw, file.content_type or "audio/m4a")},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            text_out = str(data.get("text") or "").strip()
+            lang_out = str(data.get("language") or "").strip().lower()[:16] or _detect_lang_from_text(text_out, "auto")
+            return {"text": text_out, "language_code": lang_out}
+    except Exception:
+        raise HTTPException(status_code=502, detail="Could not transcribe audio")
 
 
 @app.get("/patient/care-requests")
@@ -8455,9 +8923,13 @@ def get_patient_medicine_history(
             continue
         timing_raw = str(med.get("timing", "")).strip()
         duration_raw = str(med.get("duration", "")).strip()
+        parsed_slots = parse_times_of_day(timing_raw)
+        is_when_needed_med = bool(parsed_slots) and all(
+            s.lower() in ("when needed", "as needed", "prn", "sos") for s in parsed_slots
+        )
         is_continue = duration_raw.lower() in ("continue", "ongoing")
         end_date_dt: date | None = None
-        if not is_continue:
+        if not is_continue and not is_when_needed_med:
             if raw_start_dt is not None:
                 end_str = compute_end_date(duration_raw, raw_start_dt)
                 if end_str:
@@ -8467,7 +8939,7 @@ def get_patient_medicine_history(
             else:
                 schedule_warnings.append(f"Start date missing for {med_name}.")
 
-        for slot in parse_times_of_day(timing_raw):
+        for slot in parsed_slots:
             ek = (med_name.lower(), slot.lower())
             if ek in seen_entry_keys:
                 continue
@@ -8476,7 +8948,7 @@ def get_patient_medicine_history(
             expected_entries.append({
                 "medicine": med_name,
                 "slot": slot,
-                "is_when_needed": slot.lower() == "when needed",
+                "is_when_needed": slot.lower() in ("when needed", "as needed", "prn", "sos"),
                 "end_date_dt": end_date_dt,
                 "reminder_id": rem.id if rem else None,
             })
@@ -8501,6 +8973,21 @@ def get_patient_medicine_history(
                         "scheduled_time": None,
                         "taken_at": tick.taken_at.isoformat() if tick.taken_at else None,
                         "status": "AS_NEEDED_TAKEN",
+                        "taken_late": False,
+                    })
+                elif (
+                    plan_start_date is not None
+                    and cur >= plan_start_date
+                    and cur >= tick_tracking_since
+                    and (entry["end_date_dt"] is None or cur <= entry["end_date_dt"])
+                ):
+                    doses_out.append({
+                        "medicine": entry["medicine"],
+                        "slot": entry["slot"],
+                        "scheduled_time": None,
+                        "taken_at": None,
+                        "status": "AS_NEEDED",
+                        "taken_late": False,
                     })
                 continue
 
@@ -8522,12 +9009,22 @@ def get_patient_medicine_history(
             day_expected += 1
             if tick:
                 day_taken += 1
+                taken_late = False
+                if tick.taken_at:
+                    taken_local = (
+                        tick.taken_at.astimezone(CLINIC_TZ)
+                        if tick.taken_at.tzinfo
+                        else tick.taken_at.replace(tzinfo=timezone.utc).astimezone(CLINIC_TZ)
+                    )
+                    slot_dt = datetime(cur.year, cur.month, cur.day, hr, mn, tzinfo=CLINIC_TZ)
+                    taken_late = taken_local >= (slot_dt + timedelta(hours=2))
                 doses_out.append({
                     "medicine": entry["medicine"],
                     "slot": entry["slot"],
                     "scheduled_time": sched_label,
                     "taken_at": tick.taken_at.isoformat() if tick.taken_at else None,
                     "status": "TAKEN",
+                    "taken_late": taken_late,
                 })
             elif cur > today_local:
                 doses_out.append({
@@ -8564,26 +9061,46 @@ def get_patient_medicine_history(
         })
         cur += timedelta(days=1)
 
+    # Streak: consecutive days up to yesterday on which every scheduled dose was taken
     streak = 0
-    for day_obj in reversed(days_out):
-        d_dt = date.fromisoformat(day_obj["date"])
-        if d_dt > today_local:
-            continue
-        if day_obj["expected"] == 0:
-            continue
-        if day_obj["taken"] == day_obj["expected"]:
-            streak += 1
-        elif d_dt == today_local and not any(d["status"] == "MISSED" for d in day_obj["doses"]):
-            # Today still has upcoming doses and zero missed so far — do not break streak yet
-            continue
-        else:
-            break
+    if plan_start_date is not None:
+        streak_floor = max(plan_start_date, tick_tracking_since)
+        check_dt = today_local - timedelta(days=1)
+        while check_dt >= streak_floor:
+            d_str = check_dt.isoformat()
+            d_exp = 0
+            d_tak = 0
+            for entry in expected_entries:
+                if entry["is_when_needed"]:
+                    continue
+                if entry["end_date_dt"] is not None and check_dt > entry["end_date_dt"]:
+                    continue
+                d_exp += 1
+                rem_id = entry["reminder_id"]
+                if rem_id and tick_map.get((rem_id, d_str)):
+                    d_tak += 1
+            if d_exp == 0:
+                check_dt -= timedelta(days=1)
+                continue
+            if d_tak == d_exp:
+                streak += 1
+                check_dt -= timedelta(days=1)
+            else:
+                break
+
+    if schedule_warnings:
+        import logging
+        logging.getLogger("vivoquest.medicine").warning(
+            "Patient %s medicine schedule warnings: %s",
+            patient_id,
+            "; ".join(list(dict.fromkeys(schedule_warnings))),
+        )
 
     return {
         "from": from_dt.isoformat(),
         "to": to_dt.isoformat(),
         "streak": streak,
-        "schedule_warnings": list(dict.fromkeys(schedule_warnings)),
+        "schedule_warnings": [],
         "days": days_out,
     }
 
@@ -9759,6 +10276,7 @@ class ExtraTestCreateBody(BaseModel):
     original_text: str = ""
     language: str = "en"
     edit_reason: str = ""
+    price: int | None = None
 
 
 def _evaluate_extra_test_flag(cat: ExtraTestCatalog | None, result_value: float | None) -> str:
@@ -9855,6 +10373,7 @@ def _create_extra_test_record(
         result_value=body.result_value,
         unit=unit,
         result_text=body.result_text.strip(),
+        price=body.price if body.price is not None else (cat.default_price if cat else None),
         status=body.status,
         source=body.source,
         advised_by_name=body.advised_by_name.strip(),

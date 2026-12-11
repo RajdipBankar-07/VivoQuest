@@ -43,6 +43,7 @@ import {
   fetchPatientCareRequests,
   fetchPatientCheckins,
   fetchPatientMe,
+  fetchPatientMedicineHistory,
   fetchPatientTrends,
   fetchReminders,
   fetchVisits,
@@ -60,7 +61,6 @@ import {
 } from "../../api";
 import { downloadAndShareVisitReportPdf } from "../../pdfReport";
 import { CircularProgressRing } from "../../components/CircularProgressRing";
-import { VisitLocationShareCard } from "../../components/patient/VisitLocationShareCard";
 import { ErrorState, LoadingState } from "../../components/States";
 import { getFriendlyStatusLabel } from "../../components/StatusBadge";
 import { CareChecklistItem, useTodaysCare } from "../../hooks/useTodaysCare";
@@ -261,6 +261,7 @@ export default function PatientTodayScreen({
   const [latestSummary, setLatestSummary] = useState<LatestVisitSummaryResponse | null>(null);
   const [recentCheckins, setRecentCheckins] = useState<PatientCheckinItem[]>([]);
   const [careRequests, setCareRequests] = useState<CareRequestItem[]>([]);
+  const [weekMedStats, setWeekMedStats] = useState<{ taken: number; expected: number } | null>(null);
   const [patientMe, setPatientMe] = useState<PatientMeInfo | null>(null);
   const [latestPlan, setLatestPlan] = useState<ApprovedPlanItem | null>(null);
   const [loading, setLoading] = useState(true);
@@ -290,13 +291,26 @@ export default function PatientTodayScreen({
     AsyncStorage.setItem(MENU_TIP_STORAGE_KEY, "1").catch(() => {});
   }
 
+  const getWeekMonSun = useCallback((iso: string) => {
+    const [y, m, d] = iso.split("-").map(Number);
+    const dt = new Date(y, m - 1, d);
+    const dow = dt.getDay();
+    const diffMon = dow === 0 ? -6 : 1 - dow;
+    const mon = new Date(y, m - 1, d + diffMon);
+    const sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
+    const fmt = (x: Date) =>
+      `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+    return { monIso: fmt(mon), sunIso: fmt(sun) };
+  }, []);
+
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setError("");
     try {
       const todayIso = getLocalIsoDate();
-      const [r, v, n, a, me, ackIds, tickIds, sumData, chkList, reqList] = await Promise.all([
+      const { monIso, sunIso } = getWeekMonSun(todayIso);
+      const [r, v, n, a, me, ackIds, tickIds, sumData, chkList, reqList, medHist] = await Promise.all([
         fetchReminders(token),
         fetchVisits(token),
         fetchNotifications(token),
@@ -307,6 +321,7 @@ export default function PatientTodayScreen({
         fetchLatestVisitSummary(token).catch(() => null),
         fetchPatientCheckins(token, 1).catch(() => []),
         fetchPatientCareRequests(token).catch(() => []),
+        fetchPatientMedicineHistory(token, monIso, sunIso).catch(() => null),
       ]);
       setReminders(r);
       setVisits(v);
@@ -318,6 +333,13 @@ export default function PatientTodayScreen({
       setLatestSummary(sumData);
       setRecentCheckins(chkList);
       setCareRequests(reqList);
+      if (medHist?.days) {
+        const totals = medHist.days.reduce(
+          (acc, d) => ({ taken: acc.taken + d.taken, expected: acc.expected + d.expected }),
+          { taken: 0, expected: 0 }
+        );
+        setWeekMedStats(totals);
+      }
       syncMedicineNotifications(r).catch(() => {});
       if (me?.id) {
         const [plans, trendsData] = await Promise.all([
@@ -349,6 +371,19 @@ export default function PatientTodayScreen({
       setLocalTickIds(updatedTicks);
       const idSet = new Set(item.duplicateIds);
       setReminders((prev) => prev.map((r) => (idSet.has(r.id) ? { ...r, done_today: true } : r)));
+      const { monIso, sunIso } = getWeekMonSun(getLocalIsoDate());
+      fetchPatientMedicineHistory(token, monIso, sunIso)
+        .then((medHist) => {
+          if (medHist?.days) {
+            setWeekMedStats(
+              medHist.days.reduce(
+                (acc, d) => ({ taken: acc.taken + d.taken, expected: acc.expected + d.expected }),
+                { taken: 0, expected: 0 }
+              )
+            );
+          }
+        })
+        .catch(() => {});
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not mark item done");
     } finally {
@@ -471,14 +506,6 @@ export default function PatientTodayScreen({
   const visibleCareIds = new Set(visibleCareItems.map((i) => i.id));
   const restCareItems = care.items.filter((i) => !visibleCareIds.has(i.id));
   const restCareSummary = buildRestCareSummary(restCareItems);
-
-  const showLocationShareCard = Boolean(
-    upcomingVisit &&
-      upcomingVisit.nurse_name?.trim() &&
-      !upcomingVisit.needs_nurse &&
-      !upcomingVisit.cover_needed &&
-      upcomingVisit.status !== "UNASSIGNED"
-  );
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.pageBg }}>
@@ -1017,10 +1044,6 @@ export default function PatientTodayScreen({
                 </View>
               )}
 
-              {showLocationShareCard && upcomingVisit ? (
-                <VisitLocationShareCard token={token} visit={upcomingVisit} lang={lang} compact />
-              ) : null}
-
               {/* 2. Urgent Review Card (red) - show only if there are urgent alerts */}
               {topUrgentAlert ? (
                 <TouchableOpacity
@@ -1435,9 +1458,11 @@ export default function PatientTodayScreen({
                       marginTop: 2,
                     }}
                   >
-                    {care.scheduledMedsTotalCount > 0
-                      ? `${care.scheduledMedsDoneCount} of ${care.scheduledMedsTotalCount}`
-                      : "View week"}
+                    {weekMedStats && weekMedStats.expected > 0
+                      ? `${weekMedStats.taken} of ${weekMedStats.expected}`
+                      : care.scheduledMedsTotalCount > 0
+                        ? `${care.scheduledMedsDoneCount} of ${care.scheduledMedsTotalCount}`
+                        : "View week"}
                   </Text>
                 </TouchableOpacity>
 

@@ -62,6 +62,7 @@ export default function VisitDetailScreen({
   onEditReport,
   onTransferredAway,
   onOpenNurseChat,
+  onFindAnotherNurse,
   onBack,
 }: {
   token: string;
@@ -72,6 +73,7 @@ export default function VisitDetailScreen({
   onViewReport?: (visit: NurseVisit) => void;
   onEditReport?: (visit: NurseVisit) => void;
   onTransferredAway?: (visitId: number) => void;
+  onFindAnotherNurse?: (visit: NurseVisit) => void;
   onOpenNurseChat?: (
     otherNurseId: number,
     coverRequestId?: number | null,
@@ -1004,6 +1006,27 @@ export default function VisitDetailScreen({
           </TouchableOpacity>
         ) : null}
 
+        {showCannotAttendBtn && onFindAnotherNurse ? (
+          <TouchableOpacity
+            disabled={busy !== null}
+            onPress={() => onFindAnotherNurse(visit)}
+            style={{
+              backgroundColor: "#EDE7FF",
+              borderRadius: nurseTheme.radii.control,
+              minHeight: 48,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              marginBottom: 10,
+            }}
+          >
+            <Text style={{ fontSize: 15, fontWeight: "700", color: "#5B33D6" }}>
+              Find Another Nurse / Transfer Visit
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+
         {showCannotAttendBtn ? (
           <TouchableOpacity
             disabled={busy !== null}
@@ -1107,6 +1130,14 @@ export default function VisitDetailScreen({
         onCoverSent={() => load(false)}
         onSupportSent={() => load(false)}
         onOpenNurseChat={onOpenNurseChat}
+        onOpenAskCover={
+          onFindAnotherNurse
+            ? (v) => {
+                setShowCannotAttendSheet(false);
+                onFindAnotherNurse(v);
+              }
+            : undefined
+        }
       />
     </View>
   );

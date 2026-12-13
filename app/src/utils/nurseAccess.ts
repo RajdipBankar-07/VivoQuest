@@ -82,7 +82,10 @@ export async function wipeInactivePatientCaches(
     // Never wipe patients that still have pending uploads (reports or arrive/finish events)
     const protectedPatientIds = new Set<number>();
     const pendingKeys = keys.filter(
-      (k) => k.startsWith("vq_nurse_pending_") || k.startsWith("vq_nurse_event_")
+      (k) =>
+        k.startsWith("vq_nurse_pending_") ||
+        k.startsWith("vq_nurse_event_") ||
+        k.startsWith("vq_nurse_draft_")
     );
     if (pendingKeys.length > 0) {
       const pairs = await AsyncStorage.multiGet(pendingKeys);
@@ -90,6 +93,14 @@ export async function wipeInactivePatientCaches(
         if (k.startsWith("vq_nurse_pending_")) {
           const pid = Number(k.slice("vq_nurse_pending_".length).split("_")[0]);
           if (Number.isFinite(pid)) protectedPatientIds.add(pid);
+        } else if (k.startsWith("vq_nurse_draft_")) {
+          // Never silently delete an unsubmitted draft unless the 3h warning was already sent
+          const rest = k.slice("vq_nurse_draft_".length);
+          const pid = Number(rest.split("_")[0]);
+          const warned = await AsyncStorage.getItem(`vq_draft_warned_${rest}`);
+          if (Number.isFinite(pid) && !warned) {
+            protectedPatientIds.add(pid);
+          }
         } else if (raw) {
           try {
             const parsed = JSON.parse(raw);

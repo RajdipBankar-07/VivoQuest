@@ -71,6 +71,7 @@ export function CannotAttendSheet({
   onSupportSent,
   onCoverSent,
   onOpenNurseChat,
+  onOpenAskCover,
 }: {
   visible: boolean;
   token: string;
@@ -89,6 +90,7 @@ export function CannotAttendSheet({
     otherNurseName?: string | null,
     visitDate?: string | null
   ) => Promise<void> | void;
+  onOpenAskCover?: (visit: NurseVisit, reasonNote?: string) => void;
 }) {
   const [step, setStep] = useState<1 | 2>(initialOptions ? 2 : 1);
   const [reason, setReason] = useState<string>("SICK");
@@ -107,7 +109,7 @@ export function CannotAttendSheet({
   const [sentCandidatePhone, setSentCandidatePhone] = useState<string | null>(null);
   const [coverAcceptedByColleague, setCoverAcceptedByColleague] = useState(false);
   const [cancelNotice, setCancelNotice] = useState("");
-  const [countdownText, setCountdownText] = useState("30:00");
+  const [countdownText, setCountdownText] = useState("60:00");
   const [isExpired, setIsExpired] = useState(false);
 
   // Reschedule state
@@ -187,6 +189,12 @@ export function CannotAttendSheet({
 
   async function handleStep1Continue() {
     if (busyKey) return;
+    if (onOpenAskCover) {
+      const reasonText = [reason, note.trim()].filter(Boolean).join(": ");
+      resetAndClose();
+      onOpenAskCover(visit, reasonText);
+      return;
+    }
     setError("");
     setBusyKey("step1");
     try {
@@ -200,8 +208,8 @@ export function CannotAttendSheet({
       setOptions(res);
       setCandidates(res.cover_candidates || []);
       setStep(2);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not submit request");
+    } catch {
+      setError("We could not load nurses right now. Please try again.");
     } finally {
       setBusyKey(null);
     }

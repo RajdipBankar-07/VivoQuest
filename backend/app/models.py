@@ -122,6 +122,7 @@ class Visit(Base):
     plan_id: Mapped[int | None] = mapped_column(ForeignKey("care_plans.id"), nullable=True, index=True)
     nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     visit_date: Mapped[str] = mapped_column(String(16), nullable=False)
+    original_visit_date: Mapped[str | None] = mapped_column(String(16), nullable=True)
     visit_time: Mapped[str] = mapped_column(String(16), default="10:00 AM", nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="UNASSIGNED", nullable=False, index=True)
     nurse_accepted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -144,6 +145,7 @@ class Visit(Base):
     handover_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_escalation_alert_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_patient_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -172,6 +174,7 @@ class VisitReport(Base):
     sync_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_sync_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
     report_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    is_synthetic: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -365,12 +368,29 @@ class HealthAlert(Base):
     dismissed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class PatientNurseConversation(Base):
+    """Persistent conversation identity per (patient_id, nurse_id) pair, archived/reactivated by assignment."""
+
+    __tablename__ = "patient_nurse_conversations"
+    __table_args__ = (
+        UniqueConstraint("patient_id", "nurse_id", name="uq_patient_nurse_conversation"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    nurse_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), default="ACTIVE", nullable=False, index=True)  # ACTIVE | ARCHIVED
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class PatientMessage(Base):
     """One-to-one message thread between a patient and their assigned nurse."""
 
     __tablename__ = "patient_messages"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    conversation_id: Mapped[int | None] = mapped_column(ForeignKey("patient_nurse_conversations.id"), nullable=True, index=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
     sender_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     recipient_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
@@ -570,6 +590,11 @@ class NurseProfile(Base):
     share_phone_with_colleagues: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     phone_shared_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     organization_id: Mapped[str] = mapped_column(String(64), default="default", nullable=False)
+    photo_data_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    home_address: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    education_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    certificates_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    weekly_availability_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -838,6 +863,8 @@ class NurseThread(Base):
     visit_id: Mapped[int | None] = mapped_column(ForeignKey("visits.id"), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_by_nurse_a: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    deleted_by_nurse_b: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
 class NurseMessage(Base):
@@ -848,6 +875,20 @@ class NurseMessage(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     thread_id: Mapped[int] = mapped_column(ForeignKey("nurse_threads.id"), nullable=False, index=True)
     sender_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class NurseAdminMessage(Base):
+    """Direct message between a nurse and the admin team (e.g. when no cover nurse is free)."""
+
+    __tablename__ = "nurse_admin_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    nurse_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    sender_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    sender_role: Mapped[str] = mapped_column(String(16), nullable=False)  # NURSE | ADMIN
     text: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

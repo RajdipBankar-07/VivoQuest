@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     report_edit_window_hours: int = 24
     leave_auto_replace_hours: int = 48
     decline_window_minutes: int = 30
-    cover_request_minutes: int = 30
+    cover_request_minutes: int = 60
     cover_request_urgent_minutes: int = 10
     cover_urgent_hours: int = 3
     reschedule_max_days: int = 2

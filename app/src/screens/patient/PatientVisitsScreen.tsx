@@ -73,9 +73,12 @@ const CARD_SHADOW = {
   elevation: 3,
 } as const;
 
-function markerColorForStatus(status: string): string {
-  if (status === "CONFIRMED" || status === "PATIENT_ACCEPTED" || status === "COMPLETED") return COLORS.confirmedText;
-  if (status === "CANCELLED") return COLORS.urgent;
+function markerColorForStatus(status: string, isPast = false): string {
+  const st = (status || "").toUpperCase().trim();
+  if (st === "COMPLETED") return COLORS.confirmedText;
+  if (st === "CANCELLED") return COLORS.urgent;
+  if (isPast) return "#B45309";
+  if (st === "CONFIRMED" || st === "PATIENT_ACCEPTED") return COLORS.confirmedText;
   return "#B45309";
 }
 
@@ -324,15 +327,23 @@ export default function PatientVisitsScreen({
   ];
 
   const visitsByDate: Record<string, Visit[]> = {};
+  const rescheduledFromBackend: Record<string, boolean> = { ...rescheduledOldDates };
   for (const v of visits) {
     if (!visitsByDate[v.visit_date]) visitsByDate[v.visit_date] = [];
     visitsByDate[v.visit_date].push(v);
+    if (v.original_visit_date && v.original_visit_date !== v.visit_date) {
+      rescheduledFromBackend[v.original_visit_date] = true;
+    }
   }
 
   const dayVisits = visitsByDate[selectedDate] || [];
   const displayedVisits = showAllUpcoming ? visits : dayVisits;
-  const upcomingList = displayedVisits.filter((v) => v.status !== "COMPLETED" && v.status !== "CANCELLED");
-  const pastList = displayedVisits.filter((v) => v.status === "COMPLETED" || v.status === "CANCELLED");
+  const upcomingList = displayedVisits.filter(
+    (v) => v.visit_date >= todayIso && v.status !== "COMPLETED" && v.status !== "CANCELLED"
+  );
+  const pastList = displayedVisits.filter(
+    (v) => v.visit_date < todayIso || v.status === "COMPLETED" || v.status === "CANCELLED"
+  );
   const patientPendingUpcoming = upcomingList.filter((v) => getCanonicalVisitStatus(v) === "patient_pending");
   const hasUnreadMenu = unreadMessagesCount > 0 || unreadAlertsCount > 0 || unreadSupportCount > 0;
   const highlightedVisitId = upcomingList[0]?.id ?? null;
@@ -341,10 +352,13 @@ export default function PatientVisitsScreen({
     const cs = getCanonicalVisitStatus(v);
     const isCompleted = cs === "completed";
     const isCancelled = cs === "cancelled";
+    const isPastIncomplete = v.visit_date < todayIso && !isCompleted && !isCancelled;
     const isHighlighted = v.id === highlightedVisitId;
     const badge = getDateBadgeParts(v.visit_date);
-    const statusLabel = getPatientStatusLabel(cs);
-    const statusColors = getStatusTagColors(statusLabel);
+    const statusLabel = isPastIncomplete ? "Overdue" : getPatientStatusLabel(cs);
+    const statusColors = isPastIncomplete
+      ? { bg: COLORS.pendingBg, text: COLORS.pendingText }
+      : getStatusTagColors(statusLabel);
     const waitingPatientConfirm = cs === "patient_pending";
     const needsNurse = isVisitNeedingNurseArrangement(cs);
     const canAccept = cs === "patient_pending";
@@ -811,12 +825,12 @@ export default function PatientVisitsScreen({
                 }
                 const iso = `${calYear}-${String(calMonth + 1).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
                 const dayList = visitsByDate[iso] || [];
-                const wasRescheduledFrom = !!rescheduledOldDates[iso];
+                const wasRescheduledFrom = !!rescheduledFromBackend[iso];
                 const isSelected = iso === selectedDate;
                 const isToday = iso === todayIso;
                 const primaryColor =
                   dayList.length > 0
-                    ? markerColorForStatus(dayList[0].status)
+                    ? markerColorForStatus(dayList[0].status, iso < todayIso)
                     : wasRescheduledFrom
                       ? COLORS.urgent
                       : "transparent";
@@ -873,7 +887,7 @@ export default function PatientVisitsScreen({
                               width: 5,
                               height: 5,
                               borderRadius: 2.5,
-                              backgroundColor: markerColorForStatus(dv.status),
+                              backgroundColor: markerColorForStatus(dv.status, iso < todayIso),
                             }}
                           />
                         ))}

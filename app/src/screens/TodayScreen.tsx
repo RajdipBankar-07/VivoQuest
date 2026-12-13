@@ -3,30 +3,29 @@ import {
   Platform,
   RefreshControl,
   ScrollView,
-  StatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from "react-native";
 import {
-  Bell,
   Calendar,
   CheckCircle2,
   FileText,
-  Home,
   MapPin,
   WifiOff,
 } from "lucide-react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { fetchNurseReports, fetchNurseVisits, NurseVisit } from "../api";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
-import { formatShortTime, getInitials } from "../components/nurse/NurseSyncPill";
+import { formatShortTime } from "../components/nurse/NurseSyncPill";
 import { IncomingCoverRequestsCard } from "../components/nurse/IncomingCoverRequestsCard";
+import { NurseTopBar } from "../components/nurse/NurseTopBar";
 import { AppLang, getNurseStr } from "../i18n";
 import { useNurseConnectivity } from "../storage/nurseOffline";
 import { getNurseFont, nurseTheme } from "../theme";
 import { formatFriendlyDate } from "../utils/dateFormat";
+import { isVisitConfirmedForNurse } from "../utils/visitStatus";
 import {
   getActiveNursePatientIds,
   getNurseDisplayFirstName,
@@ -215,111 +214,73 @@ export default function TodayScreen({
     return Array.from(map.entries()).sort((a, b) => (a[0] < b[0] ? -1 : 1));
   }, [activeAll, todayIso, plus7Iso]);
 
-  const firstName = getNurseDisplayFirstName(nurseName);
-  const todayLabel = formatFriendlyDate(todayIso, lang);
   const leftCount = activeTodays.length;
   const visitsLeftText =
     leftCount === 1 ? "1 visit left today" : `${leftCount} visits left today`;
 
-  const topPad = Platform.OS === "android" ? (StatusBar.currentHeight || 24) + 10 : 50;
   const visibleTodays = todaysVisits.slice(0, 5);
   const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
 
   return (
-    <ScrollView
-      ref={scrollRef}
-      style={{ flex: 1, backgroundColor: "#F5F3FF" }}
-      contentContainerStyle={{ paddingBottom: 28 }}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
-      showsVerticalScrollIndicator={false}
-    >
-      {/* Sync / Offline banner ONLY when offline or changes waiting */}
-      {!isOnline ? (
-        <View style={styles.offlineBanner}>
-          <WifiOff size={14} color="#92400E" />
-          <Text style={styles.offlineBannerText}>Offline · changes will sync later</Text>
-        </View>
-      ) : pendingCount > 0 ? (
-        <View style={styles.syncingBanner}>
-          <Text style={styles.syncingBannerText}>Syncing...</Text>
-        </View>
-      ) : null}
-
-      {/* Purple Gradient Header */}
-      <View
-        style={[styles.hero, { paddingTop: topPad }]}
-        onLayout={(e) => {
-          const { width, height } = e.nativeEvent.layout;
-          if (width !== heroSize.width || height !== heroSize.height) {
-            setHeroSize({ width, height });
-          }
-        }}
+    <View style={{ flex: 1, backgroundColor: "#F5F3FF" }}>
+      <NurseTopBar
+        lang={lang}
+        unreadNotifs={unreadNotifs}
+        onOpenNotifications={onOpenNotifications}
+      />
+      <ScrollView
+        ref={scrollRef}
+        style={{ flex: 1, backgroundColor: "#F5F3FF" }}
+        contentContainerStyle={{ paddingBottom: 28 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
+        showsVerticalScrollIndicator={false}
       >
-        {heroSize.width > 0 && heroSize.height > 0 && (
-          <Svg
-            width={heroSize.width}
-            height={heroSize.height}
-            style={StyleSheet.absoluteFill}
-            pointerEvents="none"
-          >
-            <Defs>
-              <LinearGradient id="nurseTodayHeroGrad" x1="0" y1="0" x2="1" y2="1">
-                <Stop offset="0" stopColor="#3F1FA8" />
-                <Stop offset="1" stopColor="#6D42E8" />
-              </LinearGradient>
-            </Defs>
-            <Rect
-              x="0"
-              y="0"
+        {/* Sync / Offline banner ONLY when offline or changes waiting */}
+        {!isOnline ? (
+          <View style={styles.offlineBanner}>
+            <WifiOff size={14} color="#92400E" />
+            <Text style={styles.offlineBannerText}>Offline · changes will sync later</Text>
+          </View>
+        ) : pendingCount > 0 ? (
+          <View style={styles.syncingBanner}>
+            <Text style={styles.syncingBannerText}>Syncing...</Text>
+          </View>
+        ) : null}
+
+        {/* Purple Gradient Hero */}
+        <View
+          style={[styles.hero, { paddingTop: 10 }]}
+          onLayout={(e) => {
+            const { width, height } = e.nativeEvent.layout;
+            if (width !== heroSize.width || height !== heroSize.height) {
+              setHeroSize({ width, height });
+            }
+          }}
+        >
+          {heroSize.width > 0 && heroSize.height > 0 && (
+            <Svg
               width={heroSize.width}
               height={heroSize.height}
-              fill="url(#nurseTodayHeroGrad)"
-            />
-          </Svg>
-        )}
-
-        {/* Top bar: Logo + VivoQuest + Bell */}
-        <View style={styles.topRow}>
-          <View style={styles.brandRow}>
-            <View style={styles.logoTile}>
-              <Home size={20} color="#5B33D6" strokeWidth={2.3} />
-            </View>
-            <Text style={styles.brandTitle}>VivoQuest</Text>
-          </View>
-          <TouchableOpacity
-            onPress={onOpenNotifications}
-            accessibilityLabel={getNurseStr(lang, "notifications")}
-            style={styles.bellBtn}
-            activeOpacity={0.75}
-          >
-            <Bell size={20} color="#FFFFFF" strokeWidth={2.1} />
-            {unreadNotifs > 0 ? (
-              <View style={styles.bellBadge}>
-                <Text style={styles.bellBadgeText}>
-                  {unreadNotifs > 9 ? "9+" : unreadNotifs}
-                </Text>
-              </View>
-            ) : null}
-          </TouchableOpacity>
-        </View>
-
-        {/* Greeting */}
-        <View style={styles.greetingRow}>
-          <View style={styles.avatarCircle}>
-            <Text style={styles.avatarText}>{getInitials(firstName)}</Text>
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.dateLabel}>{todayLabel}</Text>
-            <Text
-              numberOfLines={1}
-              style={[styles.greetingTitle, { fontFamily: getNurseFont(lang, "extrabold") }]}
+              style={StyleSheet.absoluteFill}
+              pointerEvents="none"
             >
-              {getTimeGreeting(lang)}, {firstName}
-            </Text>
-          </View>
-        </View>
+              <Defs>
+                <LinearGradient id="nurseTodayHeroGrad" x1="0" y1="0" x2="1" y2="1">
+                  <Stop offset="0" stopColor="#3F1FA8" />
+                  <Stop offset="1" stopColor="#6D42E8" />
+                </LinearGradient>
+              </Defs>
+              <Rect
+                x="0"
+                y="0"
+                width={heroSize.width}
+                height={heroSize.height}
+                fill="url(#nurseTodayHeroGrad)"
+              />
+            </Svg>
+          )}
 
-        <Text style={styles.visitsLeftText}>{visitsLeftText}</Text>
+          <Text style={styles.visitsLeftText}>{visitsLeftText}</Text>
 
         {/* White NEXT VISIT · TODAY card inside header */}
         <View style={styles.nextCard}>
@@ -621,9 +582,7 @@ export default function TodayScreen({
                   <View style={{ gap: 10 }}>
                     {dayVisits.map((v) => {
                       const clock = formatClockParts(v.visit_time);
-                      const st = (v.status || "").toUpperCase();
-                      const isConfirmed =
-                        st === "CONFIRMED" || st === "PATIENT_ACCEPTED" || st === "IN_PROGRESS";
+                      const isConfirmed = isVisitConfirmedForNurse(v);
                       return (
                         <TouchableOpacity
                           key={v.id}
@@ -677,6 +636,7 @@ export default function TodayScreen({
         )}
       </View>
     </ScrollView>
+    </View>
   );
 }
 

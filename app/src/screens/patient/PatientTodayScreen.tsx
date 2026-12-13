@@ -443,7 +443,7 @@ export default function PatientTodayScreen({
   const totalAlertBadgeCount = unreadAlertsCount || homeAlerts.length;
   const hasUnreadMenu = unreadMessagesCount > 0 || totalAlertBadgeCount > 0 || unreadSupportCount > 0;
 
-  const assignedNurseName = patientMe?.assigned_nurse_name || heroVisit?.nurse_name || "";
+  const assignedNurseName = upcomingVisit?.nurse_name || patientMe?.assigned_nurse_name || heroVisit?.nurse_name || "";
   const doctorName = patientMe?.treating_doctor_name || latestPlan?.approved_by_name || "";
 
   const lastVisitHasReview = Boolean(

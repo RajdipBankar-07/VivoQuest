@@ -13,7 +13,9 @@ from app.models import (
     CoverRequest,
     FamilyConsent,
     Notification,
+    NurseMessage,
     NurseProfile,
+    NurseThread,
     Patient,
     PatientLocation,
     Role,
@@ -115,6 +117,35 @@ def get_reschedule_eligibility(
     return True, None
 
 
+COVER_TRAVEL_BUFFER_MINUTES = 60
+
+NEARBY_METRO_CLUSTERS: list[set[str]] = [
+    {
+        "mumbai", "bhayandar", "bhayander", "mira road", "mira-bhayandar", "mira bhayandar",
+        "thane", "navi mumbai", "vasai", "virar", "kalyan", "dombivli", "bhiwandi",
+        "panvel", "ulhasnagar", "badlapur", "ambernath", "palghar", "boisar",
+    },
+    {"pune", "pimpri", "chinchwad", "pimpri-chinchwad", "hinjewadi", "wakad", "hadapsar", "kothrud"},
+    {"bengaluru", "bangalore", "whitefield", "electronic city", "yelahanka"},
+    {"delhi", "new delhi", "noida", "gurgaon", "gurugram", "faridabad", "ghaziabad"},
+]
+
+
+def _cities_are_nearby(city_a: str, city_b: str) -> bool:
+    a = (city_a or "").strip().lower()
+    b = (city_b or "").strip().lower()
+    if not a or not b:
+        return True
+    if a == b:
+        return True
+    if a in b or b in a:
+        return True
+    for cluster in NEARBY_METRO_CLUSTERS:
+        if a in cluster and b in cluster:
+            return True
+    return False
+
+
 def get_cover_candidates(
     db: Session,
     visit: Visit,
@@ -155,9 +186,15 @@ def get_cover_candidates(
     req_prof = profiles_by_nid.get(requesting_nurse_id)
     req_org = ((req_prof.organization_id if req_prof else "default") or "default").strip().lower()
 
-    s_utc, _, e_buf_utc = compute_visit_window_utc(
-        visit.visit_date, visit.visit_time, getattr(visit, "duration_minutes", 60)
-    )
+    try:
+        s_utc, _, e_buf_utc = compute_visit_window_utc(
+            visit.visit_date,
+            visit.visit_time,
+            getattr(visit, "duration_minutes", 60),
+            buffer_minutes=COVER_TRAVEL_BUFFER_MINUTES,
+        )
+    except ValueError:
+        return []
 
     eligible: list[tuple[tuple, dict]] = []
     for cand in all_nurses:
@@ -172,14 +209,22 @@ def get_cover_candidates(
         if cand_org != req_org:
             continue
 
-        cand_city = ((prof.city if prof else "Mumbai") or "Mumbai").strip().lower()
-        if pat_city and cand_city != pat_city:
-            continue
+        cand_city_raw = ((prof.city if prof else "Mumbai") or "Mumbai").strip()
+        cand_city = cand_city_raw.lower()
+        dist_km: float | None = None
+        if pat_loc and prof and prof.home_lat is not None and prof.home_lng is not None:
+            dist_km = round(_haversine_km(pat_loc.home_lat, pat_loc.home_lng, prof.home_lat, prof.home_lng), 2)
 
+        if pat_city and not _cities_are_nearby(pat_city, cand_city):
+            if dist_km is None or dist_km > 50.0:
+                continue
+
+        city_match_rank = 0 if (not pat_city or cand_city == pat_city) else 1
+        zone_match_rank = 0
         if pat_zone and prof and prof.service_zones:
             zones_lower = {z.strip().lower() for z in prof.service_zones if z.strip()}
             if zones_lower and pat_zone not in zones_lower:
-                continue
+                zone_match_rank = 1
 
         # Nurse without skills data is general-only and never listed for specialised templates
         if not prof or not prof.skills:
@@ -205,7 +250,14 @@ def get_cover_candidates(
         if visits_that_day >= max_per_day:
             continue
 
-        cv, cr = find_nurse_conflict(db, cand.id, s_utc, e_buf_utc, exclude_visit_id=visit.id)
+        cv, cr = find_nurse_conflict(
+            db,
+            cand.id,
+            s_utc,
+            e_buf_utc,
+            exclude_visit_id=visit.id,
+            buffer_minutes=COVER_TRAVEL_BUFFER_MINUTES,
+        )
         if cv or cr:
             continue
         cu = find_nurse_unavailability_conflict(db, cand.id, s_utc, e_buf_utc)
@@ -222,21 +274,95 @@ def get_cover_candidates(
             .first()
             is not None
         )
-        dist_km: float | None = None
-        if pat_loc and prof and prof.home_lat is not None and prof.home_lng is not None:
-            dist_km = round(_haversine_km(pat_loc.home_lat, pat_loc.home_lng, prof.home_lat, prof.home_lng), 2)
 
         lang_bonus = 0
         if pat_lang != "en" and prof and prof.languages:
             langs_lower = {l.strip().lower() for l in prof.languages}
             lang_bonus = 0 if pat_lang.lower() in langs_lower else 1
 
-        area = (prof.service_zones[0] if prof and prof.service_zones else (prof.city if prof else "Mumbai"))
+        area = (prof.service_zones[0] if prof and prof.service_zones else cand_city_raw)
         display_name = (cand.full_name or "").strip() or "Nurse"
         first_name = display_name.split()[0]
         shared_phone = prof.work_phone if (prof and prof.work_phone) else None
+        cand_langs = [str(l).strip() for l in (prof.languages or []) if str(l).strip()] if prof else []
+
+        # Compute free window around the visit on that day
+        day_visits = (
+            db.query(Visit)
+            .filter(
+                Visit.nurse_id == cand.id,
+                Visit.visit_date == visit.visit_date,
+                Visit.status.notin_(TERMINAL_VISIT_STATUSES),
+                Visit.id != visit.id,
+            )
+            .all()
+        )
+        free_start_min = 8 * 60
+        free_end_min = 20 * 60
+        target_start_min = s_utc.astimezone(IST).hour * 60 + s_utc.astimezone(IST).minute
+        target_end_min = target_start_min + getattr(visit, "duration_minutes", 60)
+
+        # Check nurse's weekly free times if configured
+        raw_avail = getattr(prof, "weekly_availability_json", None) if prof else None
+        if raw_avail and raw_avail.strip() not in ("", "{}"):
+            try:
+                import json as _json
+                avail_map = _json.loads(raw_avail)
+                if isinstance(avail_map, dict) and avail_map:
+                    wd_keys = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+                    wd_key = wd_keys[s_utc.astimezone(IST).weekday()]
+                    day_cfg = avail_map.get(wd_key)
+                    if isinstance(day_cfg, dict):
+                        if not day_cfg.get("enabled", True):
+                            continue
+                        def _parse_hhmm(t_s: str | None) -> int | None:
+                            if not t_s:
+                                return None
+                            import re as _re
+                            m = _re.match(r"^\s*(\d{1,2}):(\d{2})\s*(AM|PM)?\s*$", str(t_s).upper())
+                            if not m:
+                                return None
+                            h, mn, ap = int(m.group(1)), int(m.group(2)), m.group(3)
+                            if ap == "PM" and h < 12:
+                                h += 12
+                            elif ap == "AM" and h == 12:
+                                h = 0
+                            return h * 60 + mn
+                        a_start = _parse_hhmm(day_cfg.get("start"))
+                        a_end = _parse_hhmm(day_cfg.get("end"))
+                        if a_start is not None:
+                            free_start_min = max(free_start_min, a_start)
+                        if a_end is not None:
+                            free_end_min = min(free_end_min, a_end)
+                        if target_start_min < free_start_min or target_end_min > free_end_min:
+                            continue
+            except Exception:
+                pass
+        for dv in day_visits:
+            try:
+                ds, de, _ = compute_visit_window_utc(dv.visit_date, dv.visit_time, getattr(dv, "duration_minutes", 60))
+            except ValueError:
+                continue
+            ds_loc = ds.astimezone(IST)
+            de_loc = de.astimezone(IST)
+            ds_m = ds_loc.hour * 60 + ds_loc.minute
+            de_m = de_loc.hour * 60 + de_loc.minute
+            if de_m <= target_start_min and de_m > free_start_min:
+                free_start_min = de_m
+            if ds_m >= target_end_min and ds_m < free_end_min:
+                free_end_min = ds_m
+        def _fmt_min(m: int) -> str:
+            h24 = (m // 60) % 24
+            mn = m % 60
+            ap = "PM" if h24 >= 12 else "AM"
+            h12 = h24 % 12 or 12
+            return f"{h12}:{mn:02d} {ap}"
+        free_window = f"Free {_fmt_min(free_start_min)} – {_fmt_min(free_end_min)}"
+        free_minutes = max(0, free_end_min - free_start_min)
 
         rank_key = (
+            city_match_rank,
+            zone_match_rank,
             0 if already_visited else 1,
             lang_bonus,
             dist_km if dist_km is not None else 999999.0,
@@ -252,9 +378,13 @@ def get_cover_candidates(
                     "display_name": display_name,
                     "phone": shared_phone,
                     "can_message": True,
+                    "city": cand_city_raw,
                     "area": area,
                     "distance_km": dist_km,
                     "skills": sorted(cand_skills),
+                    "languages": cand_langs,
+                    "free_window": free_window,
+                    "free_minutes": free_minutes,
                     "todays_load": visits_that_day,
                 },
             )
@@ -284,6 +414,19 @@ def expire_stale_cover_requests(db: Session) -> int:
                 text=f"Your cover request for visit #{req.visit_id} ({v_label}) expired. Please choose another nurse or contact support.",
             )
         )
+        notify_admins(
+            db,
+            f"FYI: Cover request #{req.id} for Visit #{req.visit_id} ({v_label}) expired after 1 hour.",
+        )
+        th = db.query(NurseThread).filter(NurseThread.cover_request_id == req.id).first()
+        if th:
+            db.add(
+                NurseMessage(
+                    thread_id=th.id,
+                    sender_id=req.from_nurse,
+                    text="Cover request expired.",
+                )
+            )
         count += 1
     if count:
         db.commit()

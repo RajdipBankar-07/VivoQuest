@@ -1,75 +1,144 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Modal,
+  Platform,
   RefreshControl,
   ScrollView,
+  Switch,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { CalendarOff, ChevronLeft, Info } from "lucide-react-native";
+import { Calendar, ChevronLeft, ChevronRight, Info } from "lucide-react-native";
 import {
+  CheckinInputMethod,
   createNurseUnavailability,
+  fetchNurseProfile,
+  fetchNurseUnavailability,
   fetchNurseVisits,
   NurseUnavailabilityType,
   NurseVisit,
+  patchNurseProfile,
   VisitCoverOptions,
+  WeeklyAvailabilityMap,
 } from "../../api";
 import { CannotAttendSheet } from "../../components/nurse/CannotAttendSheet";
-import { ErrorState } from "../../components/States";
-import { NurseSyncPill } from "../../components/nurse/NurseSyncPill";
+import { NurseSubScreenHeader } from "../../components/nurse/NurseSubScreenHeader";
+import { VoiceLangChoice, VoiceNoteInput } from "../../components/VoiceNoteInput";
 import { AppLang, getNurseStr } from "../../i18n";
-import { getNurseFont, nurseTheme } from "../../theme";
-import { isVisitActiveForNurse } from "../../utils/nurseAccess";
+import { nurseTheme } from "../../theme";
 
-interface LocalLeaveRequest {
+interface LeaveRequestItem {
   id: number;
-  start_date: string;
-  end_date: string;
+  startDate: string;
+  endDate: string;
   type: NurseUnavailabilityType | string;
   reason: string;
   status: string;
-  affected_visits: number;
-  created_at: string;
+  createdAt: string;
 }
 
-const LEAVE_TYPES: { key: NurseUnavailabilityType; labelKey: "leaveTypeLeave" | "reasonSick" | "reasonEmergency" | "reasonOther" }[] = [
-  { key: "LEAVE", labelKey: "leaveTypeLeave" },
-  { key: "SICK", labelKey: "reasonSick" },
-  { key: "EMERGENCY", labelKey: "reasonEmergency" },
-  { key: "OTHER", labelKey: "reasonOther" },
+const LEAVE_TYPES: Array<{ key: NurseUnavailabilityType; label: string }> = [
+  { key: "LEAVE", label: "Leave" },
+  { key: "SICK", label: "Sick" },
+  { key: "EMERGENCY", label: "Emergency" },
+  { key: "OTHER", label: "Other" },
 ];
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+const WEEKDAYS: Array<{ key: keyof WeeklyAvailabilityMap; label: string }> = [
+  { key: "mon", label: "Mon" },
+  { key: "tue", label: "Tue" },
+  { key: "wed", label: "Wed" },
+  { key: "thu", label: "Thu" },
+  { key: "fri", label: "Fri" },
+  { key: "sat", label: "Sat" },
+  { key: "sun", label: "Sun" },
+];
+
+const DEFAULT_WEEKLY: WeeklyAvailabilityMap = {
+  mon: { enabled: true, start: "8:00 AM", end: "5:00 PM" },
+  tue: { enabled: true, start: "8:00 AM", end: "5:00 PM" },
+  wed: { enabled: true, start: "8:00 AM", end: "5:00 PM" },
+  thu: { enabled: true, start: "8:00 AM", end: "5:00 PM" },
+  fri: { enabled: true, start: "8:00 AM", end: "5:00 PM" },
+  sat: { enabled: false, start: "8:00 AM", end: "5:00 PM" },
+  sun: { enabled: false, start: "8:00 AM", end: "5:00 PM" },
+};
+
+const TIME_SLOTS = [
+  "6:00 AM",
+  "7:00 AM",
+  "8:00 AM",
+  "9:00 AM",
+  "10:00 AM",
+  "11:00 AM",
+  "12:00 PM",
+  "1:00 PM",
+  "2:00 PM",
+  "3:00 PM",
+  "4:00 PM",
+  "5:00 PM",
+  "6:00 PM",
+  "7:00 PM",
+  "8:00 PM",
+  "9:00 PM",
+  "10:00 PM",
+];
+
+function todayYmd(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
-function isValidDateStr(s: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(s.trim());
+function formatFriendlyYmd(ymd: string): string {
+  const parts = ymd.split("-");
+  if (parts.length !== 3) return ymd;
+  const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  if (Number.isNaN(d.getTime())) return ymd;
+  const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()];
+  const mo = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()];
+  return `${wd} ${d.getDate()} ${mo}`;
+}
+
+function buildCalendarDays(year: number, month: number): Array<string | null> {
+  const firstDay = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const cells: Array<string | null> = [];
+  for (let i = 0; i < firstDay; i++) cells.push(null);
+  for (let d = 1; d <= daysInMonth; d++) {
+    cells.push(`${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`);
+  }
+  return cells;
 }
 
 export default function NurseLeaveScreen({
   token,
-  userId,
   lang,
   onBack,
-  onSubmitted,
 }: {
   token: string;
   userId: number;
   lang: AppLang;
   onBack: () => void;
-  onSubmitted?: () => void;
 }) {
-  const storageKey = `vq_nurse_unavailability_${userId}`;
-  const [startDate, setStartDate] = useState(todayIso);
-  const [endDate, setEndDate] = useState(todayIso);
+  const [startDate, setStartDate] = useState(todayYmd());
+  const [endDate, setEndDate] = useState(todayYmd());
   const [leaveType, setLeaveType] = useState<NurseUnavailabilityType>("LEAVE");
   const [reason, setReason] = useState("");
+  const [reasonInputMethod, setReasonInputMethod] = useState<CheckinInputMethod>("TYPED");
+  const [reasonOrigLang, setReasonOrigLang] = useState<VoiceLangChoice>(
+    lang === "mr" || lang === "hi" ? lang : "en"
+  );
+
+  const [weeklyAvail, setWeeklyAvail] = useState<WeeklyAvailabilityMap>(DEFAULT_WEEKLY);
+  const [savingAvail, setSavingAvail] = useState(false);
+
   const [visits, setVisits] = useState<NurseVisit[]>([]);
-  const [requests, setRequests] = useState<LocalLeaveRequest[]>([]);
+  const [requests, setRequests] = useState<LeaveRequestItem[]>([]);
   const [affectedOptions, setAffectedOptions] = useState<VisitCoverOptions[]>([]);
   const [activeSheetOpts, setActiveSheetOpts] = useState<VisitCoverOptions | null>(null);
   const [busy, setBusy] = useState(false);
@@ -77,501 +146,784 @@ export default function NurseLeaveScreen({
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
 
+  // Calendar picker modal
+  const [calendarTarget, setCalendarTarget] = useState<"start" | "end" | null>(null);
+  const now = new Date();
+  const [calYear, setCalYear] = useState(now.getFullYear());
+  const [calMonth, setCalMonth] = useState(now.getMonth());
+
+  // Time range modal
+  const [editingDay, setEditingDay] = useState<keyof WeeklyAvailabilityMap | null>(null);
+  const [tempStart, setTempStart] = useState("8:00 AM");
+  const [tempEnd, setTempEnd] = useState("5:00 PM");
+
   const loadData = useCallback(
     async (isRefresh = false) => {
       if (isRefresh) setRefreshing(true);
       try {
-        const [vList, stored] = await Promise.all([
-          fetchNurseVisits(token).catch(() => [] as NurseVisit[]),
-          AsyncStorage.getItem(storageKey).catch(() => null),
+        const [vList, unavailRes, prof] = await Promise.all([
+          fetchNurseVisits(token).catch(() => []),
+          fetchNurseUnavailability(token).catch(() => ({ items: [] })),
+          fetchNurseProfile(token).catch(() => null),
         ]);
         setVisits(vList);
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) setRequests(parsed);
+        setRequests(
+          (unavailRes.items || []).map((r) => ({
+            id: r.id,
+            startDate: (r.start_at || "").slice(0, 10),
+            endDate: (r.end_at || "").slice(0, 10),
+            type: r.type,
+            reason: r.reason,
+            status: r.status,
+            createdAt: r.created_at || "",
+          }))
+        );
+        if (prof?.weekly_availability) {
+          setWeeklyAvail(prof.weekly_availability);
         }
       } finally {
-        setRefreshing(false);
+        if (isRefresh) setRefreshing(false);
       }
     },
-    [token, storageKey]
+    [token]
   );
 
   useEffect(() => {
-    loadData(false);
+    loadData();
   }, [loadData]);
 
-  const overlappingCount = useMemo(() => {
+  const overlappingVisits = useMemo(() => {
     const s = startDate.trim();
-    const e = endDate.trim();
-    if (!isValidDateStr(s) || !isValidDateStr(e) || s > e) return 0;
-    return visits.filter(
-      (v) => isVisitActiveForNurse(v) && v.visit_date >= s && v.visit_date <= e
-    ).length;
+    const e = endDate.trim() || s;
+    if (!s) return [];
+    return visits.filter((v) => {
+      if (v.status === "COMPLETED" || v.status === "CANCELLED") return false;
+      const d = (v.visit_date || "").slice(0, 10);
+      return d >= s && d <= e;
+    });
   }, [visits, startDate, endDate]);
+
+  async function saveWeeklyAvailability(next: WeeklyAvailabilityMap) {
+    setWeeklyAvail(next);
+    setSavingAvail(true);
+    try {
+      await patchNurseProfile(token, { weekly_availability: next });
+    } catch {
+      // keep optimistic UI; user can retry
+    } finally {
+      setSavingAvail(false);
+    }
+  }
 
   async function handleSubmit() {
     if (busy) return;
-    setError("");
-    setSuccessMsg("");
     const s = startDate.trim();
-    const e = endDate.trim();
-    if (!isValidDateStr(s) || !isValidDateStr(e)) {
-      setError("Please enter valid dates in YYYY-MM-DD format.");
-      return;
-    }
-    if (s > e) {
+    const e = (endDate || startDate).trim();
+    if (e < s) {
       setError("End date must be on or after start date.");
       return;
     }
-
     setBusy(true);
+    setError("");
+    setSuccessMsg("");
     try {
-      const startAt = `${s}T00:00:00`;
-      const endAt = `${e}T23:59:59`;
       const res = await createNurseUnavailability(token, {
-        start_at: startAt,
-        end_at: endAt,
+        start_at: `${s}T00:00:00Z`,
+        end_at: `${e}T23:59:59Z`,
         type: leaveType,
         reason: reason.trim(),
       });
-      const affectedList = Array.isArray(res.affected_visits) ? res.affected_visits : [];
-      setAffectedOptions(affectedList);
-      const item: LocalLeaveRequest = {
-        id: res.id,
-        start_date: s,
-        end_date: e,
-        type: res.type || leaveType,
-        reason: reason.trim(),
-        status: res.status || "REQUESTED",
-        affected_visits: affectedList.length || overlappingCount,
-        created_at: new Date().toISOString(),
-      };
-      const nextList = [item, ...requests];
-      setRequests(nextList);
-      await AsyncStorage.setItem(storageKey, JSON.stringify(nextList));
+      setAffectedOptions(res.affected_visits || []);
       setReason("");
-      setSuccessMsg(getNurseStr(lang, "leaveSubmitted"));
-      loadData(false);
-      onSubmitted?.();
+      setSuccessMsg("Leave request submitted.");
+      await loadData();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Could not submit leave request");
+      setError(err instanceof Error ? err.message : "Could not submit leave request.");
     } finally {
       setBusy(false);
     }
   }
 
-  function statusBadge(status: string): { label: string; bg: string; fg: string } {
-    const u = status.toUpperCase();
-    if (u === "APPROVED") {
-      return {
-        label: getNurseStr(lang, "statusApproved"),
-        bg: nurseTheme.colors.okBg,
-        fg: nurseTheme.colors.okText,
-      };
+  function statusBadgeStyle(status: string): { label: string; bg: string; fg: string } {
+    const u = (status || "").toUpperCase();
+    if (u.includes("APPROVED") || u.includes("AUTO")) {
+      return { label: "Approved", bg: "#DCFCE7", fg: "#166534" };
     }
-    if (u === "REJECTED") {
-      return {
-        label: getNurseStr(lang, "statusRejected"),
-        bg: nurseTheme.colors.badBg,
-        fg: nurseTheme.colors.badText,
-      };
+    if (u.includes("REJECT")) {
+      return { label: "Rejected", bg: "#FEE2E2", fg: "#991B1B" };
     }
-    return {
-      label: getNurseStr(lang, "statusRequested"),
-      bg: nurseTheme.colors.warnBg,
-      fg: nurseTheme.colors.warnText,
-    };
+    return { label: "Pending", bg: "#FEF3C7", fg: "#92400E" };
   }
 
+  const monthLabel = new Date(calYear, calMonth, 1).toLocaleDateString("en-US", {
+    month: "long",
+    year: "numeric",
+  });
+  const calDays = buildCalendarDays(calYear, calMonth);
+
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: nurseTheme.colors.background }}
-      contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => loadData(true)} />}
-    >
-      <NurseSyncPill lang={lang} />
+    <View style={{ flex: 1, backgroundColor: nurseTheme.colors.background }}>
+      <NurseSubScreenHeader title="Leave and availability" onBack={onBack} />
 
-      <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 16 }}>
-        <TouchableOpacity
-          onPress={onBack}
-          accessibilityLabel="Back"
-          style={{
-            width: 48,
-            height: 48,
-            borderRadius: 16,
-            backgroundColor: nurseTheme.colors.surface,
-            borderWidth: 1,
-            borderColor: nurseTheme.colors.line,
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          <ChevronLeft size={22} color={nurseTheme.colors.ink} />
-        </TouchableOpacity>
-        <Text
-          style={{
-            flex: 1,
-            textAlign: "center",
-            marginRight: 48,
-            fontSize: 19,
-            fontFamily: getNurseFont(lang, "bold"),
-            fontWeight: "700",
-            color: nurseTheme.colors.ink,
-          }}
-        >
-          {getNurseStr(lang, "leaveAndAvailability")}
-        </Text>
-      </View>
-
-      {/* Plain 48h rule note */}
-      <View
-        style={{
-          backgroundColor: nurseTheme.colors.lavender,
-          borderRadius: nurseTheme.radii.card,
-          padding: 14,
-          flexDirection: "row",
-          alignItems: "flex-start",
-          gap: 10,
-          marginBottom: 14,
-        }}
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 14 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => loadData(true)} />}
       >
-        <Info size={18} color={nurseTheme.colors.primary} style={{ marginTop: 2 }} />
-        <Text
-          style={{
-            flex: 1,
-            fontSize: 13.5,
-            fontFamily: getNurseFont(lang, "medium"),
-            color: nurseTheme.colors.primary,
-            lineHeight: 19,
-          }}
-        >
-          {getNurseStr(lang, "leave48hNote")}
-        </Text>
-      </View>
-
-      {error ? <ErrorState message={error} onRetry={() => setError("")} /> : null}
-
-      {successMsg ? (
+        {/* 48h rule banner */}
         <View
           style={{
-            backgroundColor: nurseTheme.colors.okBg,
-            borderRadius: nurseTheme.radii.control,
-            padding: 12,
-            marginBottom: 12,
-          }}
-        >
-          <Text style={{ fontSize: 14, fontWeight: "700", color: nurseTheme.colors.okText }}>
-            {successMsg}
-          </Text>
-        </View>
-      ) : null}
-
-      {/* Request form */}
-      <View
-        style={{
-          backgroundColor: nurseTheme.colors.surface,
-          borderRadius: nurseTheme.radii.card,
-          borderWidth: 1,
-          borderColor: nurseTheme.colors.line,
-          padding: 16,
-          marginBottom: 18,
-          ...nurseTheme.shadow.card,
-        }}
-      >
-        <Text style={{ fontSize: 14, fontWeight: "700", color: nurseTheme.colors.ink, marginBottom: 6 }}>
-          {getNurseStr(lang, "startDate")}
-        </Text>
-        <TextInput
-          value={startDate}
-          onChangeText={setStartDate}
-          editable={!busy}
-          placeholder="YYYY-MM-DD"
-          placeholderTextColor={nurseTheme.colors.muted}
-          style={{
-            minHeight: 48,
-            borderWidth: 1,
-            borderColor: nurseTheme.colors.line,
-            borderRadius: nurseTheme.radii.control,
-            paddingHorizontal: 14,
-            fontSize: 15,
-            color: nurseTheme.colors.ink,
-            marginBottom: 12,
-          }}
-        />
-
-        <Text style={{ fontSize: 14, fontWeight: "700", color: nurseTheme.colors.ink, marginBottom: 6 }}>
-          {getNurseStr(lang, "endDate")}
-        </Text>
-        <TextInput
-          value={endDate}
-          onChangeText={setEndDate}
-          editable={!busy}
-          placeholder="YYYY-MM-DD"
-          placeholderTextColor={nurseTheme.colors.muted}
-          style={{
-            minHeight: 48,
-            borderWidth: 1,
-            borderColor: nurseTheme.colors.line,
-            borderRadius: nurseTheme.radii.control,
-            paddingHorizontal: 14,
-            fontSize: 15,
-            color: nurseTheme.colors.ink,
-            marginBottom: 12,
-          }}
-        />
-
-        <Text style={{ fontSize: 14, fontWeight: "700", color: nurseTheme.colors.ink, marginBottom: 8 }}>
-          {getNurseStr(lang, "leaveType")}
-        </Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
-          {LEAVE_TYPES.map((t) => {
-            const active = leaveType === t.key;
-            return (
-              <TouchableOpacity
-                key={t.key}
-                disabled={busy}
-                onPress={() => setLeaveType(t.key)}
-                style={{
-                  minHeight: 48,
-                  paddingHorizontal: 14,
-                  borderRadius: 999,
-                  borderWidth: 1,
-                  borderColor: active ? nurseTheme.colors.primary : nurseTheme.colors.line,
-                  backgroundColor: active ? nurseTheme.colors.lavender : "#FFFFFF",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Text
-                  style={{
-                    fontSize: 14,
-                    fontWeight: active ? "700" : "600",
-                    color: active ? nurseTheme.colors.primary : nurseTheme.colors.ink,
-                  }}
-                >
-                  {getNurseStr(lang, t.labelKey)}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        <Text style={{ fontSize: 14, fontWeight: "700", color: nurseTheme.colors.ink, marginBottom: 6 }}>
-          {getNurseStr(lang, "leaveReason")}
-        </Text>
-        <TextInput
-          value={reason}
-          onChangeText={setReason}
-          editable={!busy}
-          placeholder={getNurseStr(lang, "noteOptional")}
-          placeholderTextColor={nurseTheme.colors.muted}
-          multiline
-          style={{
-            minHeight: 72,
-            borderWidth: 1,
-            borderColor: nurseTheme.colors.line,
-            borderRadius: nurseTheme.radii.control,
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-            fontSize: 15,
-            color: nurseTheme.colors.ink,
-            textAlignVertical: "top",
-            marginBottom: 12,
-          }}
-        />
-
-        {/* Affected visits preview */}
-        <View
-          style={{
-            backgroundColor: overlappingCount > 0 ? nurseTheme.colors.warnBg : nurseTheme.colors.background,
-            borderRadius: 12,
-            padding: 12,
-            marginBottom: 14,
-          }}
-        >
-          <Text
-            style={{
-              fontSize: 13.5,
-              fontWeight: "600",
-              color: overlappingCount > 0 ? nurseTheme.colors.warnText : nurseTheme.colors.muted,
-            }}
-          >
-            {overlappingCount > 0
-              ? getNurseStr(lang, "affectedVisitsPreview", { count: overlappingCount })
-              : getNurseStr(lang, "affectedVisitsZero")}
-          </Text>
-        </View>
-
-        <TouchableOpacity
-          disabled={busy}
-          onPress={handleSubmit}
-          style={{
-            backgroundColor: nurseTheme.colors.primary,
-            borderRadius: nurseTheme.radii.control,
-            minHeight: 48,
+            backgroundColor: nurseTheme.colors.lavender,
+            borderRadius: nurseTheme.radii.card,
+            padding: 14,
             flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-            opacity: busy ? 0.65 : 1,
+            alignItems: "flex-start",
+            gap: 10,
           }}
         >
-          {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
-          <Text style={{ fontSize: 16, fontWeight: "700", color: "#FFFFFF" }}>
-            {getNurseStr(lang, "submitLeaveRequest")}
+          <Info size={18} color={nurseTheme.colors.primary} style={{ marginTop: 2 }} />
+          <Text style={{ flex: 1, fontSize: 13.5, color: nurseTheme.colors.primary, lineHeight: 19 }}>
+            Visits within 48 hours are reassigned immediately; later ones after admin approval.
           </Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Affected visits returned by server after submit */}
-      {affectedOptions.length > 0 ? (
-        <View style={{ marginBottom: 18, gap: 10 }}>
-          <Text
-            style={{
-              fontSize: 17,
-              fontFamily: getNurseFont(lang, "bold"),
-              fontWeight: "700",
-              color: nurseTheme.colors.ink,
-            }}
-          >
-            {getNurseStr(lang, "affectedVisitsPreview", { count: affectedOptions.length })}
-          </Text>
-          {affectedOptions.map((opt) => (
-            <View
-              key={opt.visit_id}
-              style={{
-                backgroundColor: nurseTheme.colors.surface,
-                borderRadius: nurseTheme.radii.card,
-                borderWidth: 1,
-                borderColor: nurseTheme.colors.line,
-                padding: 14,
-                gap: 8,
-                ...nurseTheme.shadow.card,
-              }}
-            >
-              <Text style={{ fontSize: 15.5, fontWeight: "700", color: nurseTheme.colors.ink }}>
-                {opt.visit_date} · {opt.visit_time}
-              </Text>
-              <TouchableOpacity
-                onPress={() => setActiveSheetOpts(opt)}
-                style={{
-                  minHeight: 48,
-                  borderRadius: nurseTheme.radii.control,
-                  backgroundColor: nurseTheme.colors.primary,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Text style={{ fontSize: 14.5, fontWeight: "700", color: "#FFFFFF" }}>
-                  {getNurseStr(lang, "findCoverNurse")} / {getNurseStr(lang, "moveToAnotherDay")}
-                </Text>
-              </TouchableOpacity>
-            </View>
-          ))}
         </View>
-      ) : null}
 
-      {/* My requests list */}
-      <Text
-        style={{
-          fontSize: 18,
-          fontFamily: getNurseFont(lang, "bold"),
-          fontWeight: "700",
-          color: nurseTheme.colors.ink,
-          marginBottom: 10,
-        }}
-      >
-        {getNurseStr(lang, "myLeaveRequests")}
-      </Text>
+        {error ? (
+          <View style={{ backgroundColor: nurseTheme.colors.badBg, borderRadius: 12, padding: 12 }}>
+            <Text style={{ fontSize: 14, fontWeight: "700", color: nurseTheme.colors.badText }}>
+              {error}
+            </Text>
+          </View>
+        ) : null}
+        {successMsg ? (
+          <View style={{ backgroundColor: nurseTheme.colors.okBg, borderRadius: 12, padding: 12 }}>
+            <Text style={{ fontSize: 14, fontWeight: "700", color: nurseTheme.colors.okText }}>
+              {successMsg}
+            </Text>
+          </View>
+        ) : null}
 
-      {requests.length === 0 ? (
+        {/* Plan leave card */}
         <View
           style={{
             backgroundColor: nurseTheme.colors.surface,
             borderRadius: nurseTheme.radii.card,
             borderWidth: 1,
             borderColor: nurseTheme.colors.line,
-            padding: 20,
-            alignItems: "center",
-            gap: 8,
+            padding: 16,
+            gap: 12,
+            ...nurseTheme.shadow.card,
           }}
         >
-          <CalendarOff size={24} color={nurseTheme.colors.muted} />
-          <Text style={{ fontSize: 14.5, color: nurseTheme.colors.muted, textAlign: "center" }}>
-            {getNurseStr(lang, "noLeaveRequests")}
+          <Text style={{ fontSize: 17, fontWeight: "800", color: nurseTheme.colors.ink }}>
+            Plan leave
           </Text>
-        </View>
-      ) : (
-        requests.map((req) => {
-          const badge = statusBadge(req.status);
-          return (
-            <View
-              key={`${req.id}-${req.created_at}`}
+
+          <View style={{ flexDirection: "row", gap: 10 }}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: "700", color: nurseTheme.colors.muted }}>
+                Start date
+              </Text>
+              <TouchableOpacity
+                onPress={() => setCalendarTarget("start")}
+                style={{
+                  minHeight: 46,
+                  borderWidth: 1,
+                  borderColor: nurseTheme.colors.line,
+                  borderRadius: 12,
+                  paddingHorizontal: 12,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <Text style={{ fontSize: 14.5, fontWeight: "600", color: nurseTheme.colors.ink }}>
+                  {formatFriendlyYmd(startDate)}
+                </Text>
+                <Calendar size={16} color={nurseTheme.colors.primary} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: "700", color: nurseTheme.colors.muted }}>
+                End date
+              </Text>
+              <TouchableOpacity
+                onPress={() => setCalendarTarget("end")}
+                style={{
+                  minHeight: 46,
+                  borderWidth: 1,
+                  borderColor: nurseTheme.colors.line,
+                  borderRadius: 12,
+                  paddingHorizontal: 12,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <Text style={{ fontSize: 14.5, fontWeight: "600", color: nurseTheme.colors.ink }}>
+                  {formatFriendlyYmd(endDate)}
+                </Text>
+                <Calendar size={16} color={nurseTheme.colors.primary} />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={{ gap: 6 }}>
+            <Text style={{ fontSize: 12.5, fontWeight: "700", color: nurseTheme.colors.muted }}>
+              Type
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {LEAVE_TYPES.map((t) => {
+                const active = leaveType === t.key;
+                return (
+                  <TouchableOpacity
+                    key={t.key}
+                    disabled={busy}
+                    onPress={() => setLeaveType(t.key)}
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 8,
+                      borderRadius: 999,
+                      borderWidth: 1.5,
+                      borderColor: active ? nurseTheme.colors.primary : nurseTheme.colors.line,
+                      backgroundColor: active ? nurseTheme.colors.lavender : nurseTheme.colors.surface,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 14,
+                        fontWeight: active ? "700" : "600",
+                        color: active ? nurseTheme.colors.primary : nurseTheme.colors.ink,
+                      }}
+                    >
+                      {t.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+
+          <View style={{ gap: 6 }}>
+            <Text style={{ fontSize: 12.5, fontWeight: "700", color: nurseTheme.colors.muted }}>
+              Reason
+            </Text>
+            <VoiceNoteInput
+              value={reason}
+              onChangeText={setReason}
+              inputMethod={reasonInputMethod}
+              onChangeInputMethod={setReasonInputMethod}
+              originalLang={reasonOrigLang}
+              onChangeOriginalLang={setReasonOrigLang}
+              appLang={lang}
+              placeholder="Add a note (optional)"
+              accessibilityLabel="Leave reason"
+              minHeight={76}
+            />
+          </View>
+
+          <View
+            style={{
+              backgroundColor: overlappingVisits.length > 0 ? nurseTheme.colors.warnBg : nurseTheme.colors.background,
+              borderRadius: 12,
+              padding: 12,
+              gap: 4,
+            }}
+          >
+            <Text
               style={{
-                backgroundColor: nurseTheme.colors.surface,
-                borderRadius: nurseTheme.radii.card,
-                borderWidth: 1,
-                borderColor: nurseTheme.colors.line,
-                padding: 14,
-                marginBottom: 10,
-                ...nurseTheme.shadow.card,
+                fontSize: 13.5,
+                fontWeight: "600",
+                color: overlappingVisits.length > 0 ? nurseTheme.colors.warnText : nurseTheme.colors.muted,
               }}
             >
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <Text style={{ fontSize: 15.5, fontWeight: "700", color: nurseTheme.colors.ink }}>
-                  {req.start_date === req.end_date
-                    ? req.start_date
-                    : `${req.start_date} → ${req.end_date}`}
+              {overlappingVisits.length === 0
+                ? "No scheduled visits overlap these dates."
+                : `${overlappingVisits.length} scheduled visit(s) overlap these dates:`}
+            </Text>
+            {overlappingVisits.slice(0, 3).map((v) => (
+              <Text key={v.id} style={{ fontSize: 12.5, color: nurseTheme.colors.warnText }}>
+                • {formatFriendlyYmd((v.visit_date || "").slice(0, 10))} · {v.visit_time} ({v.patient_name})
+              </Text>
+            ))}
+          </View>
+
+          <TouchableOpacity
+            disabled={busy}
+            onPress={handleSubmit}
+            style={{
+              backgroundColor: nurseTheme.colors.primary,
+              borderRadius: nurseTheme.radii.control,
+              minHeight: 48,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              opacity: busy ? 0.65 : 1,
+            }}
+          >
+            {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
+            <Text style={{ fontSize: 16, fontWeight: "700", color: "#FFFFFF" }}>
+              Submit request
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Affected visits returned by server after submit */}
+        {affectedOptions.length > 0 ? (
+          <View style={{ gap: 10 }}>
+            <Text style={{ fontSize: 16, fontWeight: "800", color: nurseTheme.colors.ink }}>
+              Affected visits ({affectedOptions.length})
+            </Text>
+            {affectedOptions.map((opt) => (
+              <View
+                key={opt.visit_id}
+                style={{
+                  backgroundColor: nurseTheme.colors.surface,
+                  borderRadius: nurseTheme.radii.card,
+                  borderWidth: 1,
+                  borderColor: nurseTheme.colors.line,
+                  padding: 14,
+                  gap: 8,
+                }}
+              >
+                <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                  {opt.visit_date} · {opt.visit_time}
                 </Text>
-                <View
+                <TouchableOpacity
+                  onPress={() => setActiveSheetOpts(opt)}
                   style={{
-                    backgroundColor: badge.bg,
-                    borderRadius: 999,
-                    paddingHorizontal: 10,
-                    paddingVertical: 4,
+                    minHeight: 44,
+                    borderRadius: 12,
+                    backgroundColor: nurseTheme.colors.primary,
+                    alignItems: "center",
+                    justifyContent: "center",
                   }}
                 >
-                  <Text style={{ fontSize: 12, fontWeight: "700", color: badge.fg }}>
-                    {badge.label}
+                  <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>
+                    {getNurseStr(lang, "findCoverNurse")} / {getNurseStr(lang, "moveToAnotherDay")}
                   </Text>
-                </View>
+                </TouchableOpacity>
               </View>
-              <Text style={{ fontSize: 13.5, color: nurseTheme.colors.muted, marginTop: 4 }}>
-                {req.type}
-                {req.reason ? ` · ${req.reason}` : ""}
-              </Text>
-            </View>
-          );
-        })
-      )}
+            ))}
+          </View>
+        ) : null}
 
-      {activeSheetOpts ? (
-        <CannotAttendSheet
-          visible={Boolean(activeSheetOpts)}
-          token={token}
-          visit={
-            visits.find((v) => v.id === activeSheetOpts.visit_id) || {
-              id: activeSheetOpts.visit_id,
-              patient_id: 0,
-              patient_name: "",
-              nurse_name: "",
-              visit_date: activeSheetOpts.visit_date,
-              visit_time: activeSheetOpts.visit_time,
-              status: "PROPOSED",
-              nurse_accepted: true,
-              patient_accepted: false,
-              change_reason: "",
-            }
-          }
-          initialOptions={activeSheetOpts}
-          lang={lang}
-          onClose={() => setActiveSheetOpts(null)}
-          onRescheduled={() => loadData(false)}
-          onCoverSent={() => loadData(false)}
-          onSupportSent={() => loadData(false)}
-        />
-      ) : null}
-    </ScrollView>
+        {/* My free times each week */}
+        <View
+          style={{
+            backgroundColor: nurseTheme.colors.surface,
+            borderRadius: nurseTheme.radii.card,
+            borderWidth: 1,
+            borderColor: nurseTheme.colors.line,
+            padding: 16,
+            gap: 10,
+            ...nurseTheme.shadow.card,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+            <Text style={{ fontSize: 17, fontWeight: "800", color: nurseTheme.colors.ink }}>
+              My free times each week
+            </Text>
+            {savingAvail ? <ActivityIndicator size="small" color={nurseTheme.colors.primary} /> : null}
+          </View>
+          <Text style={{ fontSize: 13, color: nurseTheme.colors.muted }}>
+            Other nurses see these times when they look for a cover nurse.
+          </Text>
+
+          {WEEKDAYS.map((day, idx) => {
+            const slot = weeklyAvail[day.key] || { enabled: false, start: "8:00 AM", end: "5:00 PM" };
+            return (
+              <View
+                key={day.key}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  paddingVertical: 10,
+                  borderTopWidth: idx === 0 ? 0 : 1,
+                  borderTopColor: nurseTheme.colors.line,
+                  gap: 10,
+                }}
+              >
+                <Text style={{ width: 42, fontSize: 15, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                  {day.label}
+                </Text>
+                <Switch
+                  value={slot.enabled}
+                  onValueChange={(enabled) => {
+                    const next = {
+                      ...weeklyAvail,
+                      [day.key]: { ...slot, enabled },
+                    };
+                    saveWeeklyAvailability(next);
+                  }}
+                  trackColor={{ false: nurseTheme.colors.line, true: nurseTheme.colors.primary }}
+                  thumbColor="#FFFFFF"
+                />
+                <TouchableOpacity
+                  disabled={!slot.enabled}
+                  onPress={() => {
+                    setEditingDay(day.key);
+                    setTempStart(slot.start || "8:00 AM");
+                    setTempEnd(slot.end || "5:00 PM");
+                  }}
+                  style={{ flex: 1, alignItems: "flex-end" }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 14,
+                      fontWeight: "600",
+                      color: slot.enabled ? nurseTheme.colors.primary : nurseTheme.colors.muted,
+                    }}
+                  >
+                    {slot.enabled ? `${slot.start} – ${slot.end}` : "Not available"}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            );
+          })}
+        </View>
+
+        {/* My requests */}
+        <Text style={{ fontSize: 12.5, fontWeight: "800", color: nurseTheme.colors.muted, letterSpacing: 0.8 }}>
+          MY REQUESTS
+        </Text>
+        {requests.length === 0 ? (
+          <View
+            style={{
+              backgroundColor: nurseTheme.colors.surface,
+              borderRadius: nurseTheme.radii.card,
+              borderWidth: 1,
+              borderColor: nurseTheme.colors.line,
+              padding: 24,
+              alignItems: "center",
+              gap: 10,
+            }}
+          >
+            <View
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 14,
+                backgroundColor: nurseTheme.colors.lavender,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Calendar size={20} color={nurseTheme.colors.primary} />
+            </View>
+            <Text style={{ fontSize: 14.5, fontWeight: "700", color: nurseTheme.colors.ink }}>
+              No leave requests submitted yet.
+            </Text>
+          </View>
+        ) : (
+          requests.map((req) => {
+            const b = statusBadgeStyle(req.status);
+            return (
+              <View
+                key={req.id}
+                style={{
+                  backgroundColor: nurseTheme.colors.surface,
+                  borderRadius: nurseTheme.radii.card,
+                  borderWidth: 1,
+                  borderColor: nurseTheme.colors.line,
+                  padding: 14,
+                  gap: 6,
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                  <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                    {formatFriendlyYmd(req.startDate)}
+                    {req.endDate && req.endDate !== req.startDate ? ` – ${formatFriendlyYmd(req.endDate)}` : ""}
+                  </Text>
+                  <View style={{ backgroundColor: b.bg, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }}>
+                    <Text style={{ fontSize: 12, fontWeight: "700", color: b.fg }}>{b.label}</Text>
+                  </View>
+                </View>
+                <Text style={{ fontSize: 13.5, color: nurseTheme.colors.muted }}>
+                  {req.type}{req.reason ? ` · ${req.reason}` : ""}
+                </Text>
+              </View>
+            );
+          })
+        )}
+      </ScrollView>
+
+      {/* Calendar Picker Modal */}
+      <Modal
+        visible={calendarTarget !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCalendarTarget(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(15, 23, 42, 0.45)",
+            justifyContent: "center",
+            padding: 20,
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: nurseTheme.colors.surface,
+              borderRadius: 20,
+              padding: 16,
+              gap: 12,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <TouchableOpacity
+                onPress={() => {
+                  if (calMonth === 0) {
+                    setCalMonth(11);
+                    setCalYear((y) => y - 1);
+                  } else {
+                    setCalMonth((m) => m - 1);
+                  }
+                }}
+                style={{ padding: 6 }}
+              >
+                <ChevronLeft size={20} color={nurseTheme.colors.ink} />
+              </TouchableOpacity>
+              <Text style={{ fontSize: 16, fontWeight: "800", color: nurseTheme.colors.ink }}>
+                {monthLabel}
+              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  if (calMonth === 11) {
+                    setCalMonth(0);
+                    setCalYear((y) => y + 1);
+                  } else {
+                    setCalMonth((m) => m + 1);
+                  }
+                }}
+                style={{ padding: 6 }}
+              >
+                <ChevronRight size={20} color={nurseTheme.colors.ink} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ flexDirection: "row" }}>
+              {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((d) => (
+                <Text
+                  key={d}
+                  style={{
+                    flex: 1,
+                    textAlign: "center",
+                    fontSize: 12,
+                    fontWeight: "700",
+                    color: nurseTheme.colors.muted,
+                  }}
+                >
+                  {d}
+                </Text>
+              ))}
+            </View>
+
+            <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+              {calDays.map((ymd, idx) => {
+                if (!ymd) {
+                  return <View key={`empty-${idx}`} style={{ width: "14.28%", height: 40 }} />;
+                }
+                const selected = ymd === (calendarTarget === "start" ? startDate : endDate);
+                return (
+                  <TouchableOpacity
+                    key={ymd}
+                    onPress={() => {
+                      if (calendarTarget === "start") {
+                        setStartDate(ymd);
+                        if (endDate < ymd) setEndDate(ymd);
+                      } else {
+                        setEndDate(ymd);
+                      }
+                      setCalendarTarget(null);
+                    }}
+                    style={{
+                      width: "14.28%",
+                      height: 40,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderRadius: 20,
+                      backgroundColor: selected ? nurseTheme.colors.primary : "transparent",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 14,
+                        fontWeight: selected ? "800" : "500",
+                        color: selected ? "#FFFFFF" : nurseTheme.colors.ink,
+                      }}
+                    >
+                      {Number(ymd.slice(8, 10))}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <TouchableOpacity
+              onPress={() => setCalendarTarget(null)}
+              style={{
+                minHeight: 42,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: nurseTheme.colors.line,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Text style={{ fontWeight: "700", color: nurseTheme.colors.ink }}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Time Range Picker Modal */}
+      <Modal
+        visible={editingDay !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setEditingDay(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(15, 23, 42, 0.45)",
+            justifyContent: "flex-end",
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: nurseTheme.colors.surface,
+              borderTopLeftRadius: 24,
+              borderTopRightRadius: 24,
+              padding: 20,
+              gap: 12,
+              maxHeight: "75%",
+            }}
+          >
+            <Text style={{ fontSize: 18, fontWeight: "800", color: nurseTheme.colors.ink }}>
+              Edit free time ({editingDay?.toUpperCase()})
+            </Text>
+            <Text style={{ fontSize: 13, fontWeight: "700", color: nurseTheme.colors.muted }}>
+              Start time
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {TIME_SLOTS.map((t) => (
+                <TouchableOpacity
+                  key={`s-${t}`}
+                  onPress={() => setTempStart(t)}
+                  style={{
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 999,
+                    borderWidth: 1,
+                    borderColor: tempStart === t ? nurseTheme.colors.primary : nurseTheme.colors.line,
+                    backgroundColor: tempStart === t ? nurseTheme.colors.lavender : nurseTheme.colors.surface,
+                  }}
+                >
+                  <Text style={{ fontWeight: "700", color: tempStart === t ? nurseTheme.colors.primary : nurseTheme.colors.ink }}>
+                    {t}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            <Text style={{ fontSize: 13, fontWeight: "700", color: nurseTheme.colors.muted }}>
+              End time
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {TIME_SLOTS.map((t) => (
+                <TouchableOpacity
+                  key={`e-${t}`}
+                  onPress={() => setTempEnd(t)}
+                  style={{
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 999,
+                    borderWidth: 1,
+                    borderColor: tempEnd === t ? nurseTheme.colors.primary : nurseTheme.colors.line,
+                    backgroundColor: tempEnd === t ? nurseTheme.colors.lavender : nurseTheme.colors.surface,
+                  }}
+                >
+                  <Text style={{ fontWeight: "700", color: tempEnd === t ? nurseTheme.colors.primary : nurseTheme.colors.ink }}>
+                    {t}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            <View style={{ flexDirection: "row", gap: 10, marginTop: 6 }}>
+              <TouchableOpacity
+                onPress={() => setEditingDay(null)}
+                style={{
+                  flex: 1,
+                  minHeight: 46,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: nurseTheme.colors.line,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Text style={{ fontWeight: "700", color: nurseTheme.colors.ink }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  if (editingDay) {
+                    const next = {
+                      ...weeklyAvail,
+                      [editingDay]: { enabled: true, start: tempStart, end: tempEnd },
+                    };
+                    saveWeeklyAvailability(next);
+                  }
+                  setEditingDay(null);
+                }}
+                style={{
+                  flex: 1,
+                  minHeight: 46,
+                  borderRadius: 12,
+                  backgroundColor: nurseTheme.colors.primary,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Text style={{ fontWeight: "700", color: "#FFFFFF" }}>Save</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {(() => {
+        const matchedVisit = activeSheetOpts
+          ? visits.find((v) => v.id === activeSheetOpts.visit_id)
+          : undefined;
+        if (!activeSheetOpts || !matchedVisit) return null;
+        return (
+          <CannotAttendSheet
+            visible={true}
+            token={token}
+            lang={lang}
+            visit={matchedVisit}
+            initialOptions={activeSheetOpts}
+            onClose={() => setActiveSheetOpts(null)}
+            onCoverSent={() => {
+              setActiveSheetOpts(null);
+              loadData();
+            }}
+            onRescheduled={() => {
+              setActiveSheetOpts(null);
+              loadData();
+            }}
+            onSupportSent={() => {
+              setActiveSheetOpts(null);
+              loadData();
+            }}
+          />
+        );
+      })()}
+    </View>
   );
 }

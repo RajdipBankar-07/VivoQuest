@@ -1,60 +1,74 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
-import { ClipboardList, Edit3, FileText, FlaskConical } from "lucide-react-native";
+import {
+  RefreshControl,
+  ScrollView,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { ClipboardList, Search, WifiOff } from "lucide-react-native";
 import {
   ExtraTestItem,
   fetchNurseExtraTests,
+  fetchNursePatients,
   fetchNurseReports,
   fetchNurseVisits,
   NurseReportItem,
   NurseVisit,
+  sendNurseDraftWarning,
 } from "../../api";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
-import { AddExtraTestModal } from "../../components/nurse/AddExtraTestModal";
+import { getInitials } from "../../components/nurse/NurseSyncPill";
+import { NurseTopBar } from "../../components/nurse/NurseTopBar";
+import { AppLang } from "../../i18n";
 import {
-  getInitials,
-  NurseStatusPill,
-  NurseSyncPill,
-} from "../../components/nurse/NurseSyncPill";
-import { AppLang, getNurseStr } from "../../i18n";
-import { listAllVisitDrafts, VisitDraftData } from "../../storage/nurseOffline";
+  listAllVisitDrafts,
+  useNurseConnectivity,
+  VisitDraftData,
+} from "../../storage/nurseOffline";
 import { getNurseFont, nurseTheme } from "../../theme";
-import { formatFriendlyDateTime } from "../../utils/dateFormat";
+import { formatFriendlyDate, formatFriendlyDateTime } from "../../utils/dateFormat";
+import {
+  getActiveNursePatientIds,
+  wipeInactivePatientCaches,
+} from "../../utils/nurseAccess";
+import {
+  buildUnifiedNurseReports,
+  ReportLifecycleStatus,
+  UnifiedNurseReportEntry,
+} from "../../utils/nurseReportsHelper";
 
-type ReportSegment = "to_fill" | "drafts" | "submitted" | "awaiting";
-
-function timeToMinutes(timeStr: string): number {
-  const m = (timeStr || "").trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
-  if (!m) return 0;
-  let hr = Number(m[1]);
-  const mn = Number(m[2]);
-  const ampm = (m[3] || "").toUpperCase();
-  if (ampm === "AM" && hr === 12) hr = 0;
-  else if (ampm === "PM" && hr !== 12) hr += 12;
-  return hr * 60 + mn;
+function getLocalTodayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 export default function NurseReportsScreen({
   token,
   lang = "en",
+  unreadNotifs = 0,
   onOpenForm,
   onViewReport,
-  onEditReport,
+  onOpenNotifications,
 }: {
   token: string;
   lang?: AppLang;
+  unreadNotifs?: number;
   onOpenForm: (visit: NurseVisit) => void;
   onViewReport: (visit: NurseVisit) => void;
-  onEditReport: (visit: NurseVisit) => void;
+  onEditReport?: (visit: NurseVisit) => void;
+  onOpenNotifications?: () => void;
 }) {
-  const [segment, setSegment] = useState<ReportSegment>("to_fill");
+  const { isOnline } = useNurseConnectivity();
+  const [segment, setSegment] = useState<ReportLifecycleStatus>("not_started");
   const [searchQuery, setSearchQuery] = useState("");
   const [toFill, setToFill] = useState<NurseReportItem[]>([]);
   const [submitted, setSubmitted] = useState<NurseReportItem[]>([]);
-  const [awaitingTests, setAwaitingTests] = useState<ExtraTestItem[]>([]);
-  const [editingExtraTest, setEditingExtraTest] = useState<ExtraTestItem | null>(null);
   const [drafts, setDrafts] = useState<VisitDraftData[]>([]);
   const [visits, setVisits] = useState<NurseVisit[]>([]);
+  const [awaitingVisitIds, setAwaitingVisitIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -65,18 +79,52 @@ export default function NurseReportsScreen({
       else setLoading(true);
       setError("");
       try {
-        const [tf, sub, allVisits, localDrafts, awaitList] = await Promise.all([
-          fetchNurseReports(token, "to_fill", { q: searchQuery }),
-          fetchNurseReports(token, "submitted", { q: searchQuery }),
-          fetchNurseVisits(token),
-          listAllVisitDrafts(),
-          fetchNurseExtraTests(token, "awaiting").catch(() => [] as ExtraTestItem[]),
-        ]);
+        const [tf, sub, allVisits, localDrafts, awaitList, nursePatients] =
+          await Promise.all([
+            fetchNurseReports(token, "to_fill"),
+            fetchNurseReports(token, "submitted"),
+            fetchNurseVisits(token),
+            listAllVisitDrafts(),
+            fetchNurseExtraTests(token, "awaiting").catch(() => [] as ExtraTestItem[]),
+            fetchNursePatients(token).catch(() => []),
+          ]);
+
+        // 3-hour pre-removal warning for unsubmitted drafts when a patient's 24h window is closing
+        const nowMs = Date.now();
+        for (const p of nursePatients) {
+          if (!p.access_ends_at) continue;
+          const endMs = new Date(p.access_ends_at).getTime();
+          const threeHoursMs = 3 * 60 * 60 * 1000;
+          if (endMs > nowMs && endMs - nowMs <= threeHoursMs) {
+            const pDrafts = localDrafts.filter((d) => d.patientId === p.id);
+            for (const d of pDrafts) {
+              const warnedKey = `vq_draft_warned_${d.patientId}_${d.visitId}`;
+              const already = await AsyncStorage.getItem(warnedKey);
+              if (!already) {
+                const deadlineLabel = new Date(endMs).toLocaleTimeString([], {
+                  hour: "numeric",
+                  minute: "2-digit",
+                });
+                await sendNurseDraftWarning(token, d.patientId, d.visitId, deadlineLabel).catch(() => {});
+                await AsyncStorage.setItem(warnedKey, "1");
+              }
+            }
+          }
+        }
+
+        await wipeInactivePatientCaches(getActiveNursePatientIds(allVisits));
+        const refreshedDrafts = await listAllVisitDrafts();
+
+        const awaitingSet = new Set<number>();
+        for (const et of awaitList) {
+          if (et.visit_id) awaitingSet.add(et.visit_id);
+        }
+
         setToFill(tf);
         setSubmitted(sub);
         setVisits(allVisits);
-        setDrafts(localDrafts);
-        setAwaitingTests(awaitList);
+        setDrafts(refreshedDrafts);
+        setAwaitingVisitIds(awaitingSet);
       } catch (e: unknown) {
         setError(e instanceof Error ? e.message : "Could not load reports");
       } finally {
@@ -84,491 +132,472 @@ export default function NurseReportsScreen({
         setRefreshing(false);
       }
     },
-    [token, searchQuery]
+    [token]
   );
 
   useEffect(() => {
     load(false);
   }, [load]);
 
-  const visitById = useMemo(() => {
-    const map: Record<number, NurseVisit> = {};
-    for (const v of visits) map[v.id] = v;
-    return map;
-  }, [visits]);
+  const unifiedAll = useMemo(
+    () =>
+      buildUnifiedNurseReports({
+        toFill,
+        submitted,
+        drafts,
+        visits,
+        awaitingVisitIds,
+      }),
+    [toFill, submitted, drafts, visits, awaitingVisitIds]
+  );
 
-  const sortedToFill = useMemo(() => {
-    return [...toFill].sort((a, b) => {
-      if (a.visit_date !== b.visit_date) return a.visit_date < b.visit_date ? -1 : 1;
-      return timeToMinutes(a.visit_time) - timeToMinutes(b.visit_time);
+  const counts = useMemo(() => {
+    let not_started = 0;
+    let draft = 0;
+    let submittedCnt = 0;
+    for (const item of unifiedAll) {
+      if (item.status === "not_started") not_started += 1;
+      else if (item.status === "draft") draft += 1;
+      else if (item.status === "submitted") submittedCnt += 1;
+    }
+    return { not_started, draft, submitted: submittedCnt };
+  }, [unifiedAll]);
+
+  const visibleEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return unifiedAll.filter((item) => {
+      if (item.status !== segment) return false;
+      if (!q) return true;
+      return item.patientName.toLowerCase().includes(q);
     });
-  }, [toFill]);
+  }, [unifiedAll, segment, searchQuery]);
 
-  function makeFallbackVisit(item: NurseReportItem): NurseVisit {
+  const todayIso = getLocalTodayIso();
+
+  function makeVisitObj(entry: UnifiedNurseReportEntry): NurseVisit {
     return (
-      visitById[item.visit_id] || {
-        id: item.visit_id,
-        patient_id: item.patient_id,
-        patient_name: item.patient_name,
+      entry.visit || {
+        id: entry.visitId,
+        patient_id: entry.patientId,
+        patient_name: entry.patientName,
         nurse_name: "",
-        visit_date: item.visit_date,
-        visit_time: item.visit_time,
-        status: item.visit_status || "CONFIRMED",
+        visit_date: entry.visitDate,
+        visit_time: entry.visitTime,
+        status: entry.visitStatus || "CONFIRMED",
         nurse_accepted: true,
         patient_accepted: true,
         change_reason: "",
+        template_names: entry.templateNames,
       }
     );
   }
 
+  const hintText =
+    segment === "not_started"
+      ? "Only visits with no report started are here. When you save a draft, the visit moves to Drafts."
+      : segment === "draft"
+      ? "Saved but not sent. When you submit a draft, it leaves this list and appears under Submitted."
+      : "If an extra test is still waiting for its result, the card shows a yellow “Result awaited” tag.";
+
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: nurseTheme.colors.background }}
-      contentContainerStyle={{ padding: 16, paddingBottom: 28 }}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
-    >
-      <NurseSyncPill lang={lang} token={token} />
-
-      <Text
-        style={{
-          fontSize: 26,
-          fontFamily: getNurseFont(lang, "extrabold"),
-          fontWeight: "800",
-          color: nurseTheme.colors.ink,
-          marginBottom: 14,
-        }}
-      >
-        {lang === "mr" ? "अहवाल" : lang === "hi" ? "रिपोर्ट" : "Reports"}
-      </Text>
-
-      <TextInput
-        value={searchQuery}
-        onChangeText={setSearchQuery}
-        placeholder={getNurseStr(lang, "searchPatientPlaceholder")}
-        placeholderTextColor={nurseTheme.colors.muted}
-        style={{
-          minHeight: 48,
-          backgroundColor: nurseTheme.colors.surface,
-          borderWidth: 1,
-          borderColor: nurseTheme.colors.line,
-          borderRadius: nurseTheme.radii.control,
-          paddingHorizontal: 14,
-          fontSize: 16,
-          color: nurseTheme.colors.ink,
-          marginBottom: 12,
-        }}
+    <View style={{ flex: 1, backgroundColor: nurseTheme.colors.background }}>
+      <NurseTopBar
+        lang={lang}
+        unreadNotifs={unreadNotifs}
+        onOpenNotifications={onOpenNotifications}
       />
 
-      {/* 4 Segments: To fill | Drafts | Submitted | Awaiting results */}
-      <View
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap: 4,
-          backgroundColor: nurseTheme.colors.lavender,
-          borderRadius: nurseTheme.radii.control,
-          padding: 4,
-          marginBottom: 16,
-        }}
+      <ScrollView
+        style={{ flex: 1, backgroundColor: nurseTheme.colors.background }}
+        contentContainerStyle={{ padding: 16, paddingBottom: 28 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
       >
-        {(
-          [
-            { key: "to_fill", label: `To fill (${sortedToFill.length})` },
-            { key: "drafts", label: `Drafts (${drafts.length})` },
-            { key: "submitted", label: `Submitted (${submitted.length})` },
-            { key: "awaiting", label: `${getNurseStr(lang, "awaitingResultsTab")} (${awaitingTests.length})` },
-          ] as { key: ReportSegment; label: string }[]
-        ).map((tab) => {
-          const active = segment === tab.key;
-          return (
-            <TouchableOpacity
-              key={tab.key}
-              onPress={() => setSegment(tab.key)}
-              style={{
-                flex: 1,
-                minHeight: 42,
-                borderRadius: 10,
-                backgroundColor: active ? nurseTheme.colors.surface : "transparent",
-                alignItems: "center",
-                justifyContent: "center",
-                paddingHorizontal: 6,
-              }}
-            >
-              <Text
-                numberOfLines={1}
-                style={{
-                  fontSize: 13.5,
-                  fontFamily: getNurseFont(lang, active ? "bold" : "medium"),
-                  fontWeight: active ? "700" : "500",
-                  color: active ? nurseTheme.colors.primary : nurseTheme.colors.ink,
-                }}
-              >
-                {tab.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+        {!isOnline ? (
+          <View
+            style={{
+              backgroundColor: "#FEF3C7",
+              borderRadius: 12,
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 8,
+              marginBottom: 12,
+            }}
+          >
+            <WifiOff size={15} color="#92400E" />
+            <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#92400E" }}>
+              Offline · drafts saved on this phone
+            </Text>
+          </View>
+        ) : null}
 
-      {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
+        <Text
+          style={{
+            fontSize: 25,
+            fontFamily: getNurseFont(lang, "extrabold"),
+            fontWeight: "800",
+            color: nurseTheme.colors.ink,
+            marginBottom: 12,
+          }}
+        >
+          Reports
+        </Text>
 
-      {loading ? (
-        <LoadingState count={3} />
-      ) : segment === "to_fill" ? (
-        sortedToFill.length === 0 ? (
-          <EmptyState
-            icon={<ClipboardList size={26} color={nurseTheme.colors.primary} />}
-            title="No reports to fill"
-            description="Today's and past visits needing a report will appear here in time order."
+        {/* Search patient name */}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            backgroundColor: nurseTheme.colors.surface,
+            borderRadius: 16,
+            borderWidth: 1,
+            borderColor: nurseTheme.colors.line,
+            paddingHorizontal: 14,
+            minHeight: 48,
+            marginBottom: 12,
+            gap: 10,
+          }}
+        >
+          <Search size={18} color={nurseTheme.colors.muted} strokeWidth={2.2} />
+          <TextInput
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="Search patient name"
+            placeholderTextColor={nurseTheme.colors.muted}
+            style={{
+              flex: 1,
+              fontSize: 15.5,
+              fontFamily: getNurseFont(lang, "regular"),
+              color: nurseTheme.colors.ink,
+              paddingVertical: 10,
+            }}
           />
-        ) : (
-          sortedToFill.map((item) => {
-            const v = makeFallbackVisit(item);
-            const tpls = v.template_names || [];
+        </View>
+
+        {/* 3-Tab Segmented Control */}
+        <View
+          style={{
+            flexDirection: "row",
+            backgroundColor: "#EDE7FF",
+            borderRadius: 16,
+            padding: 4,
+            marginBottom: 10,
+            gap: 4,
+          }}
+        >
+          {(
+            [
+              { key: "not_started", label: `To fill ${counts.not_started}` },
+              { key: "draft", label: `Drafts ${counts.draft}` },
+              { key: "submitted", label: `Submitted ${counts.submitted}` },
+            ] as { key: ReportLifecycleStatus; label: string }[]
+          ).map((tab) => {
+            const active = segment === tab.key;
             return (
               <TouchableOpacity
-                key={item.visit_id}
-                onPress={() => onOpenForm(v)}
+                key={tab.key}
+                onPress={() => setSegment(tab.key)}
                 style={{
-                  backgroundColor: nurseTheme.colors.surface,
-                  borderRadius: nurseTheme.radii.card,
-                  borderWidth: 1,
-                  borderColor: nurseTheme.colors.line,
-                  padding: 16,
-                  marginBottom: 12,
-                  ...nurseTheme.shadow.card,
-                }}
-              >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                  <View
-                    style={{
-                      width: 46,
-                      height: 46,
-                      borderRadius: 23,
-                      backgroundColor: nurseTheme.colors.lavender,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.primary }}>
-                      {getInitials(item.patient_name)}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 17, fontWeight: "700", color: nurseTheme.colors.ink }}>
-                      {item.patient_name}
-                    </Text>
-                    <Text style={{ fontSize: 14.5, color: nurseTheme.colors.muted, marginTop: 2 }}>
-                      {formatFriendlyDateTime(item.visit_date, item.visit_time, lang)}
-                    </Text>
-                  </View>
-                  <NurseStatusPill status={v.status} lang={lang} />
-                </View>
-
-                {tpls.length > 0 ? (
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 12 }}>
-                    {tpls.map((t) => (
-                      <View
-                        key={t}
-                        style={{
-                          backgroundColor: nurseTheme.colors.lavender,
-                          borderRadius: nurseTheme.radii.pill,
-                          paddingHorizontal: 10,
-                          paddingVertical: 4,
-                        }}
-                      >
-                        <Text style={{ fontSize: 12.5, fontWeight: "700", color: nurseTheme.colors.primary }}>
-                          {t}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
-              </TouchableOpacity>
-            );
-          })
-        )
-      ) : segment === "drafts" ? (
-        drafts.length === 0 ? (
-          <EmptyState
-            icon={<FileText size={26} color={nurseTheme.colors.primary} />}
-            title="No saved drafts"
-            description="Unfinished visit reports saved on this device appear here."
-          />
-        ) : (
-          drafts.map((d) => {
-            const v = visitById[d.visitId];
-            if (!v) return null;
-            const tpls = v.template_names || [];
-            return (
-              <TouchableOpacity
-                key={d.visitId}
-                onPress={() => onOpenForm(v)}
-                style={{
-                  backgroundColor: nurseTheme.colors.surface,
-                  borderRadius: nurseTheme.radii.card,
-                  borderWidth: 1,
-                  borderColor: nurseTheme.colors.line,
-                  padding: 16,
-                  marginBottom: 12,
-                  ...nurseTheme.shadow.card,
-                }}
-              >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                  <View
-                    style={{
-                      width: 46,
-                      height: 46,
-                      borderRadius: 23,
-                      backgroundColor: nurseTheme.colors.warnBg,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.warnText }}>
-                      {getInitials(v.patient_name)}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 17, fontWeight: "700", color: nurseTheme.colors.ink }}>
-                      {v.patient_name}
-                    </Text>
-                    <Text style={{ fontSize: 14, color: nurseTheme.colors.muted, marginTop: 2 }}>
-                      {formatFriendlyDateTime(v.visit_date, v.visit_time, lang)} · Saved locally
-                    </Text>
-                  </View>
-                  <NurseStatusPill status="DRAFT" lang={lang} />
-                </View>
-
-                {tpls.length > 0 ? (
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
-                    {tpls.map((t) => (
-                      <View
-                        key={t}
-                        style={{
-                          backgroundColor: nurseTheme.colors.lavender,
-                          borderRadius: nurseTheme.radii.pill,
-                          paddingHorizontal: 10,
-                          paddingVertical: 4,
-                        }}
-                      >
-                        <Text style={{ fontSize: 12.5, fontWeight: "700", color: nurseTheme.colors.primary }}>
-                          {t}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
-              </TouchableOpacity>
-            );
-          })
-        )
-      ) : segment === "awaiting" ? (
-        awaitingTests.length === 0 ? (
-          <EmptyState
-            icon={<FlaskConical size={26} color={nurseTheme.colors.primary} />}
-            title={getNurseStr(lang, "awaitingResultsTab")}
-            description="No extra tests are waiting for results right now."
-          />
-        ) : (
-          awaitingTests.map((et) => (
-            <View
-              key={et.id}
-              style={{
-                backgroundColor: nurseTheme.colors.surface,
-                borderRadius: nurseTheme.radii.card,
-                borderWidth: 1,
-                borderColor: nurseTheme.colors.line,
-                padding: 16,
-                marginBottom: 12,
-                gap: 10,
-                ...nurseTheme.shadow.card,
-              }}
-            >
-              <Text style={{ fontSize: 17, fontWeight: "700", color: nurseTheme.colors.ink }}>
-                {et.test_name}
-              </Text>
-              <Text style={{ fontSize: 14, color: nurseTheme.colors.muted }}>
-                {et.source} · {et.note || "Awaiting result"}
-              </Text>
-              <TouchableOpacity
-                onPress={() => setEditingExtraTest(et)}
-                style={{
-                  minHeight: 48,
-                  borderRadius: nurseTheme.radii.control,
-                  backgroundColor: nurseTheme.colors.primary,
+                  flex: 1,
+                  minHeight: 40,
+                  borderRadius: 12,
+                  backgroundColor: active ? "#FFFFFF" : "transparent",
                   alignItems: "center",
                   justifyContent: "center",
+                  paddingHorizontal: 6,
+                  ...(active ? nurseTheme.shadow.card : {}),
                 }}
               >
-                <Text style={{ fontSize: 15, fontWeight: "700", color: "#FFFFFF" }}>
-                  {getNurseStr(lang, "addResultBtn")}
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    fontSize: 13.5,
+                    fontFamily: getNurseFont(lang, active ? "bold" : "semibold"),
+                    fontWeight: active ? "700" : "600",
+                    color: active ? "#5B33D6" : nurseTheme.colors.ink,
+                  }}
+                >
+                  {tab.label}
                 </Text>
               </TouchableOpacity>
-            </View>
-          ))
-        )
-      ) : submitted.length === 0 ? (
-        <EmptyState
-          icon={<FileText size={26} color={nurseTheme.colors.primary} />}
-          title="No submitted reports"
-          description="Reports you submit in the last 7 days or for active patients appear here."
-        />
-      ) : (
-        submitted.map((item) => {
-          const v = makeFallbackVisit(item);
-          const ver = item.version || 1;
-          return (
-            <View
-              key={item.visit_id}
-              style={{
-                backgroundColor: nurseTheme.colors.surface,
-                borderRadius: nurseTheme.radii.card,
-                borderWidth: 1,
-                borderColor: nurseTheme.colors.line,
-                padding: 16,
-                marginBottom: 12,
-                ...nurseTheme.shadow.card,
-              }}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 10 }}>
+            );
+          })}
+        </View>
+
+        <Text
+          style={{
+            fontSize: 12.5,
+            color: nurseTheme.colors.muted,
+            lineHeight: 18,
+            marginBottom: 14,
+          }}
+        >
+          {hintText}
+        </Text>
+
+        {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
+
+        {loading ? (
+          <LoadingState count={3} />
+        ) : visibleEntries.length === 0 ? (
+          <EmptyState
+            icon={<ClipboardList size={26} color={nurseTheme.colors.primary} />}
+            title={
+              segment === "not_started"
+                ? "No reports to fill"
+                : segment === "draft"
+                ? "No saved drafts"
+                : "No submitted reports"
+            }
+            description={
+              segment === "not_started"
+                ? "Visits needing a report will appear here."
+                : segment === "draft"
+                ? "Started reports saved on this phone appear here."
+                : "Submitted reports appear here for 24 hours after all visits complete."
+            }
+          />
+        ) : (
+          <View style={{ gap: 12 }}>
+            {visibleEntries.map((entry) => {
+              const isToday = entry.visitDate === todayIso;
+              const avatarBg =
+                entry.status === "submitted"
+                  ? "#E6F6EC"
+                  : entry.status === "draft"
+                  ? "#FEF3C7"
+                  : "#EDE7FF";
+              const avatarText =
+                entry.status === "submitted"
+                  ? "#14693A"
+                  : entry.status === "draft"
+                  ? "#92400E"
+                  : "#5B33D6";
+
+              const statusTagBg =
+                entry.status === "submitted"
+                  ? "#E6F6EC"
+                  : entry.status === "draft"
+                  ? "#EDE7FF"
+                  : "#E6F6EC";
+              const statusTagText =
+                entry.status === "submitted"
+                  ? "#14693A"
+                  : entry.status === "draft"
+                  ? "#5B33D6"
+                  : "#14693A";
+              const statusTagLabel =
+                entry.status === "submitted"
+                  ? "Done"
+                  : entry.status === "draft"
+                  ? "Draft"
+                  : isToday
+                  ? "Today"
+                  : "Confirmed";
+
+              const stepNum = entry.draftStep ?? 2;
+
+              return (
                 <View
+                  key={entry.visitId}
                   style={{
-                    width: 46,
-                    height: 46,
-                    borderRadius: 23,
-                    backgroundColor: nurseTheme.colors.okBg,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.okText }}>
-                    {getInitials(item.patient_name)}
-                  </Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 17, fontWeight: "700", color: nurseTheme.colors.ink }}>
-                    {item.patient_name}
-                  </Text>
-                  <Text style={{ fontSize: 14, color: nurseTheme.colors.muted, marginTop: 2 }}>
-                    {formatFriendlyDateTime(item.visit_date, item.visit_time, lang)}
-                  </Text>
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
-                    {item.overdue ? (
-                      <View style={{ backgroundColor: nurseTheme.colors.badBg, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 }}>
-                        <Text style={{ fontSize: 12, fontWeight: "700", color: nurseTheme.colors.badText }}>
-                          {getNurseStr(lang, "overdueBadge")}
-                        </Text>
-                      </View>
-                    ) : null}
-                    {(item.extra_tests_count || 0) > 0 ? (
-                      <View style={{ backgroundColor: nurseTheme.colors.lavender, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 }}>
-                        <Text style={{ fontSize: 12, fontWeight: "700", color: nurseTheme.colors.primary }}>
-                          Extra tests ({item.extra_tests_count})
-                        </Text>
-                      </View>
-                    ) : null}
-                    {(item.extra_items_pending || 0) > 0 || (item.extra_items_approved || 0) > 0 ? (
-                      <View style={{ backgroundColor: nurseTheme.colors.warnBg, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 }}>
-                        <Text style={{ fontSize: 12, fontWeight: "700", color: nurseTheme.colors.warnText }}>
-                          Extra items ({(item.extra_items_approved || 0) > 0 ? "approved" : "pending"})
-                        </Text>
-                      </View>
-                    ) : null}
-                  </View>
-                </View>
-                {ver > 1 ? (
-                  <View
-                    style={{
-                      backgroundColor: nurseTheme.colors.lavender,
-                      borderRadius: nurseTheme.radii.pill,
-                      paddingHorizontal: 10,
-                      paddingVertical: 4,
-                    }}
-                  >
-                    <Text style={{ fontSize: 12.5, fontWeight: "700", color: nurseTheme.colors.primary }}>
-                      Edited · v{ver}
-                    </Text>
-                  </View>
-                ) : (
-                  <NurseStatusPill status="COMPLETED" lang={lang} />
-                )}
-              </View>
-
-              {item.can_edit && item.edit_deadline ? (
-                <Text style={{ fontSize: 13.5, color: nurseTheme.colors.muted, marginBottom: 10 }}>
-                  Editable until{" "}
-                  {(() => {
-                    const dl = new Date(item.edit_deadline);
-                    const t = dl.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-                    return formatFriendlyDateTime(dl, t, lang);
-                  })()}
-                </Text>
-              ) : (
-                <Text style={{ fontSize: 13.5, color: nurseTheme.colors.muted, marginBottom: 10 }}>
-                  {getNurseStr(lang, "askAdminToEdit")}
-                </Text>
-              )}
-
-              <View style={{ flexDirection: "row", gap: 10 }}>
-                <TouchableOpacity
-                  onPress={() => onViewReport(v)}
-                  style={{
-                    flex: 1,
-                    minHeight: 48,
-                    borderRadius: nurseTheme.radii.control,
+                    backgroundColor: "#FFFFFF",
+                    borderRadius: 22,
                     borderWidth: 1,
                     borderColor: nurseTheme.colors.line,
-                    alignItems: "center",
-                    justifyContent: "center",
+                    padding: 16,
+                    ...nurseTheme.shadow.card,
                   }}
                 >
-                  <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.ink }}>
-                    {getNurseStr(lang, "viewReport")}
-                  </Text>
-                </TouchableOpacity>
+                  {/* Top Row: Avatar, Name & Subtitle, Status Tag */}
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                    <View
+                      style={{
+                        width: 46,
+                        height: 46,
+                        borderRadius: 23,
+                        backgroundColor: avatarBg,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Text style={{ fontSize: 15, fontWeight: "800", color: avatarText }}>
+                        {getInitials(entry.patientName)}
+                      </Text>
+                    </View>
 
-                {item.can_edit ? (
-                  <TouchableOpacity
-                    onPress={() => onEditReport(v)}
-                    style={{
-                      flex: 1,
-                      minHeight: 48,
-                      borderRadius: nurseTheme.radii.control,
-                      backgroundColor: nurseTheme.colors.lavender,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: 6,
-                    }}
-                  >
-                    <Edit3 size={16} color={nurseTheme.colors.primary} />
-                    <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.primary }}>
-                      {getNurseStr(lang, "editReport")}
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          fontSize: 16.5,
+                          fontWeight: "800",
+                          color: nurseTheme.colors.ink,
+                        }}
+                      >
+                        {entry.patientName}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          fontSize: 13,
+                          color: nurseTheme.colors.muted,
+                          marginTop: 2,
+                        }}
+                      >
+                        {entry.status === "submitted"
+                          ? `Visit ${entry.visitNumber} of ${entry.totalVisits} · ${formatFriendlyDate(
+                              entry.visitDate,
+                              lang
+                            )} · ${entry.visitTime}`
+                          : `${formatFriendlyDateTime(entry.visitDate, entry.visitTime, lang)}${
+                              entry.status === "not_started" && isToday ? " · Today" : ""
+                            }`}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={{
+                        backgroundColor: statusTagBg,
+                        borderRadius: 999,
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: "700", color: statusTagText }}>
+                        {statusTagLabel}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Condition tags + Result awaited tag */}
+                  {entry.templateNames.length > 0 || entry.extraTestsAwaiting > 0 ? (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+                      {entry.status !== "submitted" &&
+                        entry.templateNames.map((t) => (
+                          <View
+                            key={t}
+                            style={{
+                              backgroundColor: "#EDE7FF",
+                              borderRadius: 999,
+                              paddingHorizontal: 10,
+                              paddingVertical: 4,
+                            }}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: "700", color: "#5B33D6" }}>
+                              {t}
+                            </Text>
+                          </View>
+                        ))}
+                      {entry.extraTestsAwaiting > 0 ? (
+                        <View
+                          style={{
+                            backgroundColor: "#FEF3C7",
+                            borderRadius: 999,
+                            paddingHorizontal: 10,
+                            paddingVertical: 4,
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: "700", color: "#92400E" }}>
+                            Result awaited
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
+
+                  {/* Drafts: Step progress bar */}
+                  {entry.status === "draft" ? (
+                    <View style={{ marginTop: 12 }}>
+                      <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                        <Text style={{ fontSize: 12, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                          Step {stepNum} of 5
+                        </Text>
+                        <Text style={{ fontSize: 12, color: nurseTheme.colors.muted }}>
+                          Saved on this phone
+                        </Text>
+                      </View>
+                      <View style={{ flexDirection: "row", gap: 5, marginTop: 6 }}>
+                        {[1, 2, 3, 4, 5].map((s) => (
+                          <View
+                            key={s}
+                            style={{
+                              flex: 1,
+                              height: 6,
+                              borderRadius: 3,
+                              backgroundColor: s <= stepNum ? "#5B33D6" : "#EDE7FF",
+                            }}
+                          />
+                        ))}
+                      </View>
+                    </View>
+                  ) : null}
+
+                  {/* Submitted: Ask admin note */}
+                  {entry.status === "submitted" ? (
+                    <Text style={{ fontSize: 13, color: nurseTheme.colors.muted, marginTop: 10 }}>
+                      Ask admin to edit this report.
                     </Text>
-                  </TouchableOpacity>
-                ) : null}
-              </View>
-            </View>
-          );
-        })
-      )}
+                  ) : null}
 
-      {editingExtraTest ? (
-        <AddExtraTestModal
-          visible={Boolean(editingExtraTest)}
-          token={token}
-          visitId={editingExtraTest.visit_id}
-          patientId={editingExtraTest.patient_id}
-          existingTest={editingExtraTest}
-          lang={lang}
-          onClose={() => setEditingExtraTest(null)}
-          onSaved={() => {
-            setEditingExtraTest(null);
-            load(false);
+                  {/* Action Button */}
+                  {entry.status === "submitted" ? (
+                    <TouchableOpacity
+                      onPress={() => onViewReport(makeVisitObj(entry))}
+                      style={{
+                        marginTop: 12,
+                        minHeight: 46,
+                        borderRadius: 23,
+                        backgroundColor: "#FFFFFF",
+                        borderWidth: 1.5,
+                        borderColor: "#D8D2EC",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Text style={{ fontSize: 14.5, fontWeight: "700", color: "#5B33D6" }}>
+                        View report
+                      </Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      onPress={() => onOpenForm(makeVisitObj(entry))}
+                      style={{
+                        marginTop: 12,
+                        minHeight: 46,
+                        borderRadius: 23,
+                        backgroundColor: "#5B33D6",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Text style={{ fontSize: 14.5, fontWeight: "700", color: "#FFFFFF" }}>
+                        {entry.status === "draft" ? "Continue report" : "Start report"}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              );
+            })}
+          </View>
+        )}
+
+        {/* Bottom 24-hour clean-up info note */}
+        <View
+          style={{
+            marginTop: 16,
+            backgroundColor: "#EDE7FF",
+            borderRadius: 16,
+            padding: 14,
           }}
-        />
-      ) : null}
-    </ScrollView>
+        >
+          <Text style={{ fontSize: 12.5, fontWeight: "600", color: "#4520B8", lineHeight: 18 }}>
+            A patient's reports leave this list 24 hours after all of that patient's visits are
+            complete. The patient, family, doctor and admin still keep them.
+          </Text>
+        </View>
+      </ScrollView>
+    </View>
   );
 }

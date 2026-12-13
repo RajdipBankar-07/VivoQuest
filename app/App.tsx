@@ -16,7 +16,7 @@ import {
 import { useFonts } from "expo-font";
 import * as LocalAuthentication from "expo-local-authentication";
 import { StatusBar } from "expo-status-bar";
-import { AuthUser, clearSession, createOrGetNurseThread, fetchHealthAlerts, fetchMessages, fetchNotifications, fetchNurseMe, fetchNurseThreads, fetchNurseVisits, fetchNurseWipeLocal, fetchPatientMe, fetchSupportThreads, fetchVisits, loadSession, NursePatient, setUnauthorizedHandler, Visit } from "./src/api";
+import { AuthUser, clearSession, createOrGetNurseThread, fetchHealthAlerts, fetchMessages, fetchNotifications, fetchNurseMe, fetchNurseThreads, fetchNurseVisits, fetchNurseWipeLocal, fetchPatientMe, fetchSupportThreads, fetchVisits, loadSession, NursePatient, NurseVisit, setUnauthorizedHandler, Visit } from "./src/api";
 import { BottomNavigation, PatientTabKey } from "./src/components/BottomNavigation";
 import { NurseBottomNavigation, NurseTabKey } from "./src/components/NurseBottomNavigation";
 import { API_BASE_URL } from "./src/config";
@@ -28,6 +28,7 @@ import TodayScreen from "./src/screens/TodayScreen";
 import VisitDetailScreen from "./src/screens/VisitDetailScreen";
 import VisitFormScreen from "./src/screens/VisitFormScreen";
 import NurseMessagesScreen, { NurseChatLaunchTarget } from "./src/screens/nurse/NurseMessagesScreen";
+import AskCoverNurseScreen from "./src/screens/nurse/AskCoverNurseScreen";
 import NurseMoreScreen from "./src/screens/nurse/NurseMoreScreen";
 import NursePatientOverviewScreen from "./src/screens/nurse/NursePatientOverviewScreen";
 import NursePatientsScreen from "./src/screens/nurse/NursePatientsScreen";
@@ -125,7 +126,9 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [screen, setScreen] = useState<Screen>("home");
   const [nurseTab, setNurseTab] = useState<NurseTabKey>("today");
-  const [nurseSubScreen, setNurseSubScreen] = useState<null | "todays_visits" | "patient_overview">(null);
+  const [nurseSubScreen, setNurseSubScreen] = useState<null | "todays_visits" | "patient_overview" | "ask_cover">(null);
+  const [askCoverVisit, setAskCoverVisit] = useState<NurseVisit | null>(null);
+  const [pendingAdminChatPrefill, setPendingAdminChatPrefill] = useState<string | null>(null);
   const [selectedNursePatientId, setSelectedNursePatientId] = useState<number | null>(null);
   const [selectedNursePatient, setSelectedNursePatient] = useState<NursePatient | null>(null);
   const [nurseEditMode, setNurseEditMode] = useState(false);
@@ -144,6 +147,7 @@ export default function App() {
   const [visitsRefreshTrigger, setVisitsRefreshTrigger] = useState(0);
   const [unreadNurseMsgs, setUnreadNurseMsgs] = useState(0);
   const [pendingNurseChatTarget, setPendingNurseChatTarget] = useState<NurseChatLaunchTarget | null>(null);
+  const [pendingNursePatientChat, setPendingNursePatientChat] = useState<NursePatient | null>(null);
   const [nurseProfileComplete, setNurseProfileComplete] = useState<boolean | null>(null);
   const [nurseGateChecking, setNurseGateChecking] = useState(false);
   const [nurseGateError, setNurseGateError] = useState("");
@@ -852,6 +856,9 @@ export default function App() {
   }
 
   const showNurseBottomNav = screen === "home";
+  const isNurseTab =
+    screen === "home" &&
+    (nurseSubScreen === null || nurseSubScreen === "patient_overview" || nurseSubScreen === "ask_cover");
 
   function openNursePatientOverview(patientId: number, patientObj?: NursePatient | null) {
     setSelectedNursePatientId(patientId);
@@ -861,9 +868,41 @@ export default function App() {
   }
 
   return (
-    <SafeAreaView style={[styles.screen, { backgroundColor: nurseTheme.colors.background, paddingTop: safeTop }]}>
-      <StatusBar style="dark" />
+    <SafeAreaView
+      style={[
+        styles.screen,
+        {
+          backgroundColor: isNurseTab ? "#3F1FA8" : nurseTheme.colors.background,
+          paddingTop: isNurseTab ? 0 : safeTop,
+        },
+      ]}
+    >
+      <StatusBar style={isNurseTab ? "light" : "dark"} />
       <View style={{ flex: 1 }}>
+        {screen === "home" && nurseSubScreen === "ask_cover" && (
+          <AskCoverNurseScreen
+            token={token}
+            lang={lang}
+            initialVisit={askCoverVisit}
+            onBack={() => {
+              setNurseSubScreen(null);
+              setAskCoverVisit(null);
+            }}
+            onSent={() => {
+              setNurseSubScreen(null);
+              setAskCoverVisit(null);
+              setNurseTab("msgs");
+            }}
+            onOpenNurseChat={handleOpenNurseChat}
+            onOpenAdminChat={(prefill) => {
+              setPendingAdminChatPrefill(prefill);
+              setNurseSubScreen(null);
+              setAskCoverVisit(null);
+              setNurseTab("msgs");
+              setScreen("home");
+            }}
+          />
+        )}
         {screen === "home" && nurseSubScreen === "todays_visits" && (
           <TodaysVisitsScreen
             token={token}
@@ -886,9 +925,19 @@ export default function App() {
               setNurseSubScreen(null);
               setSelectedNursePatient(null);
             }}
-            onPrepareVisit={(v) => {
+            onSelectVisit={(v) => {
               setSelectedVisit(v);
+              setNurseEditMode(false);
               setScreen("detail");
+            }}
+            onStartVisit={(v) => {
+              setSelectedVisit(v);
+              setNurseEditMode(false);
+              setScreen("detail");
+            }}
+            onViewReport={(v) => {
+              setSelectedVisit(v);
+              setScreen("report_detail");
             }}
           />
         )}
@@ -920,13 +969,26 @@ export default function App() {
           <NursePatientsScreen
             token={token}
             lang={lang}
+            unreadNotifs={unreadNotifs}
             onSelectPatient={(p) => openNursePatientOverview(p.id, p)}
+            onMessagePatient={(p) => {
+              setPendingNursePatientChat(p);
+              setNurseTab("msgs");
+              setNurseSubScreen(null);
+              setScreen("home");
+            }}
+            onViewReport={(v) => {
+              setSelectedVisit(v);
+              setScreen("report_detail");
+            }}
+            onOpenNotifications={() => setScreen("notifications")}
           />
         )}
         {screen === "home" && nurseSubScreen === null && nurseTab === "reports" && (
           <NurseReportsScreen
             token={token}
             lang={lang}
+            unreadNotifs={unreadNotifs}
             onOpenForm={(v) => {
               setSelectedVisit(v);
               setNurseEditMode(false);
@@ -942,16 +1004,28 @@ export default function App() {
               setNurseEditMode(true);
               setScreen("form");
             }}
+            onOpenNotifications={() => setScreen("notifications")}
           />
         )}
         {screen === "home" && nurseSubScreen === null && nurseTab === "msgs" && (
           <NurseMessagesScreen
             token={token}
             lang={lang}
+            unreadNotifs={unreadNotifs}
             currentUserId={user.id}
+            initialPatient={pendingNursePatientChat}
+            onClearInitialPatient={() => setPendingNursePatientChat(null)}
             initialNurseThread={pendingNurseChatTarget}
             onClearInitialNurseThread={() => setPendingNurseChatTarget(null)}
+            initialAdminChatPrefill={pendingAdminChatPrefill}
+            onClearInitialAdminChatPrefill={() => setPendingAdminChatPrefill(null)}
             onUnreadNurseCountChange={setUnreadNurseMsgs}
+            onOpenNotifications={() => setScreen("notifications")}
+            onFindCoverNurse={() => {
+              setAskCoverVisit(null);
+              setNurseSubScreen("ask_cover");
+              setScreen("home");
+            }}
           />
         )}
         {screen === "home" && nurseSubScreen === null && nurseTab === "more" && (
@@ -959,6 +1033,7 @@ export default function App() {
             token={token}
             user={user}
             lang={lang}
+            unreadNotifs={unreadNotifs}
             textSize={textSize}
             appLockEnabled={appLockEnabled}
             onChangeLang={(l) => {
@@ -978,10 +1053,17 @@ export default function App() {
               setNurseSubScreen(null);
             }}
             onOpenNurseChat={handleOpenNurseChat}
+            onOpenAdminChat={(prefill) => {
+              setPendingAdminChatPrefill(prefill ?? "");
+              setNurseSubScreen(null);
+              setNurseTab("msgs");
+              setScreen("home");
+            }}
             onProfileUpdated={() => {
               setNurseProfileComplete(true);
               AsyncStorage.setItem(`vq_nurse_profile_complete_${user.id}`, "1").catch(() => {});
             }}
+            onOpenNotifications={() => setScreen("notifications")}
             onLogout={handleLogout}
           />
         )}
@@ -1026,6 +1108,11 @@ export default function App() {
               setScreen("home");
             }}
             onOpenNurseChat={handleOpenNurseChat}
+            onFindAnotherNurse={(v) => {
+              setAskCoverVisit(v);
+              setNurseSubScreen("ask_cover");
+              setScreen("home");
+            }}
             onBack={() => setScreen("home")}
           />
         )}
@@ -1069,12 +1156,7 @@ export default function App() {
           }}
           lang={lang}
           badges={
-            unreadNotifs > 0 || unreadNurseMsgs > 0
-              ? {
-                  ...(unreadNotifs > 0 ? { today: unreadNotifs } : {}),
-                  ...(unreadNurseMsgs > 0 ? { msgs: unreadNurseMsgs } : {}),
-                }
-              : undefined
+            unreadNurseMsgs > 0 ? { msgs: unreadNurseMsgs } : undefined
           }
         />
       ) : null}

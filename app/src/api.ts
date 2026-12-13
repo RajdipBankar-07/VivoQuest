@@ -21,6 +21,7 @@ export interface Visit {
   patient_name: string;
   nurse_name: string;
   visit_date: string;
+  original_visit_date?: string | null;
   visit_time: string;
   status: string;
   canonical_status?: CanonicalVisitStatus;
@@ -168,12 +169,20 @@ export interface VisitReportData {
   patient_age?: number | null;
   patient_sex?: string;
   visit_date: string;
+  original_visit_date?: string | null;
   visit_time: string;
   nurse_name: string;
   treating_doctor?: string;
   doctor_review_status?: string;
   follow_up_date?: string;
-  vitals: { name: string; value: string; unit: string; highlight?: boolean }[];
+  vitals: {
+    name: string;
+    value: string;
+    unit: string;
+    highlight?: boolean;
+    flag?: "HIGH" | "LOW" | string | null;
+    normal_range?: string | null;
+  }[];
   comparisons?: VitalComparisonItem[];
   answers?: { key: string; label: string; value: string; highlight?: boolean }[];
   notes: string;
@@ -971,6 +980,7 @@ export interface PatientReportHistoryEntry {
   report_id: number;
   visit_id: number;
   visit_date: string;
+  original_visit_date?: string | null;
   visit_time: string;
   nurse_name: string;
   created_at: string | null;
@@ -1124,6 +1134,8 @@ export function updateNotificationPrefs(
 }
 
 export interface NurseVisit extends Visit {
+  duration_minutes?: number;
+  last_patient_reminder_at?: string | null;
   patient_age?: number | null;
   patient_address?: string;
   template_names?: string[];
@@ -1156,6 +1168,8 @@ export interface NursePatient {
   templates: { id: number; name: string }[];
   next_visit_date: string | null;
   next_visit_status: string | null;
+  last_visit_date?: string | null;
+  missed_doses_7d?: number;
   latest_report: VisitReportData | null;
   access_ends_at?: string | null;
   cover_only?: boolean;
@@ -1167,6 +1181,85 @@ export function fetchNurseVisits(token: string): Promise<NurseVisit[]> {
 
 export function fetchNursePatients(token: string): Promise<NursePatient[]> {
   return apiFetch("/nurse/patients", token);
+}
+
+export function remindPatientVisit(
+  token: string,
+  visitId: number
+): Promise<{ visit_id: number; reminded_at: string; disabled_until: string }> {
+  return apiFetch(`/nurse/visits/${visitId}/remind-patient`, token, {
+    method: "POST",
+  });
+}
+
+export interface NurseOverviewReport {
+  visit_id: number;
+  visit_number: number;
+  visit_date: string;
+  original_visit_date?: string | null;
+  visit_time: string;
+  visited_by_name: string;
+  covered_by_another_nurse: boolean;
+  vitals: {
+    name: string;
+    value: string;
+    unit: string;
+    highlight?: boolean;
+    flag?: "HIGH" | "LOW" | string | null;
+    normal_range?: string | null;
+  }[];
+  notes?: string;
+}
+
+export interface NurseOverviewCareTest {
+  key: string;
+  label: string;
+  unit: string;
+  type: string;
+  normal_min?: number | null;
+  normal_max?: number | null;
+}
+
+export interface NurseOverviewUpcomingVisit {
+  id: number;
+  visit_date: string;
+  original_visit_date?: string | null;
+  visit_time: string;
+  status: string;
+  nurse_accepted: boolean;
+  patient_accepted: boolean;
+  covered_by_another_nurse: boolean;
+  covered_by_nurse_name?: string | null;
+}
+
+export interface NursePatientOverviewResponse {
+  is_cover_nurse: boolean;
+  assigned_nurse_name: string;
+  access_ends_at: string | null;
+  edit_window_hours: number;
+  patient: {
+    id: number;
+    name: string;
+    age: number | null;
+    sex: string;
+    phone: string;
+    address: string;
+    templates: { id: number; name: string }[];
+  };
+  total_planned_visits: number;
+  completed_visits_count: number;
+  covered_visit: (NurseVisit & { patient_address?: string }) | null;
+  care_plan_tests: NurseOverviewCareTest[];
+  completed_reports: NurseOverviewReport[];
+  upcoming_visits: NurseOverviewUpcomingVisit[];
+}
+
+export function fetchNursePatientOverview(
+  token: string,
+  patientId: number,
+  lang = "en"
+): Promise<NursePatientOverviewResponse> {
+  return apiFetch(`/nurse/patients/${patientId}/overview?lang=${encodeURIComponent(lang)}`, token);
 }
 
 export function fetchNursePatientCheckins(
@@ -1230,8 +1323,12 @@ export interface NurseReportItem {
   patient_id: number;
   patient_name: string;
   visit_date: string;
+  original_visit_date?: string | null;
   visit_time: string;
   visit_status?: string;
+  visit_number?: number;
+  total_visits?: number;
+  extra_tests_awaiting?: number;
   version?: number;
   sync_status?: string;
   can_edit?: boolean;
@@ -1254,6 +1351,23 @@ export function fetchNurseReports(
   if (params?.from?.trim()) sp.set("from", params.from.trim());
   if (params?.to?.trim()) sp.set("to", params.to.trim());
   return apiFetch(`/nurse/reports?${sp.toString()}`, token);
+}
+
+export function sendNurseDraftWarning(
+  token: string,
+  patientId: number,
+  visitId: number,
+  deadlineLabel: string
+): Promise<{ sent: boolean }> {
+  return apiFetch("/nurse/draft-warning", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      patient_id: patientId,
+      visit_id: visitId,
+      deadline_label: deadlineLabel,
+    }),
+  });
 }
 
 export function editNurseVisitReport(
@@ -1317,9 +1431,13 @@ export interface CoverCandidate {
   display_name?: string;
   phone?: string | null;
   can_message?: boolean;
+  city?: string;
   area: string;
   distance_km: number | null;
   skills: string[];
+  languages?: string[];
+  free_window?: string;
+  free_minutes?: number;
   todays_load: number;
   seen_before?: boolean;
 }
@@ -1327,6 +1445,7 @@ export interface CoverCandidate {
 export interface VisitCoverOptions {
   visit_id: number;
   visit_date: string;
+  original_visit_date?: string | null;
   visit_time: string;
   priority: string;
   cover_needed: boolean;
@@ -1352,7 +1471,9 @@ export interface CoverRequestItem {
   care_type?: string[];
   status: string;
   note?: string;
+  created_at?: string;
   expires_at: string;
+  server_now?: string;
 }
 
 export function cannotAttendVisit(
@@ -1408,12 +1529,47 @@ export function declineCoverRequest(
   });
 }
 
+export function cancelCoverRequest(
+  token: string,
+  reqId: number
+): Promise<{ id: number; status: string; visit_id: number }> {
+  return apiFetch(`/nurse/cover-requests/${reqId}/cancel`, token, {
+    method: "POST",
+  });
+}
+
+export interface NurseCredentialItem {
+  id: string;
+  title: string;
+  institute: string;
+  year: string;
+  photo_data_url?: string | null;
+  status: "Waiting for admin" | "Verified" | "Rejected" | string;
+  rejection_reason?: string | null;
+}
+
+export interface WeeklyAvailabilityDay {
+  enabled: boolean;
+  start: string;
+  end: string;
+}
+
+export type WeeklyAvailabilityMap = Record<
+  "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun",
+  WeeklyAvailabilityDay
+>;
+
 export interface NurseSelfProfile {
   nurse_id: number;
   full_name: string;
+  email?: string;
+  role?: string;
   work_phone: string | null;
+  home_address?: string;
+  photo_data_url?: string | null;
   share_phone_with_colleagues: boolean;
   profile_complete?: boolean;
+  completeness_pct?: number;
   phone_shared_consent_at?: string | null;
   organization_id?: string;
   service_zones?: string[];
@@ -1421,6 +1577,9 @@ export interface NurseSelfProfile {
   skills?: string[];
   languages?: string[];
   max_visits_per_day?: number;
+  education?: NurseCredentialItem[];
+  certificates?: NurseCredentialItem[];
+  weekly_availability?: WeeklyAvailabilityMap;
 }
 
 export interface NurseMeResponse {
@@ -1449,10 +1608,55 @@ export function fetchNurseProfile(token: string): Promise<NurseSelfProfile> {
 
 export function patchNurseProfile(
   token: string,
-  payload: { work_phone?: string | null; share_phone_with_colleagues?: boolean }
+  payload: {
+    full_name?: string;
+    work_phone?: string | null;
+    home_address?: string;
+    photo_data_url?: string | null;
+    share_phone_with_colleagues?: boolean;
+    languages?: string[];
+    service_zones?: string[];
+    education?: NurseCredentialItem[];
+    certificates?: NurseCredentialItem[];
+    weekly_availability?: WeeklyAvailabilityMap;
+  }
 ): Promise<NurseSelfProfile> {
   return apiFetch("/nurse/profile", token, {
     method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface NurseColleagueProfile {
+  nurse_id: number;
+  full_name: string;
+  photo_data_url?: string | null;
+  languages: string[];
+  service_zones: string[];
+  city: string;
+  work_phone: string | null;
+  weekly_availability: WeeklyAvailabilityMap;
+  verified_certificates: NurseCredentialItem[];
+}
+
+export function fetchNurseColleagueProfile(
+  token: string,
+  nurseId: number
+): Promise<NurseColleagueProfile> {
+  return apiFetch(`/nurse/colleagues/${nurseId}/profile`, token);
+}
+
+export function reportNurseProblem(
+  token: string,
+  payload: {
+    note: string;
+    screenshot_data_url?: string | null;
+    build_label?: string;
+    device_info?: string;
+  }
+): Promise<{ ok: boolean }> {
+  return apiFetch("/nurse/report-problem", token, {
+    method: "POST",
     body: JSON.stringify(payload),
   });
 }
@@ -1463,7 +1667,19 @@ export interface NurseThreadItem {
   nurse_b: number;
   other_nurse_id: number | null;
   other_nurse_name: string | null;
+  other_nurse_phone?: string | null;
   cover_request_id: number | null;
+  cover_request_status?: string | null;
+  cover_request_created_at?: string | null;
+  cover_request_expires_at?: string | null;
+  server_now?: string | null;
+  cover_visit_date?: string | null;
+  cover_visit_time?: string | null;
+  cover_visit_duration_minutes?: number | null;
+  cover_area?: string | null;
+  cover_care_type?: string[];
+  is_incoming?: boolean;
+  can_assign?: boolean;
   visit_id: number | null;
   created_at: string;
   closed_at: string | null;
@@ -1493,6 +1709,11 @@ export function createOrGetNurseThread(
   nurse_a: number;
   nurse_b: number;
   cover_request_id: number | null;
+  cover_request_status?: string | null;
+  cover_visit_date?: string | null;
+  cover_visit_time?: string | null;
+  cover_area?: string | null;
+  is_incoming?: boolean;
   visit_id: number | null;
   created_at: string;
   closed_at: string | null;
@@ -1508,22 +1729,51 @@ export function fetchNurseThreads(token: string): Promise<NurseThreadItem[]> {
   return apiFetch("/nurse/threads", token);
 }
 
+export function deleteNurseThreads(
+  token: string,
+  threadIds: number[]
+): Promise<{ deleted_ids: number[] }> {
+  return apiFetch("/nurse/threads/delete", token, {
+    method: "POST",
+    body: JSON.stringify({ thread_ids: threadIds }),
+  });
+}
+
 export function fetchNurseThreadMessages(
   token: string,
   threadId: number
 ): Promise<{
-  thread: {
-    id: number;
-    nurse_a: number;
-    nurse_b: number;
-    cover_request_id: number | null;
-    visit_id: number | null;
-    created_at: string;
-    closed_at: string | null;
-  };
+  thread: NurseThreadItem;
   messages: NurseMessageItem[];
 }> {
   return apiFetch(`/nurse/threads/${threadId}/messages`, token);
+}
+
+export interface NurseAdminMessageItem {
+  id: number;
+  nurse_id: number;
+  sender_id: number;
+  sender_role: "NURSE" | "ADMIN";
+  text: string;
+  created_at: string;
+  read_at: string | null;
+}
+
+export function fetchNurseAdminChat(token: string): Promise<{
+  nurse_id: number;
+  messages: NurseAdminMessageItem[];
+}> {
+  return apiFetch("/nurse/admin-chat", token);
+}
+
+export function sendNurseAdminMessage(
+  token: string,
+  text: string
+): Promise<NurseAdminMessageItem> {
+  return apiFetch("/nurse/admin-chat", token, {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  });
 }
 
 export function sendNurseThreadMessage(
@@ -1585,6 +1835,23 @@ export interface NurseUnavailabilityResponse {
   status: string;
   type: NurseUnavailabilityType | string;
   affected_visits: VisitCoverOptions[];
+}
+
+export interface NurseUnavailabilityItem {
+  id: number;
+  type: NurseUnavailabilityType | string;
+  start_at: string | null;
+  end_at: string | null;
+  reason: string;
+  status: string;
+  mode: string;
+  created_at: string | null;
+}
+
+export function fetchNurseUnavailability(
+  token: string
+): Promise<{ items: NurseUnavailabilityItem[] }> {
+  return apiFetch("/nurse/unavailability", token);
 }
 
 export function createNurseUnavailability(
@@ -1859,6 +2126,7 @@ export interface PatientChargeExtraItem {
 export interface PatientVisitCharges {
   visit_id: number;
   visit_date: string;
+  original_visit_date?: string | null;
   visit_time: string;
   nurse_first_name: string;
   approved_extra_items: PatientChargeExtraItem[];

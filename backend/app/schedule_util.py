@@ -105,6 +105,7 @@ def find_nurse_conflict(
     end_buf_utc: datetime,
     exclude_visit_id: int | None = None,
     exclude_care_request_id: int | None = None,
+    buffer_minutes: int | None = None,
 ) -> tuple[Visit | None, CareRequest | None]:
     """Return (conflicting_visit, conflicting_care_request) if nurse has an overlap."""
     q = db.query(Visit).filter(
@@ -114,7 +115,12 @@ def find_nurse_conflict(
     if exclude_visit_id is not None:
         q = q.filter(Visit.id != exclude_visit_id)
     for v in q.all():
-        v_start, _, v_end_buf = compute_visit_window_utc(v.visit_date, v.visit_time, v.duration_minutes)
+        try:
+            v_start, _, v_end_buf = compute_visit_window_utc(
+                v.visit_date, v.visit_time, v.duration_minutes, buffer_minutes=buffer_minutes
+            )
+        except ValueError:
+            continue
         if _windows_overlap(start_utc, end_buf_utc, v_start, v_end_buf):
             return v, None
 

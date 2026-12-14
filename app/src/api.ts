@@ -11,6 +11,7 @@ export interface AuthUser {
   full_name: string;
   role: string;
   phone?: string | null;
+  staff_type?: "nursing" | "non_nursing" | string;
 }
 
 import type { CanonicalVisitStatus } from "./utils/visitStatus";
@@ -35,6 +36,10 @@ export interface Visit {
   cover_needed?: boolean;
   arrived_at?: string | null;
   finished_at?: string | null;
+  staff_type?: string;
+  care_request_id?: number | null;
+  staff_amount_paise?: number | null;
+  care_request_help_note?: string;
   extra_charges_total?: number;
   has_pending_extra_charges?: boolean;
   extra_charges_pending_count?: number;
@@ -208,6 +213,8 @@ export interface HealthAlertItem {
   details: Record<string, any>;
   is_read: boolean;
   is_critical: boolean;
+  is_dismissed?: boolean;
+  source_ref?: string;
   created_at: string;
 }
 
@@ -465,6 +472,7 @@ export interface HealthMetricReading {
   value: number | string | boolean | null;
   secondaryValue?: number | string | null;
   date: string;
+  recorded_at?: string;
 }
 
 export interface HealthMetricItem {
@@ -771,8 +779,14 @@ export function upsertPatientCheckin(
 }
 
 export type CareRequestType = "CHECKUP_VISIT" | "FEW_HOURS" | "FULL_DAY" | "BED_CARE" | "OTHER";
+export type ExtraCareStaffType = "nursing" | "non_nursing" | "not_sure";
 export type CareRequestStatus =
   | "sent"
+  | "awaiting_payment"
+  | "paid"
+  | "matching"
+  | "unmatched"
+  | "refunded"
   | "admin_reviewing"
   | "price_offered"
   | "patient_agreed"
@@ -791,10 +805,13 @@ export interface CareRequestItem {
   patient_id: number;
   patient_name?: string;
   care_type: CareRequestType;
+  staff_type?: ExtraCareStaffType;
+  gender_preference?: string;
   start_date: string;
+  start_time?: string;
   duration_text: string;
   duration_value?: number;
-  duration_unit?: "hours" | "days";
+  duration_unit?: "hours" | "days" | "24h";
   hours_per_day?: number | null;
   note: string;
   original_text?: string;
@@ -803,14 +820,20 @@ export interface CareRequestItem {
   translation_status?: string;
   input_method?: CheckinInputMethod;
   status: CareRequestStatus;
+  payment_status?: string;
   price_total?: number | null;
+  price_total_paise?: number | null;
   price_per_day?: number | null;
+  terms_version?: number | null;
+  terms_accepted_at?: string | null;
   price_offered_at?: string | null;
   responded_at?: string | null;
   decline_reason?: string | null;
   confirmed_visit_ids?: number[];
+  visit_id?: number | null;
   assigned_nurse_id: number | null;
   assigned_nurse_name: string | null;
+  matched_staff_name?: string | null;
   admin_message: string | null;
   can_act?: boolean;
   created_at: string | null;
@@ -846,21 +869,117 @@ export function createPatientCareRequest(
   token: string,
   payload: {
     care_type: CareRequestType;
+    staff_type?: ExtraCareStaffType;
+    gender_preference?: "" | "any" | "female" | "male";
     start_date: string;
+    start_time?: string;
     duration_text?: string;
     duration_value?: number;
-    duration_unit?: "hours" | "days";
+    duration_unit?: "hours" | "days" | "24h";
     hours_per_day?: number | null;
     note: string;
     original_text?: string;
     original_lang?: string;
     input_method?: CheckinInputMethod;
+    terms_accepted?: boolean;
   }
 ): Promise<CareRequestItem> {
   return apiFetch("/patient/care-requests", token, {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export interface ExtraCareAvailability {
+  nursing_available: boolean;
+  non_nursing_available: boolean;
+  nursing_minimum_hours: number | null;
+  non_nursing_minimum_hours: number | null;
+  nursing_has_24h: boolean;
+  non_nursing_has_24h: boolean;
+}
+
+export interface ExtraCareQuote {
+  staff_type: "nursing" | "non_nursing";
+  care_type: CareRequestType;
+  day_hours: number;
+  night_hours: number;
+  total_hours: number;
+  total_paise: number;
+  currency: string;
+  minimum_hours_applied: number;
+  terms_text: string;
+  terms_version: number;
+}
+
+export interface ExtraCarePaymentInfo {
+  id: number;
+  care_request_id: number;
+  patient_id: number;
+  provider: string;
+  gateway_order_id: string;
+  gateway_payment_id: string;
+  upi_qr_payload: string;
+  upi_intent_url: string;
+  amount_paise: number;
+  currency: string;
+  status: "pending" | "paid" | "failed" | "expired" | "none";
+  expires_at: string | null;
+  paid_at: string | null;
+  failure_reason: string;
+  test_mode: boolean;
+  receipt_number: string;
+}
+
+export function fetchExtraCareAvailability(token: string): Promise<ExtraCareAvailability> {
+  return apiFetch("/extra-care/availability", token);
+}
+
+export function fetchExtraCareQuote(
+  token: string,
+  payload: {
+    staff_type: "nursing" | "non_nursing";
+    care_type: CareRequestType;
+    start_date: string;
+    start_time: string;
+    duration_value: number;
+    duration_unit: "hours" | "days" | "24h";
+    hours_per_day?: number | null;
+  }
+): Promise<ExtraCareQuote> {
+  return apiFetch("/extra-care/quote", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function initiateCareRequestPayment(
+  token: string,
+  requestId: number
+): Promise<ExtraCarePaymentInfo> {
+  return apiFetch(`/patient/care-requests/${requestId}/pay`, token, { method: "POST" });
+}
+
+export function fetchCareRequestPaymentStatus(
+  token: string,
+  requestId: number
+): Promise<ExtraCarePaymentInfo> {
+  return apiFetch(`/patient/care-requests/${requestId}/payment-status`, token);
+}
+
+export function mockPayCareRequest(
+  token: string,
+  requestId: number,
+  outcome: "paid" | "failed" = "paid"
+): Promise<ExtraCarePaymentInfo> {
+  return apiFetch(`/patient/care-requests/${requestId}/mock-pay`, token, {
+    method: "POST",
+    body: JSON.stringify({ outcome }),
+  });
+}
+
+export function careRequestReceiptUrl(requestId: number): string {
+  return `${API_BASE_URL}/patient/care-requests/${requestId}/receipt.pdf`;
 }
 
 export function agreePatientCareRequest(token: string, requestId: number): Promise<CareRequestItem> {
@@ -1149,6 +1268,10 @@ export interface NurseVisit extends Visit {
   covering_for?: string | null;
   arrived_at?: string | null;
   finished_at?: string | null;
+  staff_type?: string;
+  care_request_id?: number | null;
+  staff_amount_paise?: number | null;
+  care_request_help_note?: string;
   extra_charges_total?: number;
   has_pending_extra_charges?: boolean;
   extra_charges_pending_count?: number;
@@ -1587,6 +1710,8 @@ export interface NurseMeResponse {
   email: string;
   full_name: string;
   role: string;
+  staff_type?: string;
+  id_verification_status?: string;
   work_phone: string | null;
   profile_complete: boolean;
   phone_shared_consent_at: string | null;
@@ -1680,6 +1805,11 @@ export interface NurseThreadItem {
   cover_care_type?: string[];
   is_incoming?: boolean;
   can_assign?: boolean;
+  current_nurse_id?: number | null;
+  current_nurse_name?: string | null;
+  main_nurse_id?: number | null;
+  is_other_main_nurse?: boolean;
+  is_back_with_main?: boolean;
   visit_id: number | null;
   created_at: string;
   closed_at: string | null;
@@ -1935,7 +2065,14 @@ export function stopVisitLiveLocation(
 export function arriveVisit(
   token: string,
   visitId: number,
-  payload?: { client_time?: string; offline?: boolean }
+  payload?: {
+    client_time?: string;
+    offline?: boolean;
+    lat?: number;
+    lng?: number;
+    accuracy_m?: number;
+    location_status?: "ok" | "unavailable";
+  }
 ): Promise<{ visit_id: number; arrived_at: string; arrived_offline: boolean }> {
   return apiFetch(`/nurse/visits/${visitId}/arrive`, token, {
     method: "POST",
@@ -1946,11 +2083,91 @@ export function arriveVisit(
 export function finishVisit(
   token: string,
   visitId: number,
-  payload?: { client_time?: string; offline?: boolean }
+  payload?: {
+    client_time?: string;
+    offline?: boolean;
+    lat?: number;
+    lng?: number;
+    accuracy_m?: number;
+    location_status?: "ok" | "unavailable";
+  }
 ): Promise<{ visit_id: number; arrived_at: string; finished_at: string; actual_duration_minutes: number }> {
   return apiFetch(`/nurse/visits/${visitId}/finish`, token, {
     method: "POST",
     body: JSON.stringify(payload || {}),
+  });
+}
+
+export interface StaffOpenRequest {
+  offer_id: number;
+  care_request_id: number;
+  status: string;
+  staff_type: string;
+  care_type: string;
+  start_date: string;
+  start_time: string;
+  duration_text: string;
+  duration_value: number;
+  duration_unit: string;
+  gender_preference: string;
+  area: string;
+  staff_amount_paise: number;
+  currency: string;
+  notified_at: string | null;
+}
+
+export function fetchOpenStaffRequests(token: string): Promise<StaffOpenRequest[]> {
+  return apiFetch("/staff/requests/open", token);
+}
+
+export function acceptStaffRequest(
+  token: string,
+  careRequestId: number
+): Promise<{ ok: boolean; offer_id: number; care_request_id: number; status: string; visit_ids: number[] }> {
+  return apiFetch(`/staff/requests/${careRequestId}/accept`, token, {
+    method: "POST",
+  });
+}
+
+export function declineStaffRequest(
+  token: string,
+  careRequestId: number,
+  reason: string = ""
+): Promise<{ ok: boolean; status: string }> {
+  return apiFetch(`/staff/requests/${careRequestId}/decline`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export function registerStaffPushToken(
+  token: string,
+  payload: { token: string; platform: string; device_id?: string }
+): Promise<{ ok: boolean }> {
+  return apiFetch("/staff/push-token", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function removeStaffPushToken(
+  token: string,
+  payload?: { token?: string; device_id?: string }
+): Promise<{ ok: boolean; deleted: number }> {
+  return apiFetch("/staff/push-token", token, {
+    method: "DELETE",
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export function completeNonNursingVisit(
+  token: string,
+  visitId: number,
+  payload: { tasks_done: string[]; notes: string }
+): Promise<{ visit_id: number; status: string; completed_at: string }> {
+  return apiFetch(`/staff/visits/${visitId}/complete`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 

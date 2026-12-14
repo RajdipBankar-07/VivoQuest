@@ -1000,7 +1000,40 @@ export type NurseTranslationKey =
   | "candidatePhoneMissingError"
   | "offlineGateNotice"
   | "retryBtn"
-  | "saveBtn";
+  | "saveBtn"
+  | "tabRequests"
+  | "tabMyVisits"
+  | "tabProfile"
+  | "requestsTitle"
+  | "requestsSubtitle"
+  | "noNewRequests"
+  | "youWillEarn"
+  | "acceptRequest"
+  | "notInterested"
+  | "requestAlreadyTaken"
+  | "offlineRequestsBanner"
+  | "myVisitsTitle"
+  | "staffUpcomingTab"
+  | "completedVisits"
+  | "noAssignedVisits"
+  | "whatHelpIsNeeded"
+  | "openMap"
+  | "messagePatient"
+  | "staffEarningsLabel"
+  | "completeVisitBtn"
+  | "tasksCompletedLabel"
+  | "visitNotesLabel"
+  | "staffProfileTitle"
+  | "staffTypeNursing"
+  | "staffTypeNonNursing"
+  | "idVerificationLabel"
+  | "idStatusVerified"
+  | "idStatusPending"
+  | "idStatusRejected"
+  | "idStatusUnverified"
+  | "availabilityAndLeave"
+  | "languageLabel"
+  | "signOutBtn";
 
 const NURSE_EN: Record<NurseTranslationKey, string> = {
   tabToday: "Today",
@@ -1195,6 +1228,39 @@ const NURSE_EN: Record<NurseTranslationKey, string> = {
   offlineGateNotice: "You appear to be offline. Connect to the internet to verify your work phone.",
   retryBtn: "Retry",
   saveBtn: "Save",
+  tabRequests: "Requests",
+  tabMyVisits: "My visits",
+  tabProfile: "Profile",
+  requestsTitle: "Open Requests",
+  requestsSubtitle: "First to accept gets the visit",
+  noNewRequests: "No new requests right now",
+  youWillEarn: "You will earn",
+  acceptRequest: "Accept",
+  notInterested: "Not interested",
+  requestAlreadyTaken: "This request has already been taken",
+  offlineRequestsBanner: "Offline · showing cached requests. Connect to accept.",
+  myVisitsTitle: "My Visits",
+  staffUpcomingTab: "Upcoming",
+  completedVisits: "Completed",
+  noAssignedVisits: "No visits assigned yet.",
+  whatHelpIsNeeded: "What help is needed",
+  openMap: "Open in Maps",
+  messagePatient: "Message Patient",
+  staffEarningsLabel: "Your earnings",
+  completeVisitBtn: "Complete Visit",
+  tasksCompletedLabel: "Tasks completed",
+  visitNotesLabel: "Visit notes",
+  staffProfileTitle: "Staff Profile",
+  staffTypeNursing: "Nursing Staff",
+  staffTypeNonNursing: "Non-nursing Care Attendant",
+  idVerificationLabel: "ID Verification",
+  idStatusVerified: "Verified",
+  idStatusPending: "Pending review",
+  idStatusRejected: "Rejected",
+  idStatusUnverified: "Not verified",
+  availabilityAndLeave: "Availability and Leave",
+  languageLabel: "Language",
+  signOutBtn: "Sign Out",
 };
 
 const NURSE_HI: Partial<Record<NurseTranslationKey, string>> = {
@@ -1390,6 +1456,39 @@ const NURSE_HI: Partial<Record<NurseTranslationKey, string>> = {
   offlineGateNotice: "आप ऑफ़लाइन प्रतीत होती हैं। अपना कार्य फ़ोन सत्यापित करने के लिए इंटरनेट से जुड़ें।",
   retryBtn: "पुनः प्रयास करें",
   saveBtn: "सहेजें",
+  tabRequests: "अनुरोध",
+  tabMyVisits: "मेरी विज़िट",
+  tabProfile: "प्रोफ़ाइल",
+  requestsTitle: "खुले अनुरोध",
+  requestsSubtitle: "पहले स्वीकार करने वाले को विज़िट मिलेगी",
+  noNewRequests: "अभी कोई नया अनुरोध नहीं है",
+  youWillEarn: "आपकी कमाई",
+  acceptRequest: "स्वीकार करें",
+  notInterested: "रुचि नहीं",
+  requestAlreadyTaken: "यह अनुरोध पहले ही लिया जा चुका है",
+  offlineRequestsBanner: "ऑफ़लाइन · सहेजे गए अनुरोध दिख रहे हैं। स्वीकार करने के लिए इंटरनेट से जुड़ें।",
+  myVisitsTitle: "मेरी विज़िट",
+  staffUpcomingTab: "आगामी",
+  completedVisits: "पूर्ण",
+  noAssignedVisits: "अभी कोई विज़िट असाइन नहीं है।",
+  whatHelpIsNeeded: "किस मदद की आवश्यकता है",
+  openMap: "मैप्स में खोलें",
+  messagePatient: "मरीज़ को संदेश भेजें",
+  staffEarningsLabel: "आपकी कमाई",
+  completeVisitBtn: "विज़िट पूर्ण करें",
+  tasksCompletedLabel: "पूर्ण किए गए कार्य",
+  visitNotesLabel: "विज़िट नोट्स",
+  staffProfileTitle: "स्टाफ़ प्रोफ़ाइल",
+  staffTypeNursing: "नर्सिंग स्टाफ़",
+  staffTypeNonNursing: "नॉन-नर्सिंग केयर अटेंडेंट",
+  idVerificationLabel: "आईडी सत्यापन",
+  idStatusVerified: "सत्यापित",
+  idStatusPending: "समीक्षा लंबित",
+  idStatusRejected: "अस्वीकृत",
+  idStatusUnverified: "असत्यापित",
+  availabilityAndLeave: "उपलब्धता और अवकाश",
+  languageLabel: "भाषा",
+  signOutBtn: "साइन आउट",
 };
 
 const NURSE_MR: Partial<Record<NurseTranslationKey, string>> = {
@@ -1585,6 +1684,39 @@ const NURSE_MR: Partial<Record<NurseTranslationKey, string>> = {
   offlineGateNotice: "तुम्ही ऑफलाइन दिसत आहात. तुमचा कामाचा फोन तपासण्यासाठी इंटरनेटशी कनेक्ट करा.",
   retryBtn: "पुन्हा प्रयत्न करा",
   saveBtn: "जतन करा",
+  tabRequests: "विनंत्या",
+  tabMyVisits: "माझ्या भेटी",
+  tabProfile: "प्रोफाइल",
+  requestsTitle: "खुल्या विनंत्या",
+  requestsSubtitle: "प्रथम स्वीकारणाऱ्याला भेट मिळेल",
+  noNewRequests: "सध्या कोणत्याही नवीन विनंत्या नाहीत",
+  youWillEarn: "तुमची कमाई",
+  acceptRequest: "स्वीकारा",
+  notInterested: "स्वारस्य नाही",
+  requestAlreadyTaken: "ही विनंती आधीच स्वीकारली गेली आहे",
+  offlineRequestsBanner: "ऑफलाइन · जतन केलेल्या विनंत्या दिसत आहेत. स्वीकारण्यासाठी इंटरनेटशी कनेक्ट करा.",
+  myVisitsTitle: "माझ्या भेटी",
+  staffUpcomingTab: "आगामी",
+  completedVisits: "पूर्ण",
+  noAssignedVisits: "अद्याप कोणतीही भेट नेमलेली नाही.",
+  whatHelpIsNeeded: "कोणत्या मदतीची गरज आहे",
+  openMap: "मॅप्समध्ये उघडा",
+  messagePatient: "रुग्णाला संदेश पाठवा",
+  staffEarningsLabel: "तुमची कमाई",
+  completeVisitBtn: "भेट पूर्ण करा",
+  tasksCompletedLabel: "पूर्ण केलेली कामे",
+  visitNotesLabel: "भेटीच्या नोंदी",
+  staffProfileTitle: "स्टाफ प्रोफाइल",
+  staffTypeNursing: "नर्सिंग स्टाफ",
+  staffTypeNonNursing: "नॉन-नर्सिंग केअर अटेंडंट",
+  idVerificationLabel: "ओळखपत्र पडताळणी",
+  idStatusVerified: "पडताळलेले",
+  idStatusPending: "तपासणी प्रलंबित",
+  idStatusRejected: "नाकारलेले",
+  idStatusUnverified: "पडताळलेले नाही",
+  availabilityAndLeave: "उपलब्धता आणि रजा",
+  languageLabel: "भाषा",
+  signOutBtn: "साइन आउट",
 };
 
 const NURSE_STRINGS: Record<AppLang, Partial<Record<NurseTranslationKey, string>>> = {

@@ -26,6 +26,7 @@ import {
 } from "lucide-react-native";
 import { acceptVisit, ApiError, fetchPatientCurrentVisits, getLocalIsoDate, proposeVisitTime, Visit } from "../../api";
 import { AppLang, formatStr, getStr, STRINGS } from "../../i18n";
+import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { getFriendlyStatusLabel } from "../../components/StatusBadge";
 import { theme } from "../../theme";
@@ -586,6 +587,23 @@ export default function PatientVisitsScreen({
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.pageBg }}>
+      <PatientAppHeader
+        title="Visits"
+        subtitle="VivoQuest"
+        patientName={_patientName}
+        lang={lang}
+        topInset={topInset}
+        unreadCount={unreadCount}
+        unreadMessagesCount={unreadMessagesCount}
+        unreadAlertsCount={unreadAlertsCount}
+        unreadSupportCount={unreadSupportCount}
+        onOpenStore={onOpenStore}
+        onOpenNotifications={onOpenNotifications}
+        onOpenPastReports={onOpenReports}
+        onOpenMessages={onOpenMessages}
+        onOpenAlerts={onOpenAlerts}
+        onOpenSupport={onOpenSupport}
+      />
       <ScrollView
         contentContainerStyle={{ paddingBottom: 28 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
@@ -602,7 +620,7 @@ export default function PatientVisitsScreen({
             borderBottomLeftRadius: 36,
             borderBottomRightRadius: 36,
             overflow: "hidden",
-            paddingTop: topInset + 12,
+            paddingTop: 6,
             paddingBottom: 22,
             paddingHorizontal: 16,
             backgroundColor: COLORS.heroStart,
@@ -623,130 +641,6 @@ export default function PatientVisitsScreen({
               <Rect x={0} y={0} width={heroSize.width} height={heroSize.height} fill="url(#visitsHeroGrad)" />
             </Svg>
           ) : null}
-
-          {/* Header Row */}
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text
-                numberOfLines={1}
-                style={{
-                  fontFamily: FONT_FAMILY,
-                  fontSize: 22,
-                  fontWeight: "800",
-                  color: "#FFFFFF",
-                  letterSpacing: -0.3,
-                }}
-              >
-                Visits
-              </Text>
-              <Text
-                numberOfLines={1}
-                style={{
-                  fontFamily: FONT_FAMILY,
-                  fontSize: 12.5,
-                  fontWeight: "500",
-                  color: "rgba(255,255,255,0.85)",
-                  marginTop: 1,
-                }}
-              >
-                VivoQuest
-              </Text>
-            </View>
-
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <TouchableOpacity
-                onPress={onOpenStore}
-                disabled={!onOpenStore}
-                accessibilityRole="button"
-                accessibilityLabel={getStr(lang, "storeLabel")}
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: "rgba(255,255,255,0.16)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.18)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <ShoppingBag size={20} color="#FFFFFF" strokeWidth={2} />
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={onOpenNotifications}
-                accessibilityRole="button"
-                accessibilityLabel="Notifications"
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: "rgba(255,255,255,0.16)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.18)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Bell size={20} color="#FFFFFF" strokeWidth={2} />
-                {unreadCount > 0 ? (
-                  <View
-                    style={{
-                      position: "absolute",
-                      top: -4,
-                      right: -4,
-                      minWidth: 19,
-                      height: 19,
-                      borderRadius: 10,
-                      backgroundColor: "#E53935",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      paddingHorizontal: 4,
-                      borderWidth: 1.5,
-                      borderColor: COLORS.heroEnd,
-                    }}
-                  >
-                    <Text style={{ fontFamily: FONT_FAMILY, color: "#FFFFFF", fontSize: 10.5, fontWeight: "700" }}>
-                      {unreadCount > 9 ? "9+" : unreadCount}
-                    </Text>
-                  </View>
-                ) : null}
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => setMenuOpen(true)}
-                accessibilityRole="button"
-                accessibilityLabel={getStr(lang, "moreOptionsLabel")}
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: "rgba(255,255,255,0.16)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.18)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <MoreVertical size={20} color="#FFFFFF" strokeWidth={2.2} />
-                {hasUnreadMenu ? (
-                  <View
-                    style={{
-                      position: "absolute",
-                      top: -2,
-                      right: -2,
-                      width: 10,
-                      height: 10,
-                      borderRadius: 5,
-                      backgroundColor: "#E53935",
-                      borderWidth: 1.5,
-                      borderColor: COLORS.heroEnd,
-                    }}
-                  />
-                ) : null}
-              </TouchableOpacity>
-            </View>
-          </View>
 
           {/* White Monthly Calendar Card */}
           <View

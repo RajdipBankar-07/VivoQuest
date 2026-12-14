@@ -28,12 +28,14 @@ import {
   MedicineHistoryDose,
   MedicineHistoryResponse,
 } from "../../api";
+import { getPatientHeaderTopPad } from "../../components/PatientAppHeader";
 import { theme } from "../../theme";
 
 interface Props {
   token: string;
   patientName?: string;
   lang?: string;
+  topInset?: number;
   onBack: () => void;
 }
 
@@ -105,8 +107,8 @@ function isWhenNeededDose(dose: MedicineHistoryDose): boolean {
   );
 }
 
-export default function PatientMedicinesWeekScreen({ token, onBack }: Props) {
-  const topPad = Platform.OS === "android" ? (StatusBar.currentHeight || 24) + 10 : 52;
+export default function PatientMedicinesWeekScreen({ token, topInset, onBack }: Props) {
+  const topPad = getPatientHeaderTopPad(topInset);
   const todayIso = useMemo(() => getLocalIsoDate(), []);
   const [weekOffset, setWeekOffset] = useState(0);
   const [selectedDate, setSelectedDate] = useState(todayIso);

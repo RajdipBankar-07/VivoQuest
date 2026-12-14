@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   RefreshControl,
   ScrollView,
@@ -12,12 +11,10 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { Eye, Lock, Trash2, UserPlus, Users } from "lucide-react-native";
+import { Mail, User, UserPlus, Users } from "lucide-react-native";
 import {
   FamilyMemberItem,
-  FamilyPreviewResponse,
   fetchFamilyMembers,
-  fetchFamilyPreview,
   fetchPatientMe,
   inviteFamilyMemberV2,
   removeFamilyMember,
@@ -25,72 +22,117 @@ import {
 } from "../../api";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
-import { SectionHeader } from "../../components/SectionHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
-import { StatusBadge } from "../../components/StatusBadge";
 import { AppLang, getStr } from "../../i18n";
 import { theme, useTextScale } from "../../theme";
 
+const COLORS = {
+  pageBg: "#F4F1FF",
+  cardBg: "#FFFFFF",
+  primary: "#5B33D6",
+  primaryDark: "#3F1FA8",
+  lightPurple: "#EDE7FF",
+  text: "#1E1540",
+  textSecondary: "#5B5478",
+  border: "#E6E0F5",
+  divider: "#EFEAF8",
+  noAccessBg: "#FDECEC",
+  noAccessText: "#B3261E",
+  readOnlyBg: "#E8F5E9",
+  readOnlyText: "#1B6E2D",
+  dangerBorder: "#F5C2C7",
+  dangerText: "#B3261E",
+};
+
+const CARD_SHADOW = {
+  shadowColor: "#3F1FA8",
+  shadowOffset: { width: 0, height: 6 },
+  shadowOpacity: 0.08,
+  shadowRadius: 16,
+  elevation: 3,
+} as const;
+
+type FamilyPermKey =
+  | "can_view_visits"
+  | "can_view_medication_records"
+  | "can_view_checkins"
+  | "can_view_reports";
+
 const PERMISSION_ROWS: Array<{
-  key:
-    | "can_view_visits"
-    | "can_view_care_plan"
-    | "can_view_medication_records"
-    | "can_view_reports"
-    | "can_view_checkins"
-    | "can_view_charges"
-    | "can_tick_reminders";
-  label: string;
+  key: FamilyPermKey;
+  title: string;
+  subtitle: string;
 }> = [
-  { key: "can_view_visits", label: "Visits and schedule" },
-  { key: "can_view_care_plan", label: "Care plan" },
-  { key: "can_view_medication_records", label: "Medication records" },
-  { key: "can_view_reports", label: "Reports" },
-  { key: "can_view_checkins", label: "Symptom check-ins" },
-  { key: "can_view_charges", label: "Can view charges" },
-  { key: "can_tick_reminders", label: "Can tick reminders for me" },
+  {
+    key: "can_view_visits",
+    title: "Visits and nurse",
+    subtitle: "Dates, times and your nurse",
+  },
+  {
+    key: "can_view_medication_records",
+    title: "Medicines",
+    subtitle: "Today's care and doses",
+  },
+  {
+    key: "can_view_checkins",
+    title: "Health readings",
+    subtitle: "BP, sugar, SpO2 and other readings",
+  },
+  {
+    key: "can_view_reports",
+    title: "Visit reports",
+    subtitle: "Reports and the PDF",
+  },
 ];
 
-function getAccessChip(m: FamilyMemberItem): { label: string; status: string } {
-  const vals = [
-    Boolean(m.can_view_visits),
-    Boolean(m.can_view_care_plan ?? m.can_view_plan),
-    Boolean(m.can_view_medication_records ?? m.can_tick_reminders),
-    Boolean(m.can_view_reports),
-    Boolean(m.can_view_checkins),
-    Boolean(m.can_view_charges),
-    Boolean(m.can_tick_reminders),
-  ];
-  const onCount = vals.filter(Boolean).length;
-  if (onCount === 0) return { label: "No access", status: "CANCELLED" };
-  if (onCount === vals.length) return { label: "Full access", status: "CONFIRMED" };
-  return { label: "Limited", status: "PENDING" };
+function getInitials(name: string): string {
+  return (
+    (name || "FM")
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p[0]?.toUpperCase() || "")
+      .join("") || "FM"
+  );
+}
+
+function getMemberPermValue(m: FamilyMemberItem, key: FamilyPermKey): boolean {
+  if (key === "can_view_medication_records") {
+    return Boolean(m.can_view_medication_records ?? m.can_tick_reminders);
+  }
+  return Boolean(m[key]);
+}
+
+function hasAnyReadOnlyAccess(m: FamilyMemberItem): boolean {
+  return PERMISSION_ROWS.some((row) => getMemberPermValue(m, row.key));
 }
 
 export default function PatientFamilyScreen({
   token,
   patientName = "Patient",
   lang = "en",
+  topInset,
+  unreadCount = 0,
+  onOpenNotifications,
   onBack,
 }: {
   token: string;
   patientName?: string;
   lang?: AppLang;
+  topInset?: number;
+  unreadCount?: number;
+  onOpenNotifications?: () => void;
   onBack: () => void;
 }) {
   const { s } = useTextScale();
   const [patientId, setPatientId] = useState<number | null>(null);
   const [members, setMembers] = useState<FamilyMemberItem[]>([]);
   const [relationsById, setRelationsById] = useState<Record<number, string>>({});
-  const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
 
   const [fullName, setFullName] = useState("");
   const [contact, setContact] = useState("");
   const [relation, setRelation] = useState("");
   const [inviteInfo, setInviteInfo] = useState("");
-
-  const [previewData, setPreviewData] = useState<FamilyPreviewResponse | null>(null);
-  const [previewBusy, setPreviewBusy] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -127,22 +169,27 @@ export default function PatientFamilyScreen({
     setTimeout(() => setToast(""), 2000);
   }
 
+  const trimmedName = fullName.trim();
+  const trimmedContact = contact.trim();
+  const isEmailInput = trimmedContact.includes("@");
+  const isValidContact = isEmailInput
+    ? /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedContact)
+    : trimmedContact.replace(/\D/g, "").length >= 8;
+  const canInvite =
+    trimmedName.length > 0 &&
+    isValidContact &&
+    members.length < 6 &&
+    busyKey !== "invite";
+
   async function handleInvite() {
-    if (busyKey) return;
-    const nameTrim = fullName.trim();
-    const contactTrim = contact.trim();
-    if (!nameTrim || !contactTrim) {
-      setError("Please enter name and email or phone.");
-      return;
-    }
-    const isEmail = contactTrim.includes("@");
+    if (!canInvite) return;
     setBusyKey("invite");
     setError("");
     setInviteInfo("");
     try {
       const created = await inviteFamilyMemberV2(token, {
-        full_name: nameTrim,
-        ...(isEmail ? { email: contactTrim } : { phone: contactTrim }),
+        full_name: trimmedName,
+        ...(isEmailInput ? { email: trimmedContact } : { phone: trimmedContact }),
       });
       if (relation.trim()) {
         setRelationsById((prev) => ({ ...prev, [created.id]: relation.trim() }));
@@ -161,14 +208,7 @@ export default function PatientFamilyScreen({
 
   async function handleTogglePerm(
     m: FamilyMemberItem,
-    key:
-      | "can_view_visits"
-      | "can_view_care_plan"
-      | "can_view_medication_records"
-      | "can_view_reports"
-      | "can_view_checkins"
-      | "can_view_charges"
-      | "can_tick_reminders",
+    key: FamilyPermKey,
     val: boolean
   ) {
     if (!patientId) return;
@@ -179,7 +219,6 @@ export default function PatientFamilyScreen({
           ? {
               ...item,
               [key]: val,
-              ...(key === "can_view_care_plan" ? { can_view_plan: val } : {}),
             }
           : item
       )
@@ -194,19 +233,6 @@ export default function PatientFamilyScreen({
     }
   }
 
-  async function handleOpenPreview(m: FamilyMemberItem) {
-    if (previewBusy) return;
-    setPreviewBusy(true);
-    setError("");
-    try {
-      setPreviewData(await fetchFamilyPreview(token, m.id));
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not load preview");
-    } finally {
-      setPreviewBusy(false);
-    }
-  }
-
   async function confirmRemove() {
     if (!patientId || !revokeTarget || busyKey) return;
     setBusyKey("remove");
@@ -215,8 +241,8 @@ export default function PatientFamilyScreen({
       const removedId = revokeTarget.id;
       await removeFamilyMember(token, patientId, removedId);
       setMembers((prev) => prev.filter((item) => item.id !== removedId));
-      if (selectedMemberId === removedId) setSelectedMemberId(null);
       setRevokeTarget(null);
+      showToast(`${revokeTarget.full_name} removed`);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not remove family member");
     } finally {
@@ -224,352 +250,366 @@ export default function PatientFamilyScreen({
     }
   }
 
-  const selectedMember = members.find((m) => m.id === selectedMemberId) || null;
-
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: theme.colors.background }}
+      style={{ flex: 1, backgroundColor: COLORS.pageBg }}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
       <PatientAppHeader
-        title={selectedMember ? `What ${selectedMember.full_name} can see` : `Family (${members.length}/6)`}
+        title={`Family (${members.length}/6)`}
         patientName={patientName}
-        onBack={() => {
-          if (selectedMember) setSelectedMemberId(null);
-          else onBack();
-        }}
+        lang={lang}
+        topInset={topInset}
+        unreadCount={unreadCount}
+        onOpenNotifications={onOpenNotifications}
+        onBack={onBack}
       />
 
       <ScrollView
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 12 }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
+        contentContainerStyle={{ padding: 16, paddingBottom: 36, gap: 16 }}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />
+        }
       >
         {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
+
         {toast ? (
           <View
             style={{
               backgroundColor: theme.colors.successBg,
               borderColor: theme.colors.successBorder,
               borderWidth: 1,
-              borderRadius: theme.radii.md,
-              padding: 10,
+              borderRadius: 14,
+              padding: 12,
             }}
           >
-            <Text style={{ fontSize: s(15), fontWeight: "700", color: theme.colors.successText }}>{toast}</Text>
+            <Text style={{ fontSize: s(14), fontWeight: "700", color: theme.colors.successText }}>
+              {toast}
+            </Text>
           </View>
         ) : null}
 
-        {selectedMember ? (
-          <>
+        {/* Invite a family member Card */}
+        <View
+          style={{
+            backgroundColor: COLORS.cardBg,
+            borderRadius: 24,
+            padding: 18,
+            gap: 12,
+            ...CARD_SHADOW,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <View
               style={{
-                backgroundColor: theme.colors.card,
-                borderRadius: theme.radii.lg,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                padding: 16,
-                gap: 6,
-                ...theme.shadow.card,
+                width: 44,
+                height: 44,
+                borderRadius: 14,
+                backgroundColor: COLORS.primary,
+                alignItems: "center",
+                justifyContent: "center",
               }}
             >
-              {PERMISSION_ROWS.map((row) => {
-                const currentVal =
-                  row.key === "can_view_care_plan"
-                    ? Boolean(selectedMember.can_view_care_plan ?? selectedMember.can_view_plan)
-                    : row.key === "can_view_medication_records"
-                      ? Boolean(selectedMember.can_view_medication_records ?? selectedMember.can_tick_reminders)
-                      : Boolean(selectedMember[row.key]);
+              <UserPlus size={20} color="#FFFFFF" strokeWidth={2.2} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ fontSize: s(17), fontWeight: "800", color: COLORS.text }}>
+                Invite a family member
+              </Text>
+              <Text style={{ fontSize: s(13), color: COLORS.textSecondary, marginTop: 1 }}>
+                {members.length} of 6 invited
+              </Text>
+            </View>
+          </View>
 
-                return (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+              borderWidth: 1,
+              borderColor: COLORS.border,
+              borderRadius: 16,
+              paddingHorizontal: 14,
+              minHeight: 50,
+              backgroundColor: "#FAF9FE",
+            }}
+          >
+            <User size={18} color={COLORS.primary} />
+            <TextInput
+              value={fullName}
+              onChangeText={setFullName}
+              placeholder="Full name"
+              placeholderTextColor="#948FB0"
+              style={{ flex: 1, fontSize: s(15), color: COLORS.text, paddingVertical: 10 }}
+              accessibilityLabel="Full name"
+            />
+          </View>
+
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+              borderWidth: 1,
+              borderColor: COLORS.border,
+              borderRadius: 16,
+              paddingHorizontal: 14,
+              minHeight: 50,
+              backgroundColor: "#FAF9FE",
+            }}
+          >
+            <Mail size={18} color={COLORS.primary} />
+            <TextInput
+              value={contact}
+              onChangeText={setContact}
+              placeholder="Email or phone number"
+              placeholderTextColor="#948FB0"
+              autoCapitalize="none"
+              keyboardType="email-address"
+              style={{ flex: 1, fontSize: s(15), color: COLORS.text, paddingVertical: 10 }}
+              accessibilityLabel="Email or phone number"
+            />
+          </View>
+
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+              borderWidth: 1,
+              borderColor: COLORS.border,
+              borderRadius: 16,
+              paddingHorizontal: 14,
+              minHeight: 50,
+              backgroundColor: "#FAF9FE",
+            }}
+          >
+            <Users size={18} color={COLORS.primary} />
+            <TextInput
+              value={relation}
+              onChangeText={setRelation}
+              placeholder="Relation (e.g. Son, Daughter, Spouse)"
+              placeholderTextColor="#948FB0"
+              style={{ flex: 1, fontSize: s(15), color: COLORS.text, paddingVertical: 10 }}
+              accessibilityLabel="Relation"
+            />
+          </View>
+
+          <Text style={{ fontSize: s(12.5), color: COLORS.textSecondary, lineHeight: 18 }}>
+            They will get an invite and set their own password.
+          </Text>
+
+          {inviteInfo ? (
+            <View
+              style={{
+                backgroundColor: theme.colors.infoBg,
+                borderColor: theme.colors.infoBorder,
+                borderWidth: 1,
+                borderRadius: 14,
+                padding: 12,
+              }}
+            >
+              <Text style={{ fontSize: s(13.5), fontWeight: "700", color: theme.colors.infoText }}>
+                {inviteInfo}
+              </Text>
+            </View>
+          ) : null}
+
+          <TouchableOpacity
+            onPress={handleInvite}
+            disabled={!canInvite}
+            accessibilityRole="button"
+            accessibilityLabel="Send Invite"
+            activeOpacity={0.8}
+            style={{
+              minHeight: 50,
+              borderRadius: 16,
+              backgroundColor: canInvite ? COLORS.primary : "#C8BDF2",
+              alignItems: "center",
+              justifyContent: "center",
+              paddingHorizontal: 16,
+            }}
+          >
+            {busyKey === "invite" ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <Text style={{ fontSize: s(15.5), fontWeight: "800", color: "#FFFFFF" }}>
+                {members.length >= 6 ? "Maximum 6 members reached" : "Send Invite"}
+              </Text>
+            )}
+          </TouchableOpacity>
+        </View>
+
+        {/* FAMILY MEMBERS (n) */}
+        <Text
+          style={{
+            fontSize: s(12.5),
+            fontWeight: "800",
+            color: COLORS.textSecondary,
+            letterSpacing: 0.6,
+            marginTop: 2,
+          }}
+        >
+          FAMILY MEMBERS ({members.length})
+        </Text>
+
+        {loading ? (
+          <LoadingState count={2} />
+        ) : members.length === 0 ? (
+          <EmptyState
+            icon={<Users size={24} color={COLORS.primary} />}
+            title="No family members invited yet"
+            description="Invite up to 6 family members above to let them view your care details."
+          />
+        ) : (
+          members.map((m) => {
+            const hasAccess = hasAnyReadOnlyAccess(m);
+            const rel = relationsById[m.id];
+            const contactLine =
+              m.phone && (!m.email || m.email.endsWith("@phone.vivoquest.local"))
+                ? m.phone
+                : m.email || m.phone || "";
+
+            return (
+              <View
+                key={m.id}
+                style={{
+                  backgroundColor: COLORS.cardBg,
+                  borderRadius: 24,
+                  padding: 18,
+                  gap: 12,
+                  ...CARD_SHADOW,
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
                   <View
-                    key={row.key}
                     style={{
-                      minHeight: 52,
-                      flexDirection: "row",
-                      justifyContent: "space-between",
+                      width: 46,
+                      height: 46,
+                      borderRadius: 23,
+                      backgroundColor: COLORS.lightPurple,
                       alignItems: "center",
-                      borderBottomWidth: 1,
-                      borderBottomColor: theme.colors.border,
-                      paddingVertical: 6,
+                      justifyContent: "center",
+                      flexShrink: 0,
                     }}
                   >
-                    <Text style={{ fontSize: s(16), fontWeight: "600", color: theme.colors.textPrimary, flex: 1 }}>
-                      {row.label}
+                    <Text style={{ fontSize: s(16), fontWeight: "800", color: COLORS.primaryDark }}>
+                      {getInitials(m.full_name)}
                     </Text>
-                    <Switch
-                      accessibilityLabel={`${row.label} for ${selectedMember.full_name}`}
-                      value={currentVal}
-                      onValueChange={(v) => handleTogglePerm(selectedMember, row.key, v)}
-                      trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
-                    />
                   </View>
-                );
-              })}
-
-              {/* Locked Clinical Notes Row */}
-              <View
-                style={{
-                  minHeight: 52,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 10,
-                  paddingTop: 8,
-                }}
-              >
-                <Lock size={18} color={theme.colors.textSecondary} />
-                <Text style={{ fontSize: s(15), fontWeight: "600", color: theme.colors.textSecondary, flex: 1 }}>
-                  Clinical notes: Visible to care professionals only
-                </Text>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              accessibilityLabel={`Preview what ${selectedMember.full_name} sees`}
-              disabled={previewBusy}
-              onPress={() => handleOpenPreview(selectedMember)}
-              style={{
-                minHeight: 50,
-                borderRadius: theme.radii.md,
-                backgroundColor: theme.colors.primary,
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 8,
-                opacity: previewBusy ? 0.65 : 1,
-              }}
-            >
-              {previewBusy ? <ActivityIndicator color="#FFFFFF" /> : <Eye size={19} color="#FFFFFF" />}
-              <Text style={{ fontSize: s(16), fontWeight: "700", color: "#FFFFFF" }}>
-                Preview what {selectedMember.full_name} sees
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              accessibilityLabel={`Remove ${selectedMember.full_name}'s access`}
-              onPress={() => setRevokeTarget(selectedMember)}
-              style={{
-                minHeight: 50,
-                borderRadius: theme.radii.md,
-                borderWidth: 1,
-                borderColor: theme.colors.dangerBorder,
-                backgroundColor: theme.colors.dangerBg,
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 8,
-              }}
-            >
-              <Trash2 size={18} color={theme.colors.dangerText} />
-              <Text style={{ fontSize: s(16), fontWeight: "700", color: theme.colors.dangerText }}>
-                Remove {selectedMember.full_name}&apos;s access
-              </Text>
-            </TouchableOpacity>
-          </>
-        ) : (
-          <>
-            {inviteInfo ? (
-              <View
-                style={{
-                  backgroundColor: theme.colors.successBg,
-                  borderColor: theme.colors.successBorder,
-                  borderWidth: 1,
-                  borderRadius: theme.radii.lg,
-                  padding: 14,
-                }}
-              >
-                <Text style={{ fontSize: s(16), fontWeight: "700", color: theme.colors.successText }}>{inviteInfo}</Text>
-              </View>
-            ) : null}
-
-            {/* Invite Form (no password field) */}
-            {members.length < 6 ? (
-              <View
-                style={{
-                  backgroundColor: theme.colors.card,
-                  borderRadius: theme.radii.lg,
-                  borderWidth: 1,
-                  borderColor: theme.colors.border,
-                  padding: 16,
-                  gap: 10,
-                  ...theme.shadow.card,
-                }}
-              >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  <UserPlus size={20} color={theme.colors.primary} />
-                  <Text style={{ fontSize: s(18), fontWeight: "700", color: theme.colors.textPrimary }}>
-                    Invite family member ({members.length}/6)
-                  </Text>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text numberOfLines={2} style={{ fontSize: s(16.5), fontWeight: "800", color: COLORS.text }}>
+                      {m.full_name}
+                      {rel ? ` (${rel})` : ""}
+                    </Text>
+                    {contactLine ? (
+                      <Text numberOfLines={1} style={{ fontSize: s(13), color: COLORS.textSecondary, marginTop: 1 }}>
+                        {contactLine}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <View
+                    style={{
+                      backgroundColor: hasAccess ? COLORS.readOnlyBg : COLORS.noAccessBg,
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 999,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: s(11.5),
+                        fontWeight: "700",
+                        color: hasAccess ? COLORS.readOnlyText : COLORS.noAccessText,
+                      }}
+                    >
+                      {hasAccess ? "Read-only access" : "No access"}
+                    </Text>
+                  </View>
                 </View>
 
-                <TextInput
-                  accessibilityLabel="Family member name"
-                  value={fullName}
-                  onChangeText={setFullName}
-                  placeholder="Full name"
-                  style={{ minHeight: 48, borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radii.md, paddingHorizontal: 12, fontSize: s(16), backgroundColor: "#FFFFFF" }}
-                />
-                <TextInput
-                  accessibilityLabel="Email or phone"
-                  value={contact}
-                  onChangeText={setContact}
-                  placeholder="Email or phone number"
-                  autoCapitalize="none"
-                  style={{ minHeight: 48, borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radii.md, paddingHorizontal: 12, fontSize: s(16), backgroundColor: "#FFFFFF" }}
-                />
-                <TextInput
-                  accessibilityLabel="Relation"
-                  value={relation}
-                  onChangeText={setRelation}
-                  placeholder="Relation (e.g. Son, Daughter, Spouse)"
-                  style={{ minHeight: 48, borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radii.md, paddingHorizontal: 12, fontSize: s(16), backgroundColor: "#FFFFFF" }}
-                />
-                <Text style={{ fontSize: s(14), color: theme.colors.textSecondary }}>
-                  They will get an invite and set their own password.
+                <Text style={{ fontSize: s(13), fontWeight: "700", color: COLORS.primary }}>
+                  What {m.full_name} can see (read-only)
+                </Text>
+
+                <View>
+                  {PERMISSION_ROWS.map((row, idx) => {
+                    const enabled = getMemberPermValue(m, row.key);
+                    return (
+                      <View
+                        key={row.key}
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 12,
+                          paddingVertical: 11,
+                          borderBottomWidth: idx < PERMISSION_ROWS.length - 1 ? 1 : 0,
+                          borderBottomColor: COLORS.divider,
+                        }}
+                      >
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={{ fontSize: s(14.5), fontWeight: "700", color: COLORS.text }}>
+                            {row.title}
+                          </Text>
+                          <Text style={{ fontSize: s(12.5), color: COLORS.textSecondary, marginTop: 1 }}>
+                            {row.subtitle}
+                          </Text>
+                        </View>
+                        <Switch
+                          value={enabled}
+                          onValueChange={(val) => handleTogglePerm(m, row.key, val)}
+                          trackColor={{ false: "#E2DCF5", true: COLORS.primary }}
+                          thumbColor="#FFFFFF"
+                          accessibilityLabel={`${row.title} for ${m.full_name}`}
+                        />
+                      </View>
+                    );
+                  })}
+                </View>
+
+                <Text style={{ fontSize: s(12), color: COLORS.textSecondary, lineHeight: 17 }}>
+                  Family members can only view. They cannot change anything. You can turn this off at any time.
                 </Text>
 
                 <TouchableOpacity
-                  accessibilityLabel="Send family invite"
-                  disabled={busyKey === "invite"}
-                  onPress={handleInvite}
+                  onPress={() => setRevokeTarget(m)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${m.full_name}`}
+                  activeOpacity={0.75}
                   style={{
-                    minHeight: 50,
-                    backgroundColor: theme.colors.primary,
-                    borderRadius: theme.radii.md,
-                    flexDirection: "row",
+                    minHeight: 48,
+                    borderRadius: 16,
+                    borderWidth: 1,
+                    borderColor: COLORS.dangerBorder,
+                    backgroundColor: "#FFFFFF",
                     alignItems: "center",
                     justifyContent: "center",
-                    gap: 8,
-                    opacity: busyKey === "invite" ? 0.65 : 1,
+                    paddingHorizontal: 16,
                   }}
                 >
-                  {busyKey === "invite" ? <ActivityIndicator color="#FFFFFF" /> : null}
-                  <Text style={{ fontSize: s(16), fontWeight: "700", color: "#FFFFFF" }}>Send Invite</Text>
+                  <Text style={{ fontSize: s(14.5), fontWeight: "700", color: COLORS.dangerText }}>
+                    Remove {m.full_name}
+                  </Text>
                 </TouchableOpacity>
               </View>
-            ) : null}
-
-            {/* Member List */}
-            <SectionHeader title={`Family Members (${members.length})`} />
-            {loading ? (
-              <LoadingState count={3} />
-            ) : members.length === 0 ? (
-              <EmptyState
-                icon={<Users size={26} color={theme.colors.primary} />}
-                title="No family members added"
-                description="Invite up to 6 trusted family members and choose what each person can see."
-              />
-            ) : (
-              <View style={{ gap: 10 }}>
-                {members.map((m) => {
-                  const chip = getAccessChip(m);
-                  const rel = relationsById[m.id];
-                  return (
-                    <TouchableOpacity
-                      key={m.id}
-                      accessibilityLabel={`Manage ${m.full_name} access`}
-                      onPress={() => setSelectedMemberId(m.id)}
-                      style={{
-                        minHeight: 72,
-                        backgroundColor: theme.colors.card,
-                        borderRadius: theme.radii.lg,
-                        borderWidth: 1,
-                        borderColor: theme.colors.border,
-                        padding: 14,
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 10,
-                        ...theme.shadow.card,
-                      }}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ fontSize: s(16), fontWeight: "700", color: theme.colors.textPrimary }}>
-                          {m.full_name}
-                        </Text>
-                        <Text style={{ fontSize: s(14), color: theme.colors.textSecondary, marginTop: 2 }}>
-                          {[rel, m.email || m.phone].filter(Boolean).join(" • ")}
-                        </Text>
-                      </View>
-                      <StatusBadge status={chip.status} labelOverride={chip.label} lang={lang} />
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            )}
-          </>
+            );
+          })
         )}
       </ScrollView>
 
-      {/* Preview Modal */}
-      <Modal visible={previewData !== null} transparent animationType="slide" onRequestClose={() => setPreviewData(null)}>
-        <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "flex-end" }}>
-          <View
-            style={{
-              backgroundColor: theme.colors.card,
-              borderTopLeftRadius: 20,
-              borderTopRightRadius: 20,
-              padding: 20,
-              maxHeight: "80%",
-              gap: 12,
-            }}
-          >
-            <Text style={{ fontSize: s(18), fontWeight: "700", color: theme.colors.textPrimary }}>
-              Read-only Member Preview
-            </Text>
-            <ScrollView contentContainerStyle={{ gap: 10 }}>
-              {previewData ? (
-                <>
-                  <Text style={{ fontSize: s(16), fontWeight: "700", color: theme.colors.textPrimary }}>
-                    Visits: {previewData.visits ? `${previewData.visits.length} visible` : "Hidden"}
-                  </Text>
-                  <Text style={{ fontSize: s(16), fontWeight: "700", color: theme.colors.textPrimary }}>
-                    Care plan: {previewData.care_plan ? `${previewData.care_plan.length} visible` : "Hidden"}
-                  </Text>
-                  <Text style={{ fontSize: s(16), fontWeight: "700", color: theme.colors.textPrimary }}>
-                    Medication records: {previewData.medication_records ? `${previewData.medication_records.length} visible` : "Hidden"}
-                  </Text>
-                  <Text style={{ fontSize: s(16), fontWeight: "700", color: theme.colors.textPrimary }}>
-                    Reports: {previewData.reports ? `${previewData.reports.length} visible` : "Hidden"}
-                  </Text>
-                  <Text style={{ fontSize: s(16), fontWeight: "700", color: theme.colors.textPrimary }}>
-                    Symptom check-ins: {previewData.checkins ? `${previewData.checkins.length} visible` : "Hidden"}
-                  </Text>
-                  <Text style={{ fontSize: s(16), fontWeight: "700", color: theme.colors.textPrimary }}>
-                    Charges: {previewData.permissions?.can_view_charges ? "Visible" : "Hidden"}
-                  </Text>
-                  <Text style={{ fontSize: s(15), color: theme.colors.textSecondary }}>
-                    Clinical notes: Always hidden (care professionals only)
-                  </Text>
-                </>
-              ) : null}
-            </ScrollView>
-            <TouchableOpacity
-              accessibilityLabel="Close preview"
-              onPress={() => setPreviewData(null)}
-              style={{
-                minHeight: 48,
-                borderRadius: theme.radii.md,
-                backgroundColor: theme.colors.primary,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Text style={{ fontSize: s(16), fontWeight: "700", color: "#FFFFFF" }}>Close</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
       <ConfirmDialog
-        visible={revokeTarget !== null}
-        title={`Remove ${revokeTarget?.full_name || "member"}'s access?`}
-        message="They will immediately lose access to your VivoQuest data."
+        visible={Boolean(revokeTarget)}
+        title={`Remove ${revokeTarget?.full_name || "family member"}?`}
+        message="They will immediately lose access to your care details."
         confirmLabel="Remove"
         danger
         busy={busyKey === "remove"}
-        onCancel={() => setRevokeTarget(null)}
         onConfirm={confirmRemove}
+        onCancel={() => setRevokeTarget(null)}
       />
     </KeyboardAvoidingView>
   );

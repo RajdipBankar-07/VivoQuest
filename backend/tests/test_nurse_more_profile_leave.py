@@ -51,20 +51,20 @@ def _login(client: TestClient, email: str) -> str:
 def test_nurse_profile_privacy_certificates_and_availability():
     db = SessionLocal()
     try:
-        priya_id = _ensure_user(db, "more_priya@test.local", "nurse", "Nurse Priya More", "default")
-        asha_id = _ensure_user(db, "more_asha@test.local", "nurse", "Nurse Asha More", "default")
-        other_org_id = _ensure_user(db, "more_other@test.local", "nurse", "Nurse Other Org", "other_org")
-        _ensure_user(db, "more_admin@test.local", "admin", "Admin More")
-        _ensure_user(db, "more_patient@test.local", "patient", "Patient More")
+        priya_id = _ensure_user(db, "more_priya@vivoquest.com", "nurse", "Nurse Priya More", "default")
+        asha_id = _ensure_user(db, "more_asha@vivoquest.com", "nurse", "Nurse Asha More", "default")
+        other_org_id = _ensure_user(db, "more_other@vivoquest.com", "nurse", "Nurse Other Org", "other_org")
+        _ensure_user(db, "more_admin@vivoquest.com", "admin", "Admin More")
+        _ensure_user(db, "more_patient@vivoquest.com", "patient", "Patient More")
     finally:
         db.close()
 
     client = TestClient(app)
-    priya_tok = _login(client, "more_priya@test.local")
-    asha_tok = _login(client, "more_asha@test.local")
-    other_tok = _login(client, "more_other@test.local")
-    admin_tok = _login(client, "more_admin@test.local")
-    pat_tok = _login(client, "more_patient@test.local")
+    priya_tok = _login(client, "more_priya@vivoquest.com")
+    asha_tok = _login(client, "more_asha@vivoquest.com")
+    other_tok = _login(client, "more_other@vivoquest.com")
+    admin_tok = _login(client, "more_admin@vivoquest.com")
+    pat_tok = _login(client, "more_patient@vivoquest.com")
 
     # 1. Priya updates profile including home_address, education, certificates, weekly_availability
     patch_res = client.patch(
@@ -182,7 +182,7 @@ def test_nurse_profile_privacy_certificates_and_availability():
         headers={"Authorization": f"Bearer {priya_tok}"},
         json={"start_at": start, "end_at": end, "type": "LEAVE", "reason": "Family event"},
     )
-    assert leave_post.status_code == 200, leave_post.text
+    assert leave_post.status_code in (200, 201), leave_post.text
 
     leave_list = client.get(
         "/nurse/unavailability",

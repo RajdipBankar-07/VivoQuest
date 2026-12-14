@@ -1,6 +1,10 @@
 import * as Notifications from "expo-notifications";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import Constants from "expo-constants";
 import { Platform } from "react-native";
-import { ReminderItem } from "./api";
+import { registerStaffPushToken, ReminderItem, removeStaffPushToken } from "./api";
+
+const STAFF_PUSH_TOKEN_KEY = "vq_staff_expo_push_token";
 
 const SLOT_HOURS: Record<string, { hour: number; minute: number; label: string; timeText: string }> = {
   morning: { hour: 8, minute: 0, label: "Morning", timeText: "8:00 AM" },
@@ -109,4 +113,65 @@ export async function cancelAllScheduledReminders(): Promise<void> {
   } catch {
     // ignore in Expo Go / unsupported platforms
   }
+}
+
+export async function registerForStaffPushToken(apiToken: string): Promise<string | null> {
+  try {
+    if (Platform.OS === "android") {
+      await Notifications.setNotificationChannelAsync("vivoquest-staff-offers", {
+        name: "Staff Care Requests",
+        importance: Notifications.AndroidImportance.MAX,
+      });
+    }
+    const perm = await Notifications.getPermissionsAsync();
+    let granted = perm.granted;
+    if (!granted) {
+      const req = await Notifications.requestPermissionsAsync();
+      granted = req.granted;
+    }
+    if (!granted) return null;
+
+    const projectId =
+      (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId ||
+      (Constants as unknown as { easConfig?: { projectId?: string } })?.easConfig?.projectId;
+    const tokenRes = await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined);
+    const expoToken = tokenRes?.data;
+    if (!expoToken) return null;
+
+    await AsyncStorage.setItem(STAFF_PUSH_TOKEN_KEY, expoToken);
+    await registerStaffPushToken(apiToken, {
+      token: expoToken,
+      platform: Platform.OS,
+    });
+    return expoToken;
+  } catch {
+    return null;
+  }
+}
+
+export async function unregisterStaffPushToken(apiToken: string): Promise<void> {
+  try {
+    const saved = await AsyncStorage.getItem(STAFF_PUSH_TOKEN_KEY);
+    await removeStaffPushToken(apiToken, saved ? { token: saved } : undefined);
+    await AsyncStorage.removeItem(STAFF_PUSH_TOKEN_KEY);
+  } catch {
+    // non-fatal on logout
+  }
+}
+
+export function subscribeToStaffPushNotifications(
+  onData: (data: Record<string, unknown>) => void
+): () => void {
+  const sub1 = Notifications.addNotificationReceivedListener((notif) => {
+    const data = (notif?.request?.content?.data || {}) as Record<string, unknown>;
+    onData(data);
+  });
+  const sub2 = Notifications.addNotificationResponseReceivedListener((resp) => {
+    const data = (resp?.notification?.request?.content?.data || {}) as Record<string, unknown>;
+    onData(data);
+  });
+  return () => {
+    sub1.remove();
+    sub2.remove();
+  };
 }

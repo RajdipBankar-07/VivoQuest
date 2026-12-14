@@ -1,21 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Animated,
   Platform,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from "react-native";
 import {
   Calendar,
   CheckCircle2,
+  Clock,
   FileText,
   MapPin,
   WifiOff,
 } from "lucide-react-native";
-import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
+import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, Rect, Stop } from "react-native-svg";
 import { fetchNurseReports, fetchNurseVisits, NurseVisit } from "../api";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { formatShortTime } from "../components/nurse/NurseSyncPill";
@@ -87,6 +91,63 @@ function formatClockParts(timeStr: string | null | undefined): {
   };
 }
 
+function NoVisitsCalendarIllustration({ size }: { size: number }) {
+  const fade = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(fade, {
+      toValue: 1,
+      duration: 240,
+      useNativeDriver: true,
+    }).start();
+  }, [fade]);
+
+  return (
+    <Animated.View style={{ opacity: fade, alignItems: "center", marginBottom: 10 }}>
+      <Svg width={size} height={size} viewBox="0 0 120 112" fill="none">
+        <Defs>
+          <LinearGradient id="calHeaderGrad" x1="0" y1="0" x2="1" y2="1">
+            <Stop offset="0" stopColor="#5B33D6" />
+            <Stop offset="1" stopColor="#7C56F5" />
+          </LinearGradient>
+          <LinearGradient id="calBodyGrad" x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0" stopColor="#FFFFFF" />
+            <Stop offset="1" stopColor="#F5F2FF" />
+          </LinearGradient>
+        </Defs>
+        <Ellipse cx="60" cy="102" rx="34" ry="6" fill="#3F1FA8" fillOpacity="0.14" />
+        <G transform="rotate(-7 60 56)">
+          <Rect x="22" y="22" width="74" height="68" rx="16" fill="#E3DBFB" />
+        </G>
+        <Rect
+          x="24"
+          y="18"
+          width="72"
+          height="72"
+          rx="16"
+          fill="url(#calBodyGrad)"
+          stroke="#E7E1FA"
+          strokeWidth="1.5"
+        />
+        <Path
+          d="M24 34C24 25.1634 31.1634 18 40 18H80C88.8366 18 96 25.1634 96 34V40H24V34Z"
+          fill="url(#calHeaderGrad)"
+        />
+        <Rect x="40" y="10" width="7" height="16" rx="3.5" fill="#3F1FA8" />
+        <Rect x="73" y="10" width="7" height="16" rx="3.5" fill="#3F1FA8" />
+        <Circle cx="60" cy="65" r="16" fill="#E6F6EC" stroke="#15803D" strokeWidth="2.5" />
+        <Path
+          d="M52.5 65.5L57.5 70.5L68 59.5"
+          stroke="#15803D"
+          strokeWidth="3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <Circle cx="104" cy="84" r="4" fill="#CFC4FA" />
+      </Svg>
+    </Animated.View>
+  );
+}
+
 function getVisitTypeSubtitle(v: NurseVisit): string {
   if (v.template_names && v.template_names.length > 0) {
     return v.template_names.join(" · ");
@@ -104,6 +165,7 @@ export default function TodayScreen({
   onOpenPatientOverview,
   onSeeAllVisits,
   onOpenReports,
+  onOpenRequests,
   onOpenNotifications,
   onOpenNurseChat,
 }: {
@@ -116,6 +178,7 @@ export default function TodayScreen({
   onOpenPatientOverview: (patientId: number) => void;
   onSeeAllVisits: () => void;
   onOpenReports?: () => void;
+  onOpenRequests?: () => void;
   onOpenNotifications: () => void;
   onOpenNurseChat?: (
     otherNurseId: number,
@@ -125,6 +188,8 @@ export default function TodayScreen({
     visitDate?: string | null
   ) => Promise<void> | void;
 }) {
+  const { width: screenWidth } = useWindowDimensions();
+  const isSmallPhone = screenWidth < 360;
   const [visits, setVisits] = useState<NurseVisit[]>([]);
   const [pendingReportVisitIds, setPendingReportVisitIds] = useState<Set<number>>(new Set());
   const [reportsToFillCount, setReportsToFillCount] = useState(0);
@@ -280,7 +345,24 @@ export default function TodayScreen({
             </Svg>
           )}
 
-          <Text style={styles.visitsLeftText}>{visitsLeftText}</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
+            <Text style={styles.visitsLeftText}>{visitsLeftText}</Text>
+            {onOpenRequests ? (
+              <TouchableOpacity
+                onPress={onOpenRequests}
+                style={{
+                  backgroundColor: "rgba(255,255,255,0.2)",
+                  paddingHorizontal: 12,
+                  paddingVertical: 6,
+                  borderRadius: 999,
+                }}
+              >
+                <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#FFFFFF" }}>
+                  {getNurseStr(lang, "requestsTitle")}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
 
         {/* White NEXT VISIT · TODAY card inside header */}
         <View style={styles.nextCard}>
@@ -336,10 +418,39 @@ export default function TodayScreen({
               </View>
             </>
           ) : (
-            <View style={{ paddingVertical: 10, alignItems: "center" }}>
-              <Text style={{ fontSize: 16, fontWeight: "700", color: "#1E1540" }}>
-                No more visits today
-              </Text>
+            <View style={{ paddingVertical: 8, alignItems: "center" }}>
+              <NoVisitsCalendarIllustration size={isSmallPhone ? 84 : 104} />
+              <Text style={styles.noVisitsTitle}>No visits today</Text>
+              {reportsToFillCount > 0 ? (
+                <Text style={styles.noVisitsBody}>
+                  Enjoy your day. You have{" "}
+                  <Text style={styles.noVisitsCountHighlight}>
+                    {reportsToFillCount} {reportsToFillCount === 1 ? "report" : "reports"}
+                  </Text>{" "}
+                  waiting to be filled.
+                </Text>
+              ) : (
+                <Text style={styles.noVisitsBody}>
+                  Enjoy your day. All your reports are done.
+                </Text>
+              )}
+              {reportsToFillCount > 0 ? (
+                <View style={styles.fillPendingBtnOuter}>
+                  <Pressable
+                    onPress={() => (onOpenReports ? onOpenReports() : onSeeAllVisits())}
+                    accessibilityRole="button"
+                    accessibilityLabel="Fill pending reports"
+                    style={({ pressed }) => [
+                      styles.fillPendingBtn,
+                      { backgroundColor: pressed ? "#4B27B8" : "#5B33D6" },
+                    ]}
+                  >
+                    <Text numberOfLines={2} style={styles.fillPendingBtnText}>
+                      Fill pending reports
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
             </View>
           )}
         </View>
@@ -364,53 +475,54 @@ export default function TodayScreen({
             <View style={styles.summaryRow}>
               <TouchableOpacity
                 onPress={() => scrollRef.current?.scrollTo({ y: visitsSectionY, animated: true })}
-                activeOpacity={0.8}
-                style={[styles.summaryTile, { backgroundColor: "#EFEBFD" }]}
+                activeOpacity={0.85}
+                style={[styles.summaryTile, { backgroundColor: "#EDE7FF" }]}
               >
                 <View style={styles.summaryIconCircle}>
-                  <Calendar size={18} color="#5B33D6" />
+                  <Calendar size={20} color="#3F1FA8" />
                 </View>
-                <Text numberOfLines={1} style={[styles.summaryBigNum, { color: "#3F1FA8" }]}>
+                <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.summaryBigNum, { color: "#3F1FA8" }]}>
                   {todaysVisits.length}
                 </Text>
-                <Text numberOfLines={2} style={[styles.summaryLabel, { color: "#4B27B8" }]}>
+                <Text numberOfLines={2} style={[styles.summaryLabel, { color: "#3F1FA8" }]}>
                   Today's visits
                 </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 onPress={() => scrollRef.current?.scrollTo({ y: visitsSectionY, animated: true })}
-                activeOpacity={0.8}
-                style={[styles.summaryTile, { backgroundColor: "#E6F6EC" }]}
+                activeOpacity={0.85}
+                style={[styles.summaryTile, { backgroundColor: "#E3F4EA" }]}
               >
                 <View style={styles.summaryIconCircle}>
-                  <CheckCircle2 size={18} color="#14693A" />
+                  <CheckCircle2 size={20} color="#14693A" />
                 </View>
-                <Text numberOfLines={1} style={[styles.summaryBigNum, { color: "#14693A" }]}>
+                <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.summaryBigNum, { color: "#14693A" }]}>
                   {doneToday}
                   <Text style={styles.summaryDenom}> /{todaysVisits.length}</Text>
                 </Text>
                 <Text numberOfLines={2} style={[styles.summaryLabel, { color: "#14693A" }]}>
-                  Visits done
+                  Visits
                 </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 onPress={() => (onOpenReports ? onOpenReports() : onSeeAllVisits())}
-                activeOpacity={0.8}
+                activeOpacity={0.85}
                 style={[
                   styles.summaryTile,
-                  { backgroundColor: reportsToFillCount > 0 ? "#FDE8E6" : "#EFEBFD" },
+                  { backgroundColor: reportsToFillCount > 0 ? "#FDE8E6" : "#EDE7FF" },
                 ]}
               >
                 <View style={styles.summaryIconCircle}>
                   <FileText
-                    size={18}
-                    color={reportsToFillCount > 0 ? "#B3261E" : "#5B33D6"}
+                    size={20}
+                    color={reportsToFillCount > 0 ? "#B3261E" : "#3F1FA8"}
                   />
                 </View>
                 <Text
                   numberOfLines={1}
+                  adjustsFontSizeToFit
                   style={[
                     styles.summaryBigNum,
                     { color: reportsToFillCount > 0 ? "#B3261E" : "#3F1FA8" },
@@ -422,7 +534,7 @@ export default function TodayScreen({
                   numberOfLines={2}
                   style={[
                     styles.summaryLabel,
-                    { color: reportsToFillCount > 0 ? "#B3261E" : "#4B27B8" },
+                    { color: reportsToFillCount > 0 ? "#B3261E" : "#3F1FA8" },
                   ]}
                 >
                   Reports to fill
@@ -448,6 +560,9 @@ export default function TodayScreen({
 
             {todaysVisits.length === 0 ? (
               <View style={styles.emptyCard}>
+                <View style={styles.emptyIconTile}>
+                  <Calendar size={18} color="#5B33D6" />
+                </View>
                 <Text style={styles.emptyText}>No visits scheduled for today.</Text>
               </View>
             ) : (
@@ -571,6 +686,9 @@ export default function TodayScreen({
 
             {comingUpByDay.length === 0 ? (
               <View style={styles.emptyCard}>
+                <View style={styles.emptyIconTile}>
+                  <Clock size={18} color="#5B33D6" />
+                </View>
                 <Text style={styles.emptyText}>No upcoming visits in the next 7 days.</Text>
               </View>
             ) : (
@@ -759,13 +877,63 @@ const styles = StyleSheet.create({
   },
   nextCard: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 24,
-    padding: 18,
+    borderRadius: 28,
+    paddingVertical: 20,
+    paddingHorizontal: 18,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.92)",
     shadowColor: "#1E1147",
-    shadowOpacity: 0.1,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 5 },
-    elevation: 4,
+    shadowOpacity: 0.14,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 7,
+  },
+  noVisitsTitle: {
+    fontSize: 22,
+    fontWeight: "800",
+    color: "#1E1540",
+    textAlign: "center",
+    marginBottom: 6,
+  },
+  noVisitsBody: {
+    fontSize: 14.5,
+    color: "#5B5478",
+    textAlign: "center",
+    lineHeight: 21,
+    paddingHorizontal: 8,
+  },
+  noVisitsCountHighlight: {
+    color: "#B3261E",
+    fontWeight: "800",
+  },
+  fillPendingBtnOuter: {
+    marginTop: 18,
+    width: "100%",
+    borderRadius: 18,
+    backgroundColor: "#5B33D6",
+    shadowColor: "#3F1FA8",
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 2,
+  },
+  fillPendingBtn: {
+    width: "100%",
+    minHeight: 54,
+    borderRadius: 18,
+    backgroundColor: "#5B33D6",
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  fillPendingBtnText: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#FFFFFF",
+    textAlign: "center",
+    lineHeight: 20,
   },
   nextCardTopRow: {
     flexDirection: "row",
@@ -853,35 +1021,42 @@ const styles = StyleSheet.create({
   },
   summaryTile: {
     flex: 1,
-    borderRadius: 20,
-    paddingVertical: 14,
-    paddingHorizontal: 6,
+    borderRadius: 24,
+    paddingTop: 16,
+    paddingBottom: 14,
+    paddingHorizontal: 8,
     alignItems: "center",
     justifyContent: "center",
+    overflow: "hidden",
+    shadowColor: "#3F1FA8",
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 3,
   },
   summaryIconCircle: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 8,
+    marginBottom: 10,
   },
   summaryBigNum: {
-    fontSize: 24,
+    fontSize: 30,
     fontWeight: "800",
     marginBottom: 3,
   },
   summaryDenom: {
-    fontSize: 14,
+    fontSize: 16,
     fontWeight: "700",
   },
   summaryLabel: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "700",
     textAlign: "center",
-    lineHeight: 15,
+    lineHeight: 16,
   },
   sectionHeaderRow: {
     flexDirection: "row",
@@ -901,21 +1076,46 @@ const styles = StyleSheet.create({
   },
   emptyCard: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 20,
-    padding: 18,
+    borderRadius: 24,
+    padding: 16,
     marginBottom: 18,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.9)",
+    shadowColor: "#3F1FA8",
+    shadowOpacity: 0.07,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 3,
+  },
+  emptyIconTile: {
+    width: 40,
+    height: 40,
+    borderRadius: 14,
+    backgroundColor: "#EFEBFD",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   emptyText: {
+    flex: 1,
     fontSize: 14.5,
     color: "#5B5478",
   },
   visitCard: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 20,
-    padding: 12,
+    borderRadius: 24,
+    padding: 14,
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
+    shadowColor: "#3F1FA8",
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 3,
   },
   visitCardNext: {
     borderWidth: 1.5,
@@ -996,13 +1196,18 @@ const styles = StyleSheet.create({
   },
   comingCard: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 20,
+    borderRadius: 24,
     borderWidth: 1,
-    borderColor: "#ECE8FA",
-    padding: 12,
+    borderColor: "rgba(255,255,255,0.9)",
+    padding: 14,
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
+    shadowColor: "#3F1FA8",
+    shadowOpacity: 0.07,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 3,
   },
   comingTimeBlock: {
     width: 66,

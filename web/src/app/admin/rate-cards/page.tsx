@@ -1,0 +1,233 @@
+"use client";
+
+import { FormEvent, useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { AlertTriangle, Plus } from "lucide-react";
+import AppShell from "@/components/AppShell";
+import { Badge, Button, Card, Column, Input, Select, Skeleton, Table, Toast } from "@/components/ui";
+import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
+
+interface RateCardRow {
+  id: number;
+  staff_type: "nursing" | "non_nursing";
+  day_hourly_rate_paise: number;
+  night_hourly_rate_paise: number;
+  night_start_hour: number;
+  night_end_hour: number;
+  minimum_hours: number;
+  flat_24h_rate_paise: number | null;
+  currency: string;
+  is_active: boolean;
+  effective_from: string | null;
+  note: string;
+}
+
+export default function AdminRateCardsPage() {
+  const router = useRouter();
+  const [userName, setUserName] = useState("VivoQuest Admin");
+  const [current, setCurrent] = useState<{ nursing: RateCardRow | null; non_nursing: RateCardRow | null }>({
+    nursing: null,
+    non_nursing: null,
+  });
+  const [history, setHistory] = useState<RateCardRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const [staffType, setStaffType] = useState<"nursing" | "non_nursing">("non_nursing");
+  const [dayRs, setDayRs] = useState("");
+  const [nightRs, setNightRs] = useState("");
+  const [nightStart, setNightStart] = useState("22");
+  const [nightEnd, setNightEnd] = useState("6");
+  const [minHours, setMinHours] = useState("2");
+  const [flat24hRs, setFlat24hRs] = useState("");
+  const [note, setNote] = useState("");
+
+  const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
+    open: false,
+    msg: "",
+    tone: "success",
+  });
+
+  const load = useCallback(async (token: string) => {
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/extra-care/rate-cards`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401 || res.status === 403) {
+        clearSessionAndRedirect(router);
+        return;
+      }
+      if (res.ok) {
+        const d = await res.json();
+        setCurrent(d.current || { nursing: null, non_nursing: null });
+        setHistory(d.history || []);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [router]);
+
+  useEffect(() => {
+    const sess = getAdminSession();
+    if (!sess) {
+      router.replace("/login");
+      return;
+    }
+    setUserName(sess.name);
+    load(sess.token);
+  }, [load, router]);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    const sess = getAdminSession();
+    if (!sess || saving) return;
+    const dayPaise = Math.round(Number(dayRs) * 100);
+    const nightPaise = Math.round(Number(nightRs) * 100);
+    const flatPaise = flat24hRs.trim() ? Math.round(Number(flat24hRs) * 100) : null;
+    if (!dayPaise || dayPaise <= 0 || !nightPaise || nightPaise <= 0) {
+      setToast({ open: true, msg: "Enter valid positive day and night hourly rates.", tone: "error" });
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/extra-care/rate-cards`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          staff_type: staffType,
+          day_hourly_rate_paise: dayPaise,
+          night_hourly_rate_paise: nightPaise,
+          night_start_hour: Number(nightStart) || 22,
+          night_end_hour: Number(nightEnd) || 6,
+          minimum_hours: Math.max(1, Number(minHours) || 2),
+          flat_24h_rate_paise: flatPaise,
+          note: note.trim(),
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setToast({ open: true, msg: err.detail || "Could not save rate card.", tone: "error" });
+        return;
+      }
+      setDayRs("");
+      setNightRs("");
+      setFlat24hRs("");
+      setNote("");
+      setToast({ open: true, msg: `Saved ${staffType} rate card.`, tone: "success" });
+      await load(sess.token);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const cols: Column<RateCardRow>[] = [
+    {
+      key: "staff_type",
+      header: "Staff Type",
+      render: (r) => <Badge tone={r.staff_type === "non_nursing" ? "info" : "neutral"}>{r.staff_type}</Badge>,
+    },
+    {
+      key: "rates",
+      header: "Day / Night (Rs/hr)",
+      render: (r) => (
+        <span className="font-semibold text-slate-900">
+          ₹{(r.day_hourly_rate_paise / 100).toFixed(0)} / ₹{(r.night_hourly_rate_paise / 100).toFixed(0)}
+        </span>
+      ),
+    },
+    {
+      key: "window",
+      header: "Night Window & Min Hrs",
+      render: (r) => (
+        <span className="text-xs text-slate-700">
+          {r.night_start_hour}:00–{r.night_end_hour}:00 · Min {r.minimum_hours}h
+          {r.flat_24h_rate_paise ? ` · 24h ₹${(r.flat_24h_rate_paise / 100).toFixed(0)}` : ""}
+        </span>
+      ),
+    },
+    {
+      key: "effective_from",
+      header: "Effective From",
+      render: (r) => (
+        <span className="text-xs text-slate-600">
+          {r.effective_from ? new Date(r.effective_from).toLocaleString() : "—"}
+        </span>
+      ),
+    },
+  ];
+
+  return (
+    <AppShell title="Extra Care Rate Cards" userName={userName} role="admin" onLogout={() => clearSessionAndRedirect(router)}>
+      <div className="space-y-6">
+        {(!current.nursing || !current.non_nursing) && !loading && (
+          <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600 mt-0.5" />
+            <div>
+              <div className="font-bold">Unconfigured staff types show &ldquo;Not available right now&rdquo;</div>
+              <div className="text-xs mt-0.5">
+                {!current.nursing ? "Nursing rate card not set. " : ""}
+                {!current.non_nursing ? "Non-nursing rate card not set." : ""}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Card title="Nursing Rate Card" subtitle="Active hourly & 24h rates">
+            {current.nursing ? (
+              <div className="text-sm space-y-1">
+                <div>Day: <strong>₹{(current.nursing.day_hourly_rate_paise / 100).toFixed(0)}/hr</strong> · Night: <strong>₹{(current.nursing.night_hourly_rate_paise / 100).toFixed(0)}/hr</strong></div>
+                <div className="text-xs text-slate-600">Min {current.nursing.minimum_hours}h · 24h flat: {current.nursing.flat_24h_rate_paise ? `₹${(current.nursing.flat_24h_rate_paise / 100).toFixed(0)}` : "Hourly sum"}</div>
+              </div>
+            ) : (
+              <Badge tone="warning">Not configured</Badge>
+            )}
+          </Card>
+
+          <Card title="Non-nursing Rate Card" subtitle="Active hourly & 24h rates">
+            {current.non_nursing ? (
+              <div className="text-sm space-y-1">
+                <div>Day: <strong>₹{(current.non_nursing.day_hourly_rate_paise / 100).toFixed(0)}/hr</strong> · Night: <strong>₹{(current.non_nursing.night_hourly_rate_paise / 100).toFixed(0)}/hr</strong></div>
+                <div className="text-xs text-slate-600">Min {current.non_nursing.minimum_hours}h · 24h flat: {current.non_nursing.flat_24h_rate_paise ? `₹${(current.non_nursing.flat_24h_rate_paise / 100).toFixed(0)}` : "Hourly sum"}</div>
+              </div>
+            ) : (
+              <Badge tone="warning">Not configured</Badge>
+            )}
+          </Card>
+        </div>
+
+        <Card title="Create / Update Rate Card" subtitle="Enter amounts in INR (stored internally in paise)">
+          <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+            <Select
+              label="Staff Type"
+              value={staffType}
+              onChange={(e) => setStaffType(e.target.value as "nursing" | "non_nursing")}
+              options={[
+                { value: "non_nursing", label: "Non-nursing" },
+                { value: "nursing", label: "Nursing" },
+              ]}
+            />
+            <Input label="Day Rate (Rs/hr)" type="number" value={dayRs} onChange={(e) => setDayRs(e.target.value)} required />
+            <Input label="Night Rate (Rs/hr)" type="number" value={nightRs} onChange={(e) => setNightRs(e.target.value)} required />
+            <Input label="Flat 24h Rate (Rs, optional)" type="number" value={flat24hRs} onChange={(e) => setFlat24hRs(e.target.value)} />
+            <Input label="Night Start Hour (0-23)" type="number" value={nightStart} onChange={(e) => setNightStart(e.target.value)} />
+            <Input label="Night End Hour (0-23)" type="number" value={nightEnd} onChange={(e) => setNightEnd(e.target.value)} />
+            <Input label="Minimum Hours" type="number" value={minHours} onChange={(e) => setMinHours(e.target.value)} />
+            <Input label="Note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Rate note" />
+            <div className="md:col-span-4 flex justify-end">
+              <Button type="submit" variant="primary" loading={saving}>
+                <Plus className="h-4 w-4" /> Save Rate Card
+              </Button>
+            </div>
+          </form>
+        </Card>
+
+        <Card title="Rate Card History">
+          {loading ? <Skeleton className="h-24 w-full" /> : <Table columns={cols} rows={history} rowKey={(r) => r.id} />}
+        </Card>
+      </div>
+      <Toast open={toast.open} tone={toast.tone} message={toast.msg} onClose={() => setToast((t) => ({ ...t, open: false }))} />
+    </AppShell>
+  );
+}

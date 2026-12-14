@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Alert, Linking, Modal, Platform, Pressable, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import {
@@ -7,16 +7,20 @@ import {
   Bell,
   ChevronRight,
   ClipboardList,
+  FileText,
   Headphones,
   HelpCircle,
   LogOut,
   MessageCircle,
   MoreVertical,
+  Phone,
   Receipt,
   Settings,
   Shield,
   ShoppingBag,
+  Stethoscope,
   Trash2,
+  User,
   Users,
 } from "lucide-react-native";
 import {
@@ -51,6 +55,7 @@ type MoreSubView = "menu" | "privacy" | "about";
 type MoreRowKey = "family" | "charges" | "settings" | "privacy" | "about";
 
 const APP_VERSION = "1.0.0";
+const ADMIN_SUPPORT_PHONE = "+918000000000";
 
 const COLORS = {
   heroStart: "#3F1FA8",
@@ -228,33 +233,127 @@ export default function PatientMoreScreen({
   }
 
   if (subView === "privacy") {
-    const latestDeleteReq = deleteReqs[0] || null;
+    const whoCanSeeRows = [
+      {
+        key: "doctor",
+        icon: <Stethoscope size={19} color={COLORS.btnEnd} strokeWidth={2} />,
+        title: "Your treating doctor",
+        subtitle: treatingDoctor || "Assigned treating doctor",
+      },
+      {
+        key: "nurses",
+        icon: <User size={19} color={COLORS.btnEnd} strokeWidth={2} />,
+        title: "Your assigned care nurses",
+        subtitle: "Or an accepted cover nurse, for a single visit only",
+      },
+      {
+        key: "coordinators",
+        icon: <FileText size={19} color={COLORS.btnEnd} strokeWidth={2} />,
+        title: "Authorized VivoQuest coordinators",
+        subtitle: "Only people who help manage your care",
+      },
+      {
+        key: "family",
+        icon: <Users size={19} color={COLORS.btnEnd} strokeWidth={2} />,
+        title: "Family members you invite",
+        subtitle: "Read-only, and only what you allow",
+      },
+    ];
+
+    function formatDeleteStatus(st: string): { label: string; bg: string; fg: string } {
+      const s = (st || "PENDING").toUpperCase();
+      if (s === "APPROVED") return { label: "Approved", bg: "#E8F5E9", fg: "#1B6E2D" };
+      if (s === "REJECTED") return { label: "Rejected", bg: "#FDECEC", fg: "#B3261E" };
+      return { label: "Pending", bg: "#FFF4E5", fg: "#B45309" };
+    }
+
     return (
-      <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+      <View style={{ flex: 1, backgroundColor: COLORS.pageBg }}>
         <PatientAppHeader
-          title={getStr(lang, "privacyAndMyDataTitle")}
+          title="Privacy and my data"
           patientName={patientName}
           lang={lang}
+          topInset={topInset}
+          unreadCount={unreadCount}
           onBack={() => setSubView("menu")}
           onOpenNotifications={onOpenNotifications}
         />
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 28, gap: 14 }}>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 14 }}>
           <View
             style={{
-              backgroundColor: theme.colors.card,
-              borderRadius: theme.radii.lg,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              padding: 16,
-              gap: 8,
-              ...theme.shadow.card,
+              backgroundColor: COLORS.cardBg,
+              borderRadius: 24,
+              padding: 18,
+              gap: 12,
+              ...CARD_SHADOW,
             }}
           >
-            <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary }}>
-              {getStr(lang, "privacyAndMyDataTitle")}
-            </Text>
-            <Text style={{ fontSize: 14.5, color: theme.colors.textSecondary, lineHeight: 21 }}>
-              {getStr(lang, "privacyWhoCanSeeText")}
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+              <View
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 14,
+                  backgroundColor: COLORS.btnEnd,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Shield size={20} color="#FFFFFF" strokeWidth={2.2} />
+              </View>
+              <Text style={{ flex: 1, fontSize: 17, fontWeight: "800", color: COLORS.text }}>
+                Who can see your care records
+              </Text>
+            </View>
+
+            <View>
+              {whoCanSeeRows.map((row, idx) => (
+                <View
+                  key={row.key}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 12,
+                    paddingVertical: 12,
+                    borderBottomWidth: idx < whoCanSeeRows.length - 1 ? 1 : 0,
+                    borderBottomColor: COLORS.divider,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 40,
+                      height: 40,
+                      borderRadius: 12,
+                      backgroundColor: COLORS.lightPurple,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {row.icon}
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={{ fontSize: 15, fontWeight: "700", color: COLORS.text }}>
+                      {row.title}
+                    </Text>
+                    <Text style={{ fontSize: 13, color: COLORS.textSecondary, marginTop: 2, lineHeight: 18 }}>
+                      {row.subtitle}
+                    </Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+          </View>
+
+          <View
+            style={{
+              backgroundColor: COLORS.lightPurple,
+              borderRadius: 18,
+              padding: 14,
+            }}
+          >
+            <Text style={{ fontSize: 13, fontWeight: "600", color: COLORS.heroStart, lineHeight: 19 }}>
+              No one else can see your records. You can remove a family member at any time from Family Management.
             </Text>
           </View>
 
@@ -265,47 +364,103 @@ export default function PatientMoreScreen({
           ) : (
             <View
               style={{
-                backgroundColor: theme.colors.card,
-                borderRadius: theme.radii.lg,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                padding: 16,
+                backgroundColor: COLORS.cardBg,
+                borderRadius: 24,
+                padding: 18,
                 gap: 12,
-                ...theme.shadow.card,
+                ...CARD_SHADOW,
               }}
             >
-              {latestDeleteReq ? (
-                <View
-                  style={{
-                    backgroundColor: theme.colors.infoBg,
-                    borderColor: theme.colors.infoBorder,
-                    borderWidth: 1,
-                    borderRadius: theme.radii.md,
-                    padding: 12,
-                  }}
-                >
-                  <Text style={{ fontSize: 13.5, fontWeight: "700", color: theme.colors.infoText }}>
-                    Deletion request #{latestDeleteReq.id}: {latestDeleteReq.status}
-                  </Text>
+              <Text style={{ fontSize: 17, fontWeight: "800", color: COLORS.text }}>
+                Delete my data
+              </Text>
+              <Text style={{ fontSize: 13.5, color: COLORS.textSecondary, lineHeight: 19 }}>
+                You can request deletion of your account and data. An administrator reviews the request.
+              </Text>
+
+              {deleteReqs.length > 0 ? (
+                <View style={{ gap: 8 }}>
+                  {deleteReqs.map((req) => {
+                    const badge = formatDeleteStatus(req.status);
+                    const dateStr = req.created_at
+                      ? new Date(req.created_at).toLocaleDateString(undefined, {
+                          day: "numeric",
+                          month: "short",
+                          year: "numeric",
+                        })
+                      : "";
+                    return (
+                      <View
+                        key={req.id}
+                        style={{
+                          borderWidth: 1,
+                          borderColor: COLORS.divider,
+                          borderRadius: 14,
+                          padding: 12,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          backgroundColor: "#FAF9FE",
+                        }}
+                      >
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={{ fontSize: 14, fontWeight: "700", color: COLORS.text }}>
+                            Deletion request #{req.id}
+                          </Text>
+                          {dateStr ? (
+                            <Text style={{ fontSize: 12, color: COLORS.textSecondary, marginTop: 2 }}>
+                              Requested {dateStr}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <View
+                          style={{
+                            backgroundColor: badge.bg,
+                            paddingHorizontal: 10,
+                            paddingVertical: 4,
+                            borderRadius: 999,
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: "700", color: badge.fg }}>
+                            {badge.label}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })}
                 </View>
               ) : (
-                <EmptyState
-                  icon={<Shield size={22} color={theme.colors.primary} />}
-                  title="No deletion requests"
-                  description="You can request account and data deletion for administrator review."
-                />
+                <View
+                  style={{
+                    borderWidth: 1,
+                    borderStyle: "dashed",
+                    borderColor: "#D8D0EC",
+                    borderRadius: 16,
+                    paddingVertical: 14,
+                    paddingHorizontal: 12,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text style={{ fontSize: 14, fontWeight: "700", color: COLORS.textSecondary }}>
+                    No deletion requests
+                  </Text>
+                </View>
               )}
 
               <TouchableOpacity
                 disabled={sendingDeleteReq}
                 onPress={() => setConfirmDeleteReq(true)}
+                accessibilityRole="button"
                 accessibilityLabel="Request data deletion"
+                activeOpacity={0.75}
                 style={{
                   minHeight: 48,
-                  borderRadius: theme.radii.md,
+                  borderRadius: 16,
                   borderWidth: 1,
-                  borderColor: theme.colors.dangerBorder,
-                  backgroundColor: theme.colors.dangerBg,
+                  borderColor: COLORS.dangerBorder,
+                  backgroundColor: "#FFFFFF",
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "center",
@@ -314,11 +469,11 @@ export default function PatientMoreScreen({
                 }}
               >
                 {sendingDeleteReq ? (
-                  <ActivityIndicator size="small" color={theme.colors.dangerText} />
+                  <ActivityIndicator size="small" color={COLORS.urgent} />
                 ) : (
-                  <Trash2 size={17} color={theme.colors.dangerText} />
+                  <Trash2 size={18} color={COLORS.urgent} />
                 )}
-                <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.dangerText }}>
+                <Text style={{ fontSize: 15, fontWeight: "700", color: COLORS.urgent }}>
                   Request data deletion
                 </Text>
               </TouchableOpacity>
@@ -328,9 +483,9 @@ export default function PatientMoreScreen({
 
         <ConfirmDialog
           visible={confirmDeleteReq}
-          title="Request account & data deletion?"
-          message="An administrator will review your request before any data is removed. Nothing is deleted immediately."
-          confirmLabel="Submit request"
+          title="Request data deletion?"
+          message="This asks the administrator to delete your account and data. This cannot be undone once approved."
+          confirmLabel="Request deletion"
           danger
           busy={sendingDeleteReq}
           onConfirm={handleRequestDelete}
@@ -342,47 +497,136 @@ export default function PatientMoreScreen({
 
   if (subView === "about") {
     return (
-      <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+      <View style={{ flex: 1, backgroundColor: COLORS.pageBg }}>
         <PatientAppHeader
-          title={getStr(lang, "helpAndAboutTitle")}
+          title="Help and about"
           patientName={patientName}
           lang={lang}
+          topInset={topInset}
+          unreadCount={unreadCount}
           onBack={() => setSubView("menu")}
           onOpenNotifications={onOpenNotifications}
         />
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 28, gap: 14 }}>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 14 }}>
+          {/* In an emergency card first */}
           <View
             style={{
-              backgroundColor: theme.colors.card,
-              borderRadius: theme.radii.lg,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
+              backgroundColor: "#FDECEC",
+              borderRadius: 22,
               padding: 16,
-              gap: 10,
-              ...theme.shadow.card,
+              flexDirection: "row",
+              alignItems: "flex-start",
+              gap: 12,
             }}
           >
-            <Text style={{ fontSize: 14, fontWeight: "700", color: theme.colors.textSecondary }}>
-              {getStr(lang, "appVersionLabel")}
-            </Text>
-            <Text style={{ fontSize: 17, fontWeight: "700", color: theme.colors.textPrimary }}>
-              VivoQuest v{APP_VERSION}
-            </Text>
+            <AlertTriangle size={20} color={COLORS.urgent} style={{ marginTop: 2 }} />
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={{ fontSize: 15.5, fontWeight: "800", color: COLORS.urgent }}>
+                In an emergency
+              </Text>
+              <Text style={{ fontSize: 13.5, color: "#6E1E19", lineHeight: 20 }}>
+                {getStr(lang, "helpEmergencyDisclaimer")}
+              </Text>
+            </View>
           </View>
 
+          {/* Need help with the app? */}
           <View
             style={{
-              backgroundColor: theme.colors.dangerBg,
-              borderRadius: theme.radii.lg,
-              borderWidth: 1,
-              borderColor: theme.colors.dangerBorder,
-              padding: 16,
-              gap: 8,
+              backgroundColor: COLORS.cardBg,
+              borderRadius: 24,
+              padding: 18,
+              gap: 12,
+              ...CARD_SHADOW,
             }}
           >
-            <Text style={{ fontSize: 15, fontWeight: "700", color: theme.colors.dangerText, lineHeight: 22 }}>
-              {getStr(lang, "helpEmergencyDisclaimer")}
+            <Text style={{ fontSize: 17.5, fontWeight: "800", color: COLORS.text }}>
+              Need help with the app?
             </Text>
+            <Text style={{ fontSize: 13.5, color: COLORS.textSecondary, lineHeight: 19 }}>
+              Our team can help with visits, reports and your account.
+            </Text>
+            <View style={{ flexDirection: "row", gap: 10, marginTop: 2 }}>
+              <TouchableOpacity
+                onPress={() => Linking.openURL(`tel:${ADMIN_SUPPORT_PHONE}`).catch(() => {})}
+                accessibilityRole="button"
+                accessibilityLabel="Call support"
+                activeOpacity={0.75}
+                style={{
+                  flex: 1,
+                  minHeight: 48,
+                  borderRadius: 16,
+                  borderWidth: 1,
+                  borderColor: "#DDD6F3",
+                  backgroundColor: "#FFFFFF",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                }}
+              >
+                <Phone size={17} color={COLORS.btnEnd} strokeWidth={2.2} />
+                <Text style={{ fontSize: 15, fontWeight: "700", color: COLORS.btnEnd }}>
+                  Call
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => onNavigate("support")}
+                accessibilityRole="button"
+                accessibilityLabel="Message support"
+                activeOpacity={0.8}
+                style={{
+                  flex: 1,
+                  minHeight: 48,
+                  borderRadius: 16,
+                  backgroundColor: COLORS.btnEnd,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                }}
+              >
+                <MessageCircle size={17} color="#FFFFFF" strokeWidth={2.2} />
+                <Text style={{ fontSize: 15, fontWeight: "700", color: "#FFFFFF" }}>
+                  Message
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* App version card */}
+          <View
+            style={{
+              backgroundColor: COLORS.cardBg,
+              borderRadius: 24,
+              padding: 16,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 14,
+              ...CARD_SHADOW,
+            }}
+          >
+            <View
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 14,
+                backgroundColor: COLORS.lightPurple,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <FileText size={20} color={COLORS.btnEnd} strokeWidth={2} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ fontSize: 13, fontWeight: "600", color: COLORS.textSecondary }}>
+                {getStr(lang, "appVersionLabel")}
+              </Text>
+              <Text style={{ fontSize: 17, fontWeight: "800", color: COLORS.text, marginTop: 1 }}>
+                VivoQuest v{APP_VERSION}
+              </Text>
+            </View>
           </View>
 
           <Text
@@ -391,7 +635,7 @@ export default function PatientMoreScreen({
               fontSize: 12,
               color: "#8B85A3",
               textAlign: "center",
-              marginTop: 6,
+              marginTop: 4,
             }}
           >
             {BUILD_LABEL}
@@ -510,6 +754,23 @@ export default function PatientMoreScreen({
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.pageBg }}>
+      <PatientAppHeader
+        title="More"
+        subtitle="VivoQuest"
+        patientName={patientName}
+        lang={lang}
+        topInset={topInset}
+        unreadCount={unreadCount}
+        unreadMessagesCount={unreadMessagesCount}
+        unreadAlertsCount={unreadAlertsCount}
+        unreadSupportCount={unreadSupportCount}
+        onOpenStore={onOpenStore}
+        onOpenNotifications={onOpenNotifications}
+        onOpenPastReports={() => onNavigate("reports")}
+        onOpenMessages={() => onNavigate("messages")}
+        onOpenAlerts={() => onNavigate("alerts")}
+        onOpenSupport={() => onNavigate("support")}
+      />
       <ScrollView contentContainerStyle={{ paddingBottom: 28 }}>
         {/* Purple Gradient Hero + Profile Card */}
         <View
@@ -523,7 +784,7 @@ export default function PatientMoreScreen({
             borderBottomLeftRadius: 36,
             borderBottomRightRadius: 36,
             overflow: "hidden",
-            paddingTop: topInset + 12,
+            paddingTop: 6,
             paddingBottom: 22,
             paddingHorizontal: 16,
             backgroundColor: COLORS.heroStart,
@@ -540,130 +801,6 @@ export default function PatientMoreScreen({
               <Rect x={0} y={0} width={heroSize.width} height={heroSize.height} fill="url(#moreHeroGrad)" />
             </Svg>
           ) : null}
-
-          {/* Header Row */}
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text
-                numberOfLines={1}
-                style={{
-                  fontFamily: FONT_FAMILY,
-                  fontSize: 22,
-                  fontWeight: "800",
-                  color: "#FFFFFF",
-                  letterSpacing: -0.3,
-                }}
-              >
-                More
-              </Text>
-              <Text
-                numberOfLines={1}
-                style={{
-                  fontFamily: FONT_FAMILY,
-                  fontSize: 12.5,
-                  fontWeight: "500",
-                  color: "rgba(255,255,255,0.85)",
-                  marginTop: 1,
-                }}
-              >
-                VivoQuest
-              </Text>
-            </View>
-
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <TouchableOpacity
-                onPress={onOpenStore}
-                disabled={!onOpenStore}
-                accessibilityRole="button"
-                accessibilityLabel={getStr(lang, "storeLabel")}
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: "rgba(255,255,255,0.16)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.18)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <ShoppingBag size={20} color="#FFFFFF" strokeWidth={2} />
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={onOpenNotifications}
-                accessibilityRole="button"
-                accessibilityLabel="Notifications"
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: "rgba(255,255,255,0.16)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.18)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Bell size={20} color="#FFFFFF" strokeWidth={2} />
-                {unreadCount > 0 ? (
-                  <View
-                    style={{
-                      position: "absolute",
-                      top: -4,
-                      right: -4,
-                      minWidth: 19,
-                      height: 19,
-                      borderRadius: 10,
-                      backgroundColor: "#E53935",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      paddingHorizontal: 4,
-                      borderWidth: 1.5,
-                      borderColor: COLORS.heroEnd,
-                    }}
-                  >
-                    <Text style={{ fontFamily: FONT_FAMILY, color: "#FFFFFF", fontSize: 10.5, fontWeight: "700" }}>
-                      {unreadCount > 9 ? "9+" : unreadCount}
-                    </Text>
-                  </View>
-                ) : null}
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => setMenuOpen(true)}
-                accessibilityRole="button"
-                accessibilityLabel={getStr(lang, "moreOptionsLabel")}
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: "rgba(255,255,255,0.16)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.18)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <MoreVertical size={20} color="#FFFFFF" strokeWidth={2.2} />
-                {hasUnreadMenu ? (
-                  <View
-                    style={{
-                      position: "absolute",
-                      top: -2,
-                      right: -2,
-                      width: 10,
-                      height: 10,
-                      borderRadius: 5,
-                      backgroundColor: "#E53935",
-                      borderWidth: 1.5,
-                      borderColor: COLORS.heroEnd,
-                    }}
-                  />
-                ) : null}
-              </TouchableOpacity>
-            </View>
-          </View>
 
           {/* White Profile Card inside Hero -> opens Profile */}
           <TouchableOpacity

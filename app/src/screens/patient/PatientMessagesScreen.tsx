@@ -36,6 +36,7 @@ import {
   getChatDeleteStrings,
   isMessageDeletableForEveryone,
 } from "../../components/ChatDeleteModals";
+import { getPatientHeaderTopPad } from "../../components/PatientAppHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { AppLang } from "../../i18n";
 import { theme } from "../../theme";
@@ -84,11 +85,13 @@ export default function PatientMessagesScreen({
   token,
   patientName: _patientName,
   lang: _lang = "en",
+  topInset,
   onBack,
 }: {
   token: string;
   patientName: string;
   lang?: AppLang;
+  topInset?: number;
   onBack: () => void;
 }) {
   const [thread, setThread] = useState<MessagesThreadResponse | null>(null);
@@ -487,37 +490,37 @@ export default function PatientMessagesScreen({
       {/* Clean Header matching mockup */}
       <View
         style={{
-          backgroundColor: "#FFFFFF",
-          paddingTop: 14,
+          backgroundColor: "#3F1FA8",
+          paddingTop: getPatientHeaderTopPad(topInset),
           paddingBottom: 12,
-          paddingHorizontal: 16,
+          paddingHorizontal: 14,
           flexDirection: "row",
           alignItems: "center",
           gap: 12,
-          borderBottomWidth: 1,
-          borderBottomColor: "#EFEAF8",
         }}
       >
         <TouchableOpacity
           accessibilityLabel="Back"
           onPress={onBack}
           style={{
-            width: 38,
-            height: 38,
-            borderRadius: 19,
-            backgroundColor: "#EDE7FF",
+            width: 48,
+            height: 48,
+            borderRadius: 16,
+            backgroundColor: "rgba(255,255,255,0.16)",
+            borderWidth: 1,
+            borderColor: "rgba(255,255,255,0.18)",
             alignItems: "center",
             justifyContent: "center",
           }}
         >
-          <ArrowLeft size={20} color="#3F1FA8" />
+          <ArrowLeft size={20} color="#FFFFFF" />
         </TouchableOpacity>
         <View
           style={{
             width: 40,
             height: 40,
             borderRadius: 20,
-            backgroundColor: "#5B33D6",
+            backgroundColor: "rgba(255,255,255,0.22)",
             alignItems: "center",
             justifyContent: "center",
           }}
@@ -525,10 +528,10 @@ export default function PatientMessagesScreen({
           <Text style={{ fontSize: 15, fontWeight: "800", color: "#FFFFFF" }}>{getInitials(nurseName)}</Text>
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={{ fontSize: 17, fontWeight: "800", color: "#1E1540" }}>
+          <Text numberOfLines={1} style={{ fontSize: 17, fontWeight: "800", color: "#FFFFFF" }}>
             {thread?.assigned_nurse ? nurseName : "Care Team Messages"}
           </Text>
-          <Text style={{ fontSize: 12.5, color: "#5B5478" }}>Assigned Home Nurse</Text>
+          <Text numberOfLines={1} style={{ fontSize: 12.5, color: "rgba(255,255,255,0.82)" }}>Assigned Home Nurse</Text>
         </View>
         {thread?.assigned_nurse ? (
           <TouchableOpacity
@@ -537,12 +540,15 @@ export default function PatientMessagesScreen({
             style={{
               width: 48,
               height: 48,
-              borderRadius: 24,
+              borderRadius: 16,
+              backgroundColor: "rgba(255,255,255,0.16)",
+              borderWidth: 1,
+              borderColor: "rgba(255,255,255,0.18)",
               alignItems: "center",
               justifyContent: "center",
             }}
           >
-            <MoreVertical size={20} color="#3F1FA8" />
+            <MoreVertical size={20} color="#FFFFFF" />
           </TouchableOpacity>
         ) : null}
       </View>

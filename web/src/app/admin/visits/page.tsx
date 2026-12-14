@@ -33,6 +33,16 @@ interface VisitRow {
   actual_duration_minutes?: number | null;
   visit_total?: number;
   completed_at?: string | null;
+  arrive_lat?: number | null;
+  arrive_lng?: number | null;
+  arrive_accuracy_m?: number | null;
+  arrive_distance_m?: number | null;
+  arrive_location_status?: string | null;
+  arrive_distance_flagged?: boolean;
+  finish_lat?: number | null;
+  finish_lng?: number | null;
+  finish_accuracy_m?: number | null;
+  finish_location_status?: string | null;
 }
 
 interface AssignmentHistItem {
@@ -626,6 +636,31 @@ export default function AdminVisitsPage() {
             <div><span className="font-semibold">Arrived:</span> {timelineVisit.arrived_at ? new Date(timelineVisit.arrived_at).toLocaleString() : "Not recorded"}</div>
             <div><span className="font-semibold">Finished:</span> {timelineVisit.finished_at ? new Date(timelineVisit.finished_at).toLocaleString() : "Not recorded"}</div>
             <div><span className="font-semibold">Actual Duration:</span> {timelineVisit.actual_duration_minutes !== null && timelineVisit.actual_duration_minutes !== undefined ? `${timelineVisit.actual_duration_minutes} min` : "—"}</div>
+            <div>
+              <span className="font-semibold">Arrive GPS:</span>{" "}
+              {timelineVisit.arrive_lat != null && timelineVisit.arrive_lng != null
+                ? `${timelineVisit.arrive_lat.toFixed(5)}, ${timelineVisit.arrive_lng.toFixed(5)}${timelineVisit.arrive_accuracy_m != null ? ` (±${Math.round(timelineVisit.arrive_accuracy_m)}m)` : ""}`
+                : timelineVisit.arrive_location_status === "unavailable"
+                ? "Unavailable (permission denied / GPS off)"
+                : "Not recorded"}
+            </div>
+            <div>
+              <span className="font-semibold">Distance from patient:</span>{" "}
+              {timelineVisit.arrive_distance_m != null ? `${Math.round(timelineVisit.arrive_distance_m)} m` : "—"}
+              {timelineVisit.arrive_distance_flagged ? (
+                <span className="ml-2 inline-block rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700">
+                  Flagged
+                </span>
+              ) : null}
+            </div>
+            <div>
+              <span className="font-semibold">Finish GPS:</span>{" "}
+              {timelineVisit.finish_lat != null && timelineVisit.finish_lng != null
+                ? `${timelineVisit.finish_lat.toFixed(5)}, ${timelineVisit.finish_lng.toFixed(5)}${timelineVisit.finish_accuracy_m != null ? ` (±${Math.round(timelineVisit.finish_accuracy_m)}m)` : ""}`
+                : timelineVisit.finish_location_status === "unavailable"
+                ? "Unavailable (permission denied / GPS off)"
+                : "Not recorded"}
+            </div>
             <div><span className="font-semibold">Report / Completed:</span> {timelineVisit.completed_at ? new Date(timelineVisit.completed_at).toLocaleString() : "Pending"}</div>
             <div><span className="font-semibold">Visit Total (fixed + approved extras):</span> ₹{timelineVisit.visit_total ?? 0}</div>
           </div>

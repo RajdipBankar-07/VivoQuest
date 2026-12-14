@@ -2,7 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CalendarDays, SlidersHorizontal, UserCheck, UserPlus } from "lucide-react";
+import { CalendarDays, ExternalLink, Plus, ShieldAlert, ShieldCheck, SlidersHorizontal, UserCheck, UserPlus } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import {
   Avatar,
@@ -13,6 +13,7 @@ import {
   Drawer,
   EmptyState,
   Input,
+  Select,
   Skeleton,
   StatusChip,
   Table,
@@ -21,7 +22,26 @@ import {
 } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
 
+interface IdDocEntry {
+  id: string;
+  doc_type: string;
+  doc_label: string;
+  last4: string;
+  uploaded_at: string;
+  view_url?: string | null;
+}
+
+interface IdDocTypeRow {
+  id: number;
+  code: string;
+  label: string;
+  requires_last4: boolean;
+  is_optional: boolean;
+  is_active: boolean;
+}
+
 interface NurseProfileData {
+  staff_type?: "nursing" | "non_nursing";
   service_zones: string[];
   city: string;
   skills: string[];
@@ -29,6 +49,17 @@ interface NurseProfileData {
   gender: string;
   max_visits_per_day: number;
   is_active: boolean;
+  work_phone?: string | null;
+  id_verification_status?: "UNVERIFIED" | "PENDING" | "VERIFIED" | "REJECTED";
+  id_rejection_reason?: string;
+  id_documents?: IdDocEntry[];
+  has_payout_details?: boolean;
+  payout_upi_masked?: string;
+  payout_bank_last4?: string;
+  warnings?: {
+    unverified_id: boolean;
+    missing_payout_details: boolean;
+  };
 }
 
 interface NurseRow {
@@ -89,12 +120,27 @@ export default function AdminNursesPage() {
 
   // Edit profile drawer
   const [editNurse, setEditNurse] = useState<NurseRow | null>(null);
+  const [staffType, setStaffType] = useState<"nursing" | "non_nursing">("nursing");
+  const [workPhoneText, setWorkPhoneText] = useState("");
   const [zonesText, setZonesText] = useState("");
   const [cityText, setCityText] = useState("Mumbai");
   const [skillsText, setSkillsText] = useState("");
   const [langsText, setLangsText] = useState("");
   const [genderText, setGenderText] = useState("");
   const [maxVisits, setMaxVisits] = useState("6");
+  const [rejectReason, setRejectReason] = useState("");
+
+  // Admin ID doc types
+  const [docTypes, setDocTypes] = useState<IdDocTypeRow[]>([]);
+  const [newDocCode, setNewDocCode] = useState("");
+  const [newDocLabel, setNewDocLabel] = useState("");
+  const [newDocRequiresLast4, setNewDocRequiresLast4] = useState(true);
+  const [newDocOptional, setNewDocOptional] = useState(false);
+
+  // Admin ID doc upload for selected nurse
+  const [uploadDocType, setUploadDocType] = useState("government_photo_id");
+  const [uploadLast4, setUploadLast4] = useState("");
+  const [uploadFileB64, setUploadFileB64] = useState("");
 
   const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
     open: false,
@@ -107,9 +153,10 @@ export default function AdminNursesPage() {
   const loadNurses = useCallback(async (token: string) => {
     setLoading(true);
     try {
-      const [nRes, lRes] = await Promise.all([
+      const [nRes, lRes, dtRes] = await Promise.all([
         fetch(`${API_URL}/admin/nurses`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/admin/unavailability`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_URL}/admin/id-document-types`, { headers: { Authorization: `Bearer ${token}` } }),
       ]);
       if (nRes.status === 401 || nRes.status === 403) {
         clearSessionAndRedirect(router);
@@ -117,6 +164,10 @@ export default function AdminNursesPage() {
       }
       if (nRes.ok) setNurses(await nRes.json());
       if (lRes.ok) setLeaves(await lRes.json());
+      if (dtRes.ok) {
+        const dtJson = await dtRes.json();
+        setDocTypes(dtJson.items || []);
+      }
 
       const avEntries = await Promise.all(
         weekDates.map(async (dt) => {
@@ -189,6 +240,8 @@ export default function AdminNursesPage() {
         method: "PUT",
         headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
+          staff_type: staffType,
+          work_phone: workPhoneText.trim() || editNurse.profile?.work_phone || "+919876543210",
           service_zones: zonesText.split(",").map((s) => s.trim()).filter(Boolean),
           city: cityText.trim() || "Mumbai",
           skills: skillsText.split(",").map((s) => s.trim()).filter(Boolean),
@@ -204,6 +257,92 @@ export default function AdminNursesPage() {
       }
       setToast({ open: true, msg: `Updated profile for ${editNurse.full_name}.`, tone: "success" });
       setEditNurse(null);
+      await loadNurses(sess.token);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleIdVerification(nurseId: number, status: "VERIFIED" | "REJECTED") {
+    const sess = getAdminSession();
+    if (!sess || busyKey) return;
+    if (status === "REJECTED" && !rejectReason.trim()) {
+      setToast({ open: true, msg: "Enter a rejection reason first.", tone: "error" });
+      return;
+    }
+    setBusyKey(`verify-${nurseId}`);
+    try {
+      const res = await fetch(`${API_URL}/admin/nurses/${nurseId}/id-verification`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ status, rejection_reason: rejectReason.trim() }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setToast({ open: true, msg: d.detail || "Could not update ID verification.", tone: "error" });
+        return;
+      }
+      setToast({ open: true, msg: `Staff ID marked ${status}.`, tone: "success" });
+      setRejectReason("");
+      await loadNurses(sess.token);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleAdminUploadIdDoc() {
+    if (!editNurse || !uploadFileB64 || busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("upload-id");
+    try {
+      const res = await fetch(`${API_URL}/admin/nurses/${editNurse.id}/id-documents`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          doc_type: uploadDocType,
+          last4: uploadLast4.trim(),
+          image_base64: uploadFileB64,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setToast({ open: true, msg: d.detail || "Could not upload document.", tone: "error" });
+        return;
+      }
+      setUploadLast4("");
+      setUploadFileB64("");
+      setToast({ open: true, msg: "ID document uploaded privately.", tone: "success" });
+      await loadNurses(sess.token);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleCreateDocType(e: FormEvent) {
+    e.preventDefault();
+    const sess = getAdminSession();
+    if (!sess || busyKey) return;
+    setBusyKey("add-doctype");
+    try {
+      const res = await fetch(`${API_URL}/admin/id-document-types`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: newDocCode.trim(),
+          label: newDocLabel.trim(),
+          requires_last4: newDocRequiresLast4,
+          is_optional: newDocOptional,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setToast({ open: true, msg: d.detail || "Could not add document type.", tone: "error" });
+        return;
+      }
+      setNewDocCode("");
+      setNewDocLabel("");
+      setToast({ open: true, msg: `Added ID type: ${d.label}`, tone: "success" });
       await loadNurses(sess.token);
     } finally {
       setBusyKey(null);
@@ -264,6 +403,35 @@ export default function AdminNursesPage() {
       ),
     },
     {
+      key: "staff_type",
+      header: "Type & Verification",
+      render: (n) => {
+        const st = n.profile?.staff_type || "nursing";
+        const idSt = n.profile?.id_verification_status || "UNVERIFIED";
+        const warnUnverified = n.profile?.warnings?.unverified_id;
+        const warnPayout = n.profile?.warnings?.missing_payout_details;
+        return (
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge tone={st === "non_nursing" ? "info" : "neutral"}>
+                {st === "non_nursing" ? "Non-nursing" : "Nursing"}
+              </Badge>
+              <Badge tone={idSt === "VERIFIED" ? "success" : idSt === "REJECTED" ? "danger" : "warning"}>
+                {idSt}
+              </Badge>
+              {n.profile?.gender ? <Badge tone="neutral">{n.profile.gender}</Badge> : null}
+            </div>
+            {(warnUnverified || warnPayout) && (
+              <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold text-amber-700">
+                {warnUnverified && <span>• Unverified ID</span>}
+                {warnPayout && <span>• Missing payout details</span>}
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       key: "today",
       header: "Load / Cap",
       render: (n) => (
@@ -284,6 +452,8 @@ export default function AdminNursesPage() {
           variant="secondary"
           onClick={() => {
             setEditNurse(n);
+            setStaffType(n.profile?.staff_type || "nursing");
+            setWorkPhoneText(n.profile?.work_phone || "");
             setZonesText((n.profile?.service_zones || []).join(", "));
             setCityText(n.profile?.city || "Mumbai");
             setSkillsText((n.profile?.skills || []).join(", "));
@@ -323,6 +493,7 @@ export default function AdminNursesPage() {
               label: `Leave Requests (${leaves.filter((l) => l.status === "REQUESTED").length})`,
             },
             { key: "weekly", label: "Weekly Availability" },
+            { key: "doc_types", label: `ID Document Types (${docTypes.length})` },
           ]}
         />
 
@@ -401,7 +572,7 @@ export default function AdminNursesPage() {
               </div>
             )}
           </Card>
-        ) : (
+        ) : tab === "weekly" ? (
           <Card title="7-Day Nurse Availability">
             {loading ? (
               <Skeleton className="h-32 w-full" />
@@ -434,6 +605,60 @@ export default function AdminNursesPage() {
               </div>
             )}
           </Card>
+        ) : (
+          <Card title="Allowed ID Document Types" subtitle="Admin-editable list of acceptable ID documents for staff verification">
+            <form onSubmit={handleCreateDocType} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end mb-5">
+              <Input
+                label="Code"
+                value={newDocCode}
+                onChange={(e) => setNewDocCode(e.target.value)}
+                placeholder="e.g. pan_card"
+                required
+              />
+              <Input
+                label="Display Label"
+                value={newDocLabel}
+                onChange={(e) => setNewDocLabel(e.target.value)}
+                placeholder="e.g. PAN Card"
+                required
+              />
+              <div className="flex flex-col gap-1 text-xs text-slate-700 pb-2">
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={newDocRequiresLast4} onChange={(e) => setNewDocRequiresLast4(e.target.checked)} />
+                  Require last 4 digits
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={newDocOptional} onChange={(e) => setNewDocOptional(e.target.checked)} />
+                  Optional document
+                </label>
+              </div>
+              <Button type="submit" variant="primary" loading={busyKey === "add-doctype"}>
+                <Plus className="h-4 w-4" />
+                Add Type
+              </Button>
+            </form>
+            <div className="space-y-2">
+              {docTypes.map((dt) => (
+                <div key={dt.id} className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-2.5 text-sm">
+                  <div>
+                    <span className="font-bold text-slate-900">{dt.label}</span>{" "}
+                    <span className="text-xs text-slate-500">({dt.code})</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge tone={dt.requires_last4 ? "info" : "neutral"}>
+                      {dt.requires_last4 ? "Last 4 required" : "No number"}
+                    </Badge>
+                    <Badge tone={dt.is_optional ? "neutral" : "warning"}>
+                      {dt.is_optional ? "Optional" : "Required"}
+                    </Badge>
+                    <Badge tone={dt.is_active ? "success" : "danger"}>
+                      {dt.is_active ? "Active" : "Inactive"}
+                    </Badge>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
         )}
       </div>
 
@@ -463,6 +688,16 @@ export default function AdminNursesPage() {
         onClose={() => !busyKey && setEditNurse(null)}
       >
         <form onSubmit={handleSaveProfile} className="space-y-3">
+          <Select
+            label="Staff Type"
+            value={staffType}
+            onChange={(e) => setStaffType(e.target.value as "nursing" | "non_nursing")}
+            options={[
+              { value: "nursing", label: "Nursing" },
+              { value: "non_nursing", label: "Non-nursing (Care Attendant)" },
+            ]}
+          />
+          <Input label="Work Phone" value={workPhoneText} onChange={(e) => setWorkPhoneText(e.target.value)} placeholder="+919876543210" />
           <Input label="City" value={cityText} onChange={(e) => setCityText(e.target.value)} />
           <Input label="Service Zones (comma-separated)" value={zonesText} onChange={(e) => setZonesText(e.target.value)} placeholder="Bandra, Khar" />
           <Input label="Skills (comma-separated)" value={skillsText} onChange={(e) => setSkillsText(e.target.value)} placeholder="general, diabetes_bp, wound_post_op" />
@@ -478,6 +713,88 @@ export default function AdminNursesPage() {
             </Button>
           </div>
         </form>
+
+        {editNurse && (
+          <div className="mt-6 border-t border-slate-200 pt-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-bold text-slate-900">ID Verification &amp; Documents</div>
+              <Badge tone={editNurse.profile?.id_verification_status === "VERIFIED" ? "success" : "warning"}>
+                {editNurse.profile?.id_verification_status || "UNVERIFIED"}
+              </Badge>
+            </div>
+            {(editNurse.profile?.id_documents || []).length === 0 ? (
+              <div className="text-xs text-slate-500">No ID documents uploaded yet.</div>
+            ) : (
+              <div className="space-y-2">
+                {(editNurse.profile?.id_documents || []).map((doc) => (
+                  <div key={doc.id} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs">
+                    <div>
+                      <div className="font-semibold text-slate-900">{doc.doc_label}</div>
+                      {doc.last4 ? <div className="text-slate-500">Ending in {doc.last4}</div> : null}
+                    </div>
+                    {doc.view_url ? (
+                      <a
+                        href={`${API_URL}${doc.view_url}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:underline"
+                      >
+                        View <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="rounded-lg border border-slate-200 p-3 space-y-2 bg-slate-50">
+              <div className="text-xs font-bold text-slate-700">Upload ID Document (Private Storage)</div>
+              <Select
+                label="Document Type"
+                value={uploadDocType}
+                onChange={(e) => setUploadDocType(e.target.value)}
+                options={docTypes.filter((d) => d.is_active).map((d) => ({ value: d.code, label: d.label }))}
+              />
+              <Input
+                label="Last 4 digits only (never full ID)"
+                maxLength={4}
+                value={uploadLast4}
+                onChange={(e) => setUploadLast4(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                placeholder="1234"
+              />
+              <input
+                type="file"
+                accept="image/*,application/pdf"
+                className="text-xs"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => setUploadFileB64(String(reader.result || ""));
+                  reader.readAsDataURL(file);
+                }}
+              />
+              <Button type="button" size="sm" variant="secondary" disabled={!uploadFileB64 || busyKey !== null} onClick={handleAdminUploadIdDoc}>
+                Upload Document
+              </Button>
+            </div>
+
+            <Input
+              label="Rejection reason (only if rejecting)"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="Blurry photo or mismatched name"
+            />
+            <div className="flex gap-2">
+              <Button type="button" size="sm" variant="primary" disabled={busyKey !== null} onClick={() => handleIdVerification(editNurse.id, "VERIFIED")}>
+                <ShieldCheck className="h-4 w-4 mr-1" /> Mark Verified
+              </Button>
+              <Button type="button" size="sm" variant="danger" disabled={busyKey !== null} onClick={() => handleIdVerification(editNurse.id, "REJECTED")}>
+                <ShieldAlert className="h-4 w-4 mr-1" /> Reject
+              </Button>
+            </div>
+          </div>
+        )}
       </Drawer>
 
       <Toast open={toast.open} tone={toast.tone} message={toast.msg} onClose={() => setToast((t) => ({ ...t, open: false }))} />

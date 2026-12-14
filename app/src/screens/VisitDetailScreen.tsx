@@ -51,6 +51,7 @@ import {
 import { AppLang, getNurseStr, getStr } from "../i18n";
 import { getNurseFont, nurseTheme } from "../theme";
 import { formatFriendlyDate, formatFriendlyDateTime } from "../utils/dateFormat";
+import { captureStaffGpsSample } from "../utils/staffGps";
 
 export default function VisitDetailScreen({
   token,
@@ -131,14 +132,21 @@ export default function VisitDetailScreen({
     setBusy("arrive");
     const nowIso = new Date().toISOString();
     try {
+      const gps = await captureStaffGpsSample();
       const net = await NetInfo.fetch();
       if (!net.isConnected) {
-        await enqueuePendingVisitEvent({ visitId: visit.id, patientId: visit.patient_id, kind: "arrive", clientTime: nowIso });
+        await enqueuePendingVisitEvent({
+          visitId: visit.id,
+          patientId: visit.patient_id,
+          kind: "arrive",
+          clientTime: nowIso,
+          ...gps,
+        });
         setArrivedAt(nowIso);
         setOfflineSavedMsg(getNurseStr(lang, "savedOnDevice"));
         return;
       }
-      const res = await arriveVisit(token, visit.id, { client_time: nowIso, offline: false });
+      const res = await arriveVisit(token, visit.id, { client_time: nowIso, offline: false, ...gps });
       setArrivedAt(res.arrived_at);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not mark arrival");
@@ -154,14 +162,21 @@ export default function VisitDetailScreen({
     setBusy("finish");
     const nowIso = new Date().toISOString();
     try {
+      const gps = await captureStaffGpsSample();
       const net = await NetInfo.fetch();
       if (!net.isConnected) {
-        await enqueuePendingVisitEvent({ visitId: visit.id, patientId: visit.patient_id, kind: "finish", clientTime: nowIso });
+        await enqueuePendingVisitEvent({
+          visitId: visit.id,
+          patientId: visit.patient_id,
+          kind: "finish",
+          clientTime: nowIso,
+          ...gps,
+        });
         setFinishedAt(nowIso);
         setOfflineSavedMsg(getNurseStr(lang, "savedOnDevice"));
         return;
       }
-      const res = await finishVisit(token, visit.id, { client_time: nowIso, offline: false });
+      const res = await finishVisit(token, visit.id, { client_time: nowIso, offline: false, ...gps });
       setFinishedAt(res.finished_at);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not mark finished");
@@ -1023,28 +1038,6 @@ export default function VisitDetailScreen({
           >
             <Text style={{ fontSize: 15, fontWeight: "700", color: "#5B33D6" }}>
               Find Another Nurse / Transfer Visit
-            </Text>
-          </TouchableOpacity>
-        ) : null}
-
-        {showCannotAttendBtn ? (
-          <TouchableOpacity
-            disabled={busy !== null}
-            onPress={() => setShowCannotAttendSheet(true)}
-            style={{
-              backgroundColor: nurseTheme.colors.badBg,
-              borderRadius: nurseTheme.radii.control,
-              minHeight: 48,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 8,
-              marginBottom: 10,
-            }}
-          >
-            <AlertTriangle size={18} color={nurseTheme.colors.badText} />
-            <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.badText }}>
-              {getNurseStr(lang, "cantAttendVisit")}
             </Text>
           </TouchableOpacity>
         ) : null}

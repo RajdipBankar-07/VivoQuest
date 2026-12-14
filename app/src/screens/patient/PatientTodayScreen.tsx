@@ -61,6 +61,7 @@ import {
 } from "../../api";
 import { downloadAndShareVisitReportPdf } from "../../pdfReport";
 import { CircularProgressRing } from "../../components/CircularProgressRing";
+import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { ErrorState, LoadingState } from "../../components/States";
 import { getFriendlyStatusLabel } from "../../components/StatusBadge";
 import { CareChecklistItem, useTodaysCare } from "../../hooks/useTodaysCare";
@@ -509,6 +510,22 @@ export default function PatientTodayScreen({
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.pageBg }}>
+      <PatientAppHeader
+        patientName={patientName}
+        lang={lang}
+        dateLabel={dateLabel}
+        topInset={topInset}
+        unreadCount={unreadNotifCount}
+        unreadMessagesCount={unreadMessagesCount}
+        unreadAlertsCount={unreadAlertsCount}
+        unreadSupportCount={unreadSupportCount}
+        onOpenStore={onOpenStore}
+        onOpenNotifications={onOpenNotifications}
+        onOpenPastReports={onOpenReports}
+        onOpenMessages={onOpenMessages}
+        onOpenAlerts={onOpenAlerts}
+        onOpenSupport={onOpenSupport}
+      />
       <ScrollView
         contentContainerStyle={{ paddingBottom: 28 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
@@ -525,7 +542,7 @@ export default function PatientTodayScreen({
             borderBottomLeftRadius: 36,
             borderBottomRightRadius: 36,
             overflow: "hidden",
-            paddingTop: topInset + 12,
+            paddingTop: 6,
             paddingBottom: 22,
             paddingHorizontal: 16,
             backgroundColor: COLORS.heroStart,
@@ -545,195 +562,6 @@ export default function PatientTodayScreen({
               </Defs>
               <Rect x={0} y={0} width={heroSize.width} height={heroSize.height} fill="url(#heroGrad)" />
             </Svg>
-          ) : null}
-
-          {/* Header Row */}
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1, minWidth: 0 }}>
-              <View
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: "#FFFFFF",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Svg width={25} height={25} viewBox="0 0 24 24" fill="none">
-                  <Path
-                    d="M3.5 11 12 3.5 20.5 11V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19z"
-                    stroke={COLORS.heroStart}
-                    strokeWidth={2}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                  <Path
-                    d="M12 17.2c-2.4-1.6-3.6-2.8-3.6-4.2a1.9 1.9 0 0 1 3.6-.8 1.9 1.9 0 0 1 3.6.8c0 1.4-1.2 2.6-3.6 4.2z"
-                    fill={COLORS.heroStart}
-                  />
-                </Svg>
-              </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    fontFamily: FONT_FAMILY,
-                    fontSize: 19,
-                    fontWeight: "700",
-                    color: "#FFFFFF",
-                    letterSpacing: -0.3,
-                  }}
-                >
-                  VivoQuest
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    fontFamily: FONT_FAMILY,
-                    fontSize: 12.5,
-                    fontWeight: "500",
-                    color: "rgba(255,255,255,0.85)",
-                    marginTop: 1,
-                  }}
-                >
-                  {dateLabel}
-                </Text>
-              </View>
-            </View>
-
-            {/* Three 44px Glass Buttons */}
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <TouchableOpacity
-                onPress={onOpenStore}
-                disabled={!onOpenStore}
-                accessibilityRole="button"
-                accessibilityLabel={getStr(lang, "storeLabel")}
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: "rgba(255,255,255,0.16)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.18)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <ShoppingBag size={20} color="#FFFFFF" strokeWidth={2} />
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={onOpenNotifications}
-                accessibilityRole="button"
-                accessibilityLabel="Notifications"
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: "rgba(255,255,255,0.16)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.18)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Bell size={20} color="#FFFFFF" strokeWidth={2} />
-                {unreadNotifCount > 0 ? (
-                  <View
-                    style={{
-                      position: "absolute",
-                      top: -4,
-                      right: -4,
-                      minWidth: 19,
-                      height: 19,
-                      borderRadius: 10,
-                      backgroundColor: "#E53935",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      paddingHorizontal: 4,
-                      borderWidth: 1.5,
-                      borderColor: COLORS.heroEnd,
-                    }}
-                  >
-                    <Text style={{ fontFamily: FONT_FAMILY, color: "#FFFFFF", fontSize: 10.5, fontWeight: "700" }}>
-                      {unreadNotifCount > 9 ? "9+" : unreadNotifCount}
-                    </Text>
-                  </View>
-                ) : null}
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => {
-                  if (showTip) dismissTip();
-                  setMenuOpen(true);
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={getStr(lang, "moreOptionsLabel")}
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: "rgba(255,255,255,0.16)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.18)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <MoreVertical size={20} color="#FFFFFF" strokeWidth={2.2} />
-                {hasUnreadMenu ? (
-                  <View
-                    style={{
-                      position: "absolute",
-                      top: -2,
-                      right: -2,
-                      width: 10,
-                      height: 10,
-                      borderRadius: 5,
-                      backgroundColor: "#E53935",
-                      borderWidth: 1.5,
-                      borderColor: COLORS.heroEnd,
-                    }}
-                  />
-                ) : null}
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          {showTip ? (
-            <View
-              style={{
-                marginTop: 10,
-                backgroundColor: "rgba(255,255,255,0.95)",
-                borderRadius: 16,
-                padding: 12,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 10,
-              }}
-            >
-              <Text style={{ fontFamily: FONT_FAMILY, flex: 1, fontSize: 13, fontWeight: "600", color: COLORS.text, lineHeight: 18 }}>
-                {getStr(lang, "menuTipText")}
-              </Text>
-              <TouchableOpacity
-                onPress={dismissTip}
-                accessibilityRole="button"
-                accessibilityLabel={getStr(lang, "gotIt")}
-                style={{
-                  minHeight: 44,
-                  paddingHorizontal: 14,
-                  borderRadius: 12,
-                  backgroundColor: COLORS.btnEnd,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Text style={{ fontFamily: FONT_FAMILY, color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>
-                  {getStr(lang, "gotIt")}
-                </Text>
-              </TouchableOpacity>
-            </View>
           ) : null}
 
           {/* White "Next Nurse Visit" Card */}

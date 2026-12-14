@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Linking,
   Modal,
   RefreshControl,
   ScrollView,
@@ -14,26 +15,42 @@ import {
   ArrowLeft,
   BedDouble,
   Calendar,
+  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Info,
   Mic,
   MicOff,
   MoreHorizontal,
+  QrCode,
+  ShieldCheck,
   Stethoscope,
   Sun,
+  UserCheck,
 } from "lucide-react-native";
 import {
   agreePatientCareRequest,
   cancelPatientCareRequest,
+  careRequestReceiptUrl,
   CareRequestItem,
   CareRequestType,
   CheckinInputMethod,
   createPatientCareRequest,
   declinePatientCareRequest,
+  ExtraCareAvailability,
+  ExtraCarePaymentInfo,
+  ExtraCareQuote,
+  ExtraCareStaffType,
+  fetchCareRequestPaymentStatus,
+  fetchExtraCareAvailability,
+  fetchExtraCareQuote,
   fetchPatientCareRequests,
   getLocalIsoDate,
+  initiateCareRequestPayment,
+  mockPayCareRequest,
 } from "../../api";
+import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { AppLang } from "../../i18n";
 import { theme } from "../../theme";
@@ -51,6 +68,74 @@ const CARE_TYPE_OPTIONS: Array<{
   { key: "BED_CARE", label: "Bed care", Icon: BedDouble },
   { key: "OTHER", label: "Other", Icon: MoreHorizontal },
 ];
+
+const START_TIME_OPTIONS = [
+  "08:00 AM",
+  "10:00 AM",
+  "12:00 PM",
+  "02:00 PM",
+  "04:00 PM",
+  "06:00 PM",
+  "08:00 PM",
+];
+
+function isTimeAtLeast24HoursAhead(dateIso: string, timeStr: string): boolean {
+  const parts = dateIso.split("-").map(Number);
+  if (parts.length !== 3) return false;
+  const m = timeStr.trim().toUpperCase().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/);
+  if (!m) return false;
+  let hr = Number(m[1]);
+  const mn = Number(m[2]);
+  if (m[3] === "PM" && hr < 12) hr += 12;
+  if (m[3] === "AM" && hr === 12) hr = 0;
+  const target = new Date(parts[0], parts[1] - 1, parts[2], hr, mn, 0, 0);
+  return target.getTime() >= Date.now() + 24 * 60 * 60 * 1000 - 60 * 1000;
+}
+
+const STAFF_DIFF_COPY: Record<
+  AppLang,
+  {
+    nursingTitle: string;
+    nonNursingTitle: string;
+    canDo: string;
+    cannotDo: string;
+    nursingCan: string[];
+    nursingCannot: string[];
+    nonNursingCan: string[];
+    nonNursingCannot: string[];
+  }
+> = {
+  en: {
+    nursingTitle: "Nursing staff",
+    nonNursingTitle: "Non-nursing staff (Care Attendant)",
+    canDo: "Can do",
+    cannotDo: "Cannot do",
+    nursingCan: ["Vitals check & monitoring", "Injections, IV & wound dressing", "Post-surgery & medical care"],
+    nursingCannot: ["Prescribing new medicines", "Emergency hospital procedures"],
+    nonNursingCan: ["Bathing, feeding & mobility help", "Companionship & bed positioning", "Reminder for scheduled medicines"],
+    nonNursingCannot: ["Injections, IV or wound dressing", "Medical diagnosis or vitals reporting"],
+  },
+  mr: {
+    nursingTitle: "नर्सिंग स्टाफ",
+    nonNursingTitle: "नॉन-नर्सिंग स्टाफ (केअर अटेंडंट)",
+    canDo: "काय करू शकतात",
+    cannotDo: "काय करू शकत नाहीत",
+    nursingCan: ["तपासणी व व्हायटल्स मोजणे", "इंजेक्शन, सलाईन व जखमेची ड्रेसिंग", "शस्त्रक्रियेनंतरची वैद्यकीय काळजी"],
+    nursingCannot: ["नवीन औषधे लिहून देणे", "तातडीच्या हॉस्पिटल प्रक्रिया"],
+    nonNursingCan: ["आंघोळ, जेवण व चालण्यास मदत", "सोबत व बेड पोझिशनिंग", "नियमित औषधांची आठवण"],
+    nonNursingCannot: ["इंजेक्शन, सलाईन किंवा ड्रेसिंग", "वैद्यकीय निदान किंवा तपासणी अहवाल"],
+  },
+  hi: {
+    nursingTitle: "नर्सिंग स्टाफ",
+    nonNursingTitle: "नॉन-नर्सिंग स्टाफ (केयर अटेंडेंट)",
+    canDo: "क्या कर सकते हैं",
+    cannotDo: "क्या नहीं कर सकते",
+    nursingCan: ["वाइटल्स जांच और निगरानी", "इंजेक्शन, ड्रिप और घाव की ड्रेसिंग", "सर्जरी के बाद की मेडिकल देखभाल"],
+    nursingCannot: ["नई दवाइयां लिखना", "आपातकालीन अस्पताल प्रक्रियाएं"],
+    nonNursingCan: ["नहलाना, खाना खिलाना और चलने में मदद", "देखरेख और बेड पोजिशनिंग", "नियमित दवाइयों की याद दिलाना"],
+    nonNursingCannot: ["इंजेक्शन, ड्रिप या ड्रेसिंग", "मेडिकल निदान या वाइटल्स रिपोर्टिंग"],
+  },
+};
 
 const HOURS_PER_DAY_OPTIONS = [4, 8, 12, 24] as const;
 
@@ -81,6 +166,15 @@ function formatInr(amount: number | null | undefined): string {
 
 function getStatusBadge(status: string): { label: string; bg: string; text: string } {
   switch (status) {
+    case "awaiting_payment":
+      return { label: "Awaiting payment", bg: "#FEF3C7", text: "#92400E" };
+    case "paid":
+    case "matching":
+      return { label: "Finding your staff…", bg: "#EDE7FF", text: "#3F1FA8" };
+    case "unmatched":
+      return { label: "Assigning coordinator", bg: "#FEF3C7", text: "#92400E" };
+    case "refunded":
+      return { label: "Refunded", bg: "#F1F5F9", text: "#475569" };
     case "price_offered":
       return { label: "Your reply needed", bg: "#FEF3C7", text: "#92400E" };
     case "patient_agreed":
@@ -113,6 +207,7 @@ export default function PatientExtraCareScreen({
   token,
   patientName: _patientName,
   lang = "en",
+  topInset,
   initialTab = "request",
   readOnly = false,
   onBack,
@@ -120,6 +215,7 @@ export default function PatientExtraCareScreen({
   token: string;
   patientName: string;
   lang?: AppLang;
+  topInset?: number;
   initialTab?: "request" | "requests";
   readOnly?: boolean;
   onBack: () => void;
@@ -131,14 +227,29 @@ export default function PatientExtraCareScreen({
     readOnly ? "requests" : initialTab
   );
   const [requests, setRequests] = useState<CareRequestItem[]>([]);
+  const [availability, setAvailability] = useState<ExtraCareAvailability | null>(null);
+  const [staffType, setStaffType] = useState<ExtraCareStaffType>("not_sure");
   const [careType, setCareType] = useState<CareRequestType>("CHECKUP_VISIT");
+  const [genderPref, setGenderPref] = useState<"any" | "female" | "male">("any");
   const [startDate, setStartDate] = useState(tomorrowIso);
-  const [durationUnit, setDurationUnit] = useState<"hours" | "days">("hours");
+  const [startTime, setStartTime] = useState("10:00 AM");
+  const [durationUnit, setDurationUnit] = useState<"hours" | "days" | "24h">("hours");
   const [durationValue, setDurationValue] = useState(2);
   const [hoursPerDay, setHoursPerDay] = useState<number>(8);
   const [note, setNote] = useState("");
   const [inputMethod, setInputMethod] = useState<CheckinInputMethod>("TYPED");
   const [originalLang, setOriginalLang] = useState<string>("en");
+
+  const [quote, setQuote] = useState<ExtraCareQuote | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState("");
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [diffModalType, setDiffModalType] = useState<"nursing" | "non_nursing" | null>(null);
+
+  const [payModalReq, setPayModalReq] = useState<CareRequestItem | null>(null);
+  const [paymentInfo, setPaymentInfo] = useState<ExtraCarePaymentInfo | null>(null);
+  const [payBusy, setPayBusy] = useState(false);
+  const [payError, setPayError] = useState("");
 
   const [pickerVisible, setPickerVisible] = useState(false);
   const tmrDate = new Date();
@@ -185,8 +296,19 @@ export default function PatientExtraCareScreen({
       else setLoading(true);
       setListError("");
       try {
-        const list = await fetchPatientCareRequests(token);
+        const [list, avail] = await Promise.all([
+          fetchPatientCareRequests(token),
+          fetchExtraCareAvailability(token).catch(() => null),
+        ]);
         setRequests(Array.isArray(list) ? list : []);
+        if (avail) {
+          setAvailability(avail);
+          setStaffType((prev) => {
+            if (prev === "nursing" && !avail.nursing_available) return "not_sure";
+            if (prev === "non_nursing" && !avail.non_nursing_available) return "not_sure";
+            return prev;
+          });
+        }
       } catch (e: unknown) {
         console.warn("[ExtraCare] Failed to load requests:", e);
         setListError("We could not load your requests right now. Please try again in a moment.");
@@ -202,14 +324,110 @@ export default function PatientExtraCareScreen({
     load(false);
   }, [load]);
 
+  // Ensure startTime is at least 24h from now when startDate changes
+  useEffect(() => {
+    if (!isTimeAtLeast24HoursAhead(startDate, startTime)) {
+      const firstValid = START_TIME_OPTIONS.find((t) => isTimeAtLeast24HoursAhead(startDate, t));
+      if (firstValid) setStartTime(firstValid);
+    }
+  }, [startDate, startTime]);
+
+  // Live price quote whenever fixed-rate staffType & schedule change
+  useEffect(() => {
+    if (staffType === "not_sure") {
+      setQuote(null);
+      setQuoteError("");
+      return;
+    }
+    let cancelled = false;
+    setQuoteLoading(true);
+    setQuoteError("");
+    fetchExtraCareQuote(token, {
+      staff_type: staffType,
+      care_type: careType,
+      start_date: startDate,
+      start_time: startTime,
+      duration_value: durationValue,
+      duration_unit: durationUnit,
+      hours_per_day: durationUnit === "days" ? hoursPerDay : null,
+    })
+      .then((q) => {
+        if (!cancelled) setQuote(q);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) {
+          setQuote(null);
+          setQuoteError(e instanceof Error ? e.message : "Could not calculate quote.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setQuoteLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, staffType, careType, startDate, startTime, durationValue, durationUnit, hoursPerDay]);
+
   const cleanNote = note.trim();
-  const isDateValid = startDate >= tomorrowIso;
-  const isFormValid = Boolean(careType) && isDateValid && durationValue >= 1 && cleanNote.length >= 10;
+  const isDateValid = startDate >= tomorrowIso && isTimeAtLeast24HoursAhead(startDate, startTime);
+  const isFixedRate = staffType === "nursing" || staffType === "non_nursing";
+  const isFormValid =
+    Boolean(careType) &&
+    isDateValid &&
+    durationValue >= 1 &&
+    cleanNote.length >= 10 &&
+    (!isFixedRate || (Boolean(quote) && termsAccepted));
+
+  async function openPayForRequest(req: CareRequestItem) {
+    setPayModalReq(req);
+    setPayError("");
+    setPayBusy(true);
+    try {
+      const info = await initiateCareRequestPayment(token, req.id);
+      setPaymentInfo(info);
+    } catch (e: unknown) {
+      setPayError(e instanceof Error ? e.message : "Could not start UPI payment.");
+    } finally {
+      setPayBusy(false);
+    }
+  }
+
+  async function refreshPaymentStatus() {
+    if (!payModalReq) return;
+    setPayBusy(true);
+    setPayError("");
+    try {
+      const info = await fetchCareRequestPaymentStatus(token, payModalReq.id);
+      setPaymentInfo(info);
+      if (info.status === "paid") {
+        await load(true);
+      }
+    } catch (e: unknown) {
+      setPayError(e instanceof Error ? e.message : "Could not check payment status.");
+    } finally {
+      setPayBusy(false);
+    }
+  }
+
+  async function handleMockPay(outcome: "paid" | "failed") {
+    if (!payModalReq || payBusy) return;
+    setPayBusy(true);
+    setPayError("");
+    try {
+      const info = await mockPayCareRequest(token, payModalReq.id, outcome);
+      setPaymentInfo(info);
+      await load(true);
+    } catch (e: unknown) {
+      setPayError(e instanceof Error ? e.message : "Payment simulation failed.");
+    } finally {
+      setPayBusy(false);
+    }
+  }
 
   async function handleSubmit() {
     if (submitting || !isFormValid) return;
-    if (startDate < tomorrowIso) {
-      setSubmitError("Requests need at least 1 day's notice. Care cannot start today.");
+    if (!isDateValid) {
+      setSubmitError("Start date and time must be at least 24 hours from now.");
       return;
     }
     setSubmitting(true);
@@ -219,7 +437,10 @@ export default function PatientExtraCareScreen({
       const detected = inputMethod === "VOICE" ? originalLang : detectLanguageCode(cleanNote);
       const created = await createPatientCareRequest(token, {
         care_type: careType,
+        staff_type: staffType,
+        gender_preference: careType === "CHECKUP_VISIT" ? "" : genderPref,
         start_date: startDate,
+        start_time: startTime,
         duration_value: durationValue,
         duration_unit: durationUnit,
         hours_per_day: durationUnit === "days" ? hoursPerDay : null,
@@ -227,15 +448,22 @@ export default function PatientExtraCareScreen({
         original_text: cleanNote,
         original_lang: detected,
         input_method: inputMethod,
+        terms_accepted: isFixedRate ? termsAccepted : false,
       });
       setRequests((prev) => [created, ...prev]);
       setNote("");
       setInputMethod("TYPED");
-      setSuccess("Request sent. We will send you the price shortly.");
-      setViewMode("requests");
+      setTermsAccepted(false);
+      if (created.status === "awaiting_payment") {
+        setViewMode("requests");
+        await openPayForRequest(created);
+      } else {
+        setSuccess("Request sent. We will send you the price shortly.");
+        setViewMode("requests");
+      }
     } catch (e: unknown) {
       console.warn("[ExtraCare] Failed to submit request:", e);
-      setSubmitError("We could not send your request right now. Please try again in a moment.");
+      setSubmitError(e instanceof Error ? e.message : "We could not send your request right now.");
     } finally {
       setSubmitting(false);
     }
@@ -387,11 +615,68 @@ export default function PatientExtraCareScreen({
 
   return (
     <View style={{ flex: 1, backgroundColor: "#F4F1FF" }}>
+      <PatientAppHeader
+        title={viewMode === "requests" ? "Your requests" : "Need Extra Care"}
+        lang={lang}
+        topInset={topInset}
+        onBack={onBack}
+        rightAction={
+          !readOnly ? (
+            <View
+              style={{
+                flexDirection: "row",
+                backgroundColor: "rgba(255,255,255,0.18)",
+                borderRadius: 999,
+                padding: 3,
+              }}
+            >
+              <TouchableOpacity
+                onPress={() => setViewMode("request")}
+                style={{
+                  paddingHorizontal: 12,
+                  paddingVertical: 6,
+                  borderRadius: 999,
+                  backgroundColor: viewMode === "request" ? "#FFFFFF" : "transparent",
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: "700",
+                    color: viewMode === "request" ? "#3F1FA8" : "#FFFFFF",
+                  }}
+                >
+                  Request
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setViewMode("requests")}
+                style={{
+                  paddingHorizontal: 12,
+                  paddingVertical: 6,
+                  borderRadius: 999,
+                  backgroundColor: viewMode === "requests" ? "#FFFFFF" : "transparent",
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: "700",
+                    color: viewMode === "requests" ? "#3F1FA8" : "#FFFFFF",
+                  }}
+                >
+                  Your requests ({requests.length})
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null
+        }
+      />
       <ScrollView
         contentContainerStyle={{ paddingBottom: 36 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
       >
-        {/* Purple Gradient Header */}
+        {/* Purple Gradient Hero Banner */}
         <View
           onLayout={(e) => {
             const { width, height } = e.nativeEvent.layout;
@@ -400,7 +685,7 @@ export default function PatientExtraCareScreen({
             }
           }}
           style={{
-            paddingTop: 16,
+            paddingTop: 8,
             paddingBottom: 22,
             paddingHorizontal: 16,
             borderBottomLeftRadius: 28,
@@ -425,78 +710,6 @@ export default function PatientExtraCareScreen({
               <Rect x="0" y="0" width={headerSize.width} height={headerSize.height} fill="url(#extraCareGrad)" />
             </Svg>
           ) : null}
-
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-              <TouchableOpacity
-                accessibilityLabel="Go back"
-                onPress={onBack}
-                style={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: 19,
-                  backgroundColor: "rgba(255,255,255,0.18)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <ArrowLeft size={20} color="#FFFFFF" />
-              </TouchableOpacity>
-              <Text style={{ fontSize: 20, fontWeight: "800", color: "#FFFFFF" }}>
-                {viewMode === "requests" ? "Your requests" : "Need Extra Care"}
-              </Text>
-            </View>
-
-            {!readOnly ? (
-              <View
-                style={{
-                  flexDirection: "row",
-                  backgroundColor: "rgba(255,255,255,0.18)",
-                  borderRadius: 999,
-                  padding: 3,
-                }}
-              >
-                <TouchableOpacity
-                  onPress={() => setViewMode("request")}
-                  style={{
-                    paddingHorizontal: 12,
-                    paddingVertical: 6,
-                    borderRadius: 999,
-                    backgroundColor: viewMode === "request" ? "#FFFFFF" : "transparent",
-                  }}
-                >
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: "700",
-                      color: viewMode === "request" ? "#3F1FA8" : "#FFFFFF",
-                    }}
-                  >
-                    Request
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => setViewMode("requests")}
-                  style={{
-                    paddingHorizontal: 12,
-                    paddingVertical: 6,
-                    borderRadius: 999,
-                    backgroundColor: viewMode === "requests" ? "#FFFFFF" : "transparent",
-                  }}
-                >
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: "700",
-                      color: viewMode === "requests" ? "#3F1FA8" : "#FFFFFF",
-                    }}
-                  >
-                    Your requests ({requests.length})
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
-          </View>
 
           {viewMode === "request" ? (
             <View
@@ -598,13 +811,108 @@ export default function PatientExtraCareScreen({
 
           {viewMode === "request" && !readOnly ? (
             <>
-              {/* 1. Type of care */}
+              {/* 0. Who do you need? */}
+              <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 10 }}>
+                <Text style={{ fontSize: 15, fontWeight: "700", color: "#1E1540" }}>
+                  Who do you need? <Text style={{ color: "#B3261E" }}>*</Text>
+                </Text>
+
+                {(
+                  [
+                    {
+                      key: "nursing" as const,
+                      title: STAFF_DIFF_COPY[lang]?.nursingTitle || "Nursing staff",
+                      subtitle: "Vitals, injections, IV, post-op & medical care",
+                      available: availability ? availability.nursing_available : true,
+                      hasDiff: true,
+                    },
+                    {
+                      key: "non_nursing" as const,
+                      title: STAFF_DIFF_COPY[lang]?.nonNursingTitle || "Non-nursing staff (Care Attendant)",
+                      subtitle: "Bathing, feeding, mobility, companionship & daily help",
+                      available: availability ? availability.non_nursing_available : true,
+                      hasDiff: true,
+                    },
+                    {
+                      key: "not_sure" as const,
+                      title: "Not sure — ask VivoQuest",
+                      subtitle: "Send your request and our team will advise & quote",
+                      available: true,
+                      hasDiff: false,
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = staffType === opt.key;
+                  const disabled = !opt.available;
+                  return (
+                    <View
+                      key={opt.key}
+                      style={{
+                        borderRadius: 14,
+                        borderWidth: active ? 1.8 : 1,
+                        borderColor: active ? "#5B33D6" : "#E5E7EB",
+                        backgroundColor: active ? "#F8F6FF" : "#FFFFFF",
+                        padding: 12,
+                        opacity: disabled ? 0.55 : 1,
+                        gap: 6,
+                      }}
+                    >
+                      <TouchableOpacity
+                        disabled={disabled}
+                        onPress={() => {
+                          setStaffType(opt.key);
+                          if (opt.key === "non_nursing" && careType === "CHECKUP_VISIT") {
+                            setCareType("FEW_HOURS");
+                          }
+                        }}
+                        style={{ flexDirection: "row", alignItems: "center", gap: 10 }}
+                      >
+                        <View
+                          style={{
+                            width: 34,
+                            height: 34,
+                            borderRadius: 10,
+                            backgroundColor: active ? "#5B33D6" : "#EDE7FF",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          <UserCheck size={18} color={active ? "#FFFFFF" : "#5B33D6"} />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 14.5, fontWeight: "700", color: "#1E1540" }}>
+                            {opt.title}
+                          </Text>
+                          <Text style={{ fontSize: 12, color: "#5B5478", marginTop: 1 }}>
+                            {disabled ? "Not available right now" : opt.subtitle}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                      {opt.hasDiff ? (
+                        <TouchableOpacity
+                          onPress={() => setDiffModalType(opt.key as "nursing" | "non_nursing")}
+                          style={{ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start" }}
+                        >
+                          <Info size={13} color="#5B33D6" />
+                          <Text style={{ fontSize: 12, fontWeight: "700", color: "#5B33D6" }}>
+                            What is the difference?
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+
+              {/* 1. Type of care (adapts to staff_type) */}
               <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 12 }}>
                 <Text style={{ fontSize: 15, fontWeight: "700", color: "#1E1540" }}>
                   What kind of care do you need? <Text style={{ color: "#B3261E" }}>*</Text>
                 </Text>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-                  {CARE_TYPE_OPTIONS.map((opt) => {
+                  {CARE_TYPE_OPTIONS.filter((opt) =>
+                    staffType === "non_nursing" ? opt.key !== "CHECKUP_VISIT" : true
+                  ).map((opt) => {
                     const active = careType === opt.key;
                     const isOther = opt.key === "OTHER";
                     const IconComp = opt.Icon;
@@ -718,9 +1026,85 @@ export default function PatientExtraCareScreen({
                 </View>
 
                 <Text style={{ fontSize: 12.5, color: "#5B5478" }}>
-                  Requests need at least 1 day&apos;s notice. Care cannot start today.
+                  Requests need at least 24 hours&apos; notice. Care cannot start today.
                 </Text>
+
+                <Text style={{ fontSize: 14, fontWeight: "700", color: "#1E1540", marginTop: 4 }}>
+                  Start time <Text style={{ color: "#B3261E" }}>*</Text>
+                </Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  {START_TIME_OPTIONS.map((tOpt) => {
+                    const allowed = isTimeAtLeast24HoursAhead(startDate, tOpt);
+                    const active = startTime === tOpt;
+                    return (
+                      <TouchableOpacity
+                        key={tOpt}
+                        disabled={!allowed}
+                        onPress={() => setStartTime(tOpt)}
+                        style={{
+                          paddingHorizontal: 12,
+                          paddingVertical: 8,
+                          borderRadius: 999,
+                          borderWidth: 1,
+                          borderColor: active ? "#5B33D6" : "#E5E7EB",
+                          backgroundColor: active ? "#EDE7FF" : "#FFFFFF",
+                          opacity: allowed ? 1 : 0.35,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: active ? "700" : "600",
+                            color: active ? "#3F1FA8" : "#1E1540",
+                          }}
+                        >
+                          {tOpt}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
               </View>
+
+              {/* Gender Preference (hidden for Checkup visit) */}
+              {careType !== "CHECKUP_VISIT" ? (
+                <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 10 }}>
+                  <Text style={{ fontSize: 15, fontWeight: "700", color: "#1E1540" }}>
+                    Staff gender preference
+                  </Text>
+                  <View style={{ flexDirection: "row", gap: 8 }}>
+                    {(
+                      [
+                        { key: "any", label: "No preference" },
+                        { key: "female", label: "Female" },
+                        { key: "male", label: "Male" },
+                      ] as const
+                    ).map((g) => {
+                      const active = genderPref === g.key;
+                      return (
+                        <TouchableOpacity
+                          key={g.key}
+                          onPress={() => setGenderPref(g.key)}
+                          style={{
+                            flex: 1,
+                            minHeight: 42,
+                            borderRadius: 12,
+                            borderWidth: active ? 1.6 : 1,
+                            borderColor: active ? "#5B33D6" : "#E5E7EB",
+                            backgroundColor: active ? "#F8F6FF" : "#FFFFFF",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          <Text style={{ fontSize: 13, fontWeight: "700", color: active ? "#3F1FA8" : "#1E1540" }}>
+                            {g.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
 
               {/* 3. Duration */}
               <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 14 }}>
@@ -729,13 +1113,19 @@ export default function PatientExtraCareScreen({
                 </Text>
 
                 <View style={{ flexDirection: "row", backgroundColor: "#EDE7FF", borderRadius: 12, padding: 4 }}>
-                  {(["hours", "days"] as const).map((unit) => {
-                    const active = durationUnit === unit;
+                  {(
+                    [
+                      { unit: "hours", label: "Hours" },
+                      { unit: "days", label: "Days" },
+                      { unit: "24h", label: "24-hour care" },
+                    ] as const
+                  ).map((opt) => {
+                    const active = durationUnit === opt.unit;
                     return (
                       <TouchableOpacity
-                        key={unit}
+                        key={opt.unit}
                         onPress={() => {
-                          setDurationUnit(unit);
+                          setDurationUnit(opt.unit);
                           setDurationValue((v) => Math.max(1, v));
                         }}
                         style={{
@@ -746,8 +1136,8 @@ export default function PatientExtraCareScreen({
                           alignItems: "center",
                         }}
                       >
-                        <Text style={{ fontSize: 14, fontWeight: "700", color: active ? "#3F1FA8" : "#5B5478" }}>
-                          {unit === "hours" ? "Hours" : "Days"}
+                        <Text style={{ fontSize: 13, fontWeight: "700", color: active ? "#3F1FA8" : "#5B5478" }}>
+                          {opt.label}
                         </Text>
                       </TouchableOpacity>
                     );
@@ -923,21 +1313,78 @@ export default function PatientExtraCareScreen({
                 ) : null}
               </View>
 
-              {/* Notice box */}
-              <View
-                style={{
-                  backgroundColor: "#FEF3C7",
-                  borderRadius: 14,
-                  padding: 14,
-                }}
-              >
-                <Text style={{ fontSize: 13.5, fontWeight: "600", color: "#78350F", lineHeight: 19 }}>
-                  Tell us how many hours or days of care you need. After you send the request, we will send you the price based on that. Care starts only if you agree.
-                </Text>
-              </View>
+              {/* Live Quote + Terms (for Nursing / Non-nursing) or Notice box (for Not sure) */}
+              {isFixedRate ? (
+                <>
+                  <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 8, borderWidth: 1.5, borderColor: "#D9CEFF" }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: "800", color: "#5B33D6", letterSpacing: 0.6 }}>
+                      ESTIMATED TOTAL
+                    </Text>
+                    {quoteLoading ? (
+                      <ActivityIndicator color="#5B33D6" />
+                    ) : quoteError ? (
+                      <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#B3261E" }}>{quoteError}</Text>
+                    ) : quote ? (
+                      <>
+                        <Text style={{ fontSize: 28, fontWeight: "800", color: "#3F1FA8" }}>
+                          {formatInr(quote.total_paise / 100)}
+                        </Text>
+                        <Text style={{ fontSize: 13, color: "#5B5478" }}>
+                          {quote.day_hours} day hr(s) · {quote.night_hours} night hr(s) · {quote.total_hours} hr(s) total
+                        </Text>
+                      </>
+                    ) : null}
+                  </View>
+
+                  {quote ? (
+                    <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 10 }}>
+                      <Text style={{ fontSize: 14.5, fontWeight: "800", color: "#1E1540" }}>
+                        Terms &amp; Cancellation Policy (v{quote.terms_version})
+                      </Text>
+                      <Text style={{ fontSize: 12.5, color: "#5B5478", lineHeight: 18 }}>
+                        {quote.terms_text}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => setTermsAccepted((v) => !v)}
+                        style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingTop: 4 }}
+                      >
+                        <View
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: 6,
+                            borderWidth: 1.8,
+                            borderColor: termsAccepted ? "#5B33D6" : "#9CA3AF",
+                            backgroundColor: termsAccepted ? "#5B33D6" : "#FFFFFF",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          {termsAccepted ? <Check size={15} color="#FFFFFF" /> : null}
+                        </View>
+                        <Text style={{ flex: 1, fontSize: 13.5, fontWeight: "700", color: "#1E1540" }}>
+                          I accept the terms and cancellation policy
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : null}
+                </>
+              ) : (
+                <View
+                  style={{
+                    backgroundColor: "#FEF3C7",
+                    borderRadius: 14,
+                    padding: 14,
+                  }}
+                >
+                  <Text style={{ fontSize: 13.5, fontWeight: "600", color: "#78350F", lineHeight: 19 }}>
+                    Tell us how many hours or days of care you need. After you send the request, we will send you the price based on that. Care starts only if you agree.
+                  </Text>
+                </View>
+              )}
 
               <TouchableOpacity
-                accessibilityLabel="Send request"
+                accessibilityLabel={isFixedRate ? "Continue to Pay" : "Send request"}
                 disabled={submitting || !isFormValid}
                 onPress={handleSubmit}
                 style={{
@@ -952,7 +1399,9 @@ export default function PatientExtraCareScreen({
                 {submitting ? (
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
-                  <Text style={{ fontSize: 16, fontWeight: "700", color: "#FFFFFF" }}>Send request</Text>
+                  <Text style={{ fontSize: 16, fontWeight: "700", color: "#FFFFFF" }}>
+                    {isFixedRate ? "Continue to Pay" : "Send request"}
+                  </Text>
                 )}
               </TouchableOpacity>
 
@@ -1081,6 +1530,51 @@ export default function PatientExtraCareScreen({
                         </View>
                       ) : null}
 
+                      {/* Awaiting payment action */}
+                      {r.status === "awaiting_payment" ? (
+                        <View style={{ backgroundColor: "#FEF3C7", borderRadius: 14, padding: 12, gap: 8 }}>
+                          <Text style={{ fontSize: 14, fontWeight: "800", color: "#92400E" }}>
+                            Total: {formatInr(r.price_total_paise ? r.price_total_paise / 100 : r.price_total)}
+                          </Text>
+                          {canAct ? (
+                            <TouchableOpacity
+                              onPress={() => openPayForRequest(r)}
+                              style={{
+                                minHeight: 44,
+                                borderRadius: 12,
+                                backgroundColor: "#5B33D6",
+                                alignItems: "center",
+                                justifyContent: "center",
+                              }}
+                            >
+                              <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>
+                                Pay now with UPI
+                              </Text>
+                            </TouchableOpacity>
+                          ) : null}
+                        </View>
+                      ) : null}
+
+                      {/* Paid receipt download */}
+                      {(r.status === "paid" || r.payment_status === "paid") ? (
+                        <TouchableOpacity
+                          onPress={() => Linking.openURL(careRequestReceiptUrl(r.id)).catch(() => {})}
+                          style={{
+                            minHeight: 42,
+                            borderRadius: 12,
+                            borderWidth: 1,
+                            borderColor: "#D9CEFF",
+                            backgroundColor: "#F8F6FF",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#3F1FA8" }}>
+                            Download Payment Receipt (PDF)
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+
                       {/* Price offered box */}
                       {r.status === "price_offered" && r.price_total != null ? (
                         <View
@@ -1157,6 +1651,21 @@ export default function PatientExtraCareScreen({
                         </View>
                       ) : null}
 
+                      {/* Matching status box */}
+                      {r.status === "matching" ? (
+                        <View
+                          style={{
+                            backgroundColor: "#EDE7FF",
+                            borderRadius: 14,
+                            padding: 12,
+                          }}
+                        >
+                          <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#3F1FA8" }}>
+                            Finding your staff… We will notify you as soon as someone confirms.
+                          </Text>
+                        </View>
+                      ) : null}
+
                       {/* Confirmed green box */}
                       {(r.status === "confirmed" || r.status === "ASSIGNED") ? (
                         <View
@@ -1167,7 +1676,7 @@ export default function PatientExtraCareScreen({
                           }}
                         >
                           <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#14693A" }}>
-                            You agreed · {r.assigned_nurse_name ? `Nurse ${r.assigned_nurse_name}` : "Your care provider"} will visit on {formatFriendlyDate(r.start_date, lang)}.
+                            Confirmed · {r.matched_staff_name || r.assigned_nurse_name || "Your care provider"} will visit on {formatFriendlyDate(r.start_date, lang)}.
                           </Text>
                         </View>
                       ) : null}
@@ -1274,6 +1783,138 @@ export default function PatientExtraCareScreen({
                 <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>Confirm</Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* What is the difference? Modal */}
+      <Modal
+        visible={diffModalType !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setDiffModalType(null)}
+      >
+        <View style={{ flex: 1, backgroundColor: "rgba(15, 23, 42, 0.5)", justifyContent: "flex-end" }}>
+          <View style={{ backgroundColor: "#FFFFFF", borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, gap: 12 }}>
+            {(() => {
+              const copy = STAFF_DIFF_COPY[lang] || STAFF_DIFF_COPY.en;
+              const isNursing = diffModalType === "nursing";
+              const title = isNursing ? copy.nursingTitle : copy.nonNursingTitle;
+              const canList = isNursing ? copy.nursingCan : copy.nonNursingCan;
+              const cannotList = isNursing ? copy.nursingCannot : copy.nonNursingCannot;
+              return (
+                <>
+                  <Text style={{ fontSize: 18, fontWeight: "800", color: "#1E1540" }}>{title}</Text>
+                  <Text style={{ fontSize: 13.5, fontWeight: "800", color: "#14693A" }}>{copy.canDo}</Text>
+                  {canList.map((item) => (
+                    <Text key={item} style={{ fontSize: 13.5, color: "#1E1540" }}>✓ {item}</Text>
+                  ))}
+                  <Text style={{ fontSize: 13.5, fontWeight: "800", color: "#B3261E", marginTop: 4 }}>{copy.cannotDo}</Text>
+                  {cannotList.map((item) => (
+                    <Text key={item} style={{ fontSize: 13.5, color: "#5B5478" }}>✕ {item}</Text>
+                  ))}
+                  <TouchableOpacity
+                    onPress={() => setDiffModalType(null)}
+                    style={{ minHeight: 46, borderRadius: 12, backgroundColor: "#5B33D6", alignItems: "center", justifyContent: "center", marginTop: 8 }}
+                  >
+                    <Text style={{ fontWeight: "700", color: "#FFFFFF" }}>Got it</Text>
+                  </TouchableOpacity>
+                </>
+              );
+            })()}
+          </View>
+        </View>
+      </Modal>
+
+      {/* UPI Pay & Receipt Modal */}
+      <Modal
+        visible={payModalReq !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPayModalReq(null)}
+      >
+        <View style={{ flex: 1, backgroundColor: "rgba(15, 23, 42, 0.5)", justifyContent: "flex-end" }}>
+          <View style={{ backgroundColor: "#FFFFFF", borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, gap: 12 }}>
+            <Text style={{ fontSize: 18, fontWeight: "800", color: "#1E1540" }}>
+              {paymentInfo?.status === "paid" ? "Payment Successful" : "Pay with UPI"}
+            </Text>
+            {payError ? <Text style={{ fontSize: 13, color: "#B3261E", fontWeight: "700" }}>{payError}</Text> : null}
+            {payBusy && !paymentInfo ? (
+              <ActivityIndicator color="#5B33D6" />
+            ) : paymentInfo ? (
+              <>
+                <Text style={{ fontSize: 26, fontWeight: "800", color: "#3F1FA8" }}>
+                  {formatInr(paymentInfo.amount_paise / 100)}
+                </Text>
+                {paymentInfo.status === "paid" ? (
+                  <View style={{ backgroundColor: "#E6F6EC", borderRadius: 14, padding: 14, gap: 6 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <ShieldCheck size={20} color="#14693A" />
+                      <Text style={{ fontSize: 15, fontWeight: "800", color: "#14693A" }}>
+                        Paid · Receipt {paymentInfo.receipt_number}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 12.5, color: "#14693A" }}>
+                      Ref: {paymentInfo.gateway_payment_id}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => payModalReq && Linking.openURL(careRequestReceiptUrl(payModalReq.id)).catch(() => {})}
+                      style={{ minHeight: 42, borderRadius: 10, backgroundColor: "#14693A", alignItems: "center", justifyContent: "center", marginTop: 4 }}
+                    >
+                      <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Download Receipt (PDF)</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <>
+                    <View style={{ backgroundColor: "#F8F6FF", borderRadius: 14, padding: 14, alignItems: "center", gap: 8 }}>
+                      <QrCode size={48} color="#3F1FA8" />
+                      <Text style={{ fontSize: 12, color: "#5B5478", textAlign: "center" }}>
+                        Status: {paymentInfo.status.toUpperCase()} · Order {paymentInfo.gateway_order_id}
+                      </Text>
+                    </View>
+                    {paymentInfo.upi_intent_url ? (
+                      <TouchableOpacity
+                        onPress={() => Linking.openURL(paymentInfo.upi_intent_url).catch(() => {})}
+                        style={{ minHeight: 46, borderRadius: 12, backgroundColor: "#5B33D6", alignItems: "center", justifyContent: "center" }}
+                      >
+                        <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Pay with UPI app</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    <TouchableOpacity
+                      disabled={payBusy}
+                      onPress={refreshPaymentStatus}
+                      style={{ minHeight: 42, borderRadius: 12, borderWidth: 1, borderColor: "#D1D5DB", alignItems: "center", justifyContent: "center" }}
+                    >
+                      <Text style={{ fontWeight: "700", color: "#1E1540" }}>Check payment status</Text>
+                    </TouchableOpacity>
+                    {paymentInfo.test_mode ? (
+                      <View style={{ flexDirection: "row", gap: 8 }}>
+                        <TouchableOpacity
+                          disabled={payBusy}
+                          onPress={() => handleMockPay("paid")}
+                          style={{ flex: 1, minHeight: 40, borderRadius: 10, backgroundColor: "#E6F6EC", alignItems: "center", justifyContent: "center" }}
+                        >
+                          <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#14693A" }}>Test: Mark Paid</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          disabled={payBusy}
+                          onPress={() => handleMockPay("failed")}
+                          style={{ flex: 1, minHeight: 40, borderRadius: 10, backgroundColor: "#FDE8E6", alignItems: "center", justifyContent: "center" }}
+                        >
+                          <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#B3261E" }}>Test: Fail</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : null}
+                  </>
+                )}
+              </>
+            ) : null}
+            <TouchableOpacity
+              onPress={() => setPayModalReq(null)}
+              style={{ minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: "#E5E7EB", alignItems: "center", justifyContent: "center" }}
+            >
+              <Text style={{ fontWeight: "700", color: "#1E1540" }}>Close</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>

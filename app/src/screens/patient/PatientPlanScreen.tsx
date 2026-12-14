@@ -31,6 +31,7 @@ import {
   Visit,
 } from "../../api";
 import { CircularProgressRing } from "../../components/CircularProgressRing";
+import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { buildMetricsFromTrends, isMetricOutOfRange, MetricCard } from "../../components/patient/MetricCard";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { getFriendlyStatusLabel } from "../../components/StatusBadge";
@@ -121,7 +122,16 @@ function filterReadingsByRange(metric: HealthMetricItem, range: HealthRangeKey):
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - days);
   const cutoffIso = getLocalIsoDate(cutoff);
-  const filtered = (metric.readings || []).filter((r) => (r.date || "").slice(0, 10) >= cutoffIso);
+  const filtered = (metric.readings || []).filter((r) => {
+    let dayIso = (r.date || "").slice(0, 10);
+    if (r.recorded_at) {
+      const parsed = new Date(r.recorded_at);
+      if (!Number.isNaN(parsed.getTime())) {
+        dayIso = getLocalIsoDate(parsed);
+      }
+    }
+    return dayIso >= cutoffIso;
+  });
   return { ...metric, readings: filtered };
 }
 
@@ -253,11 +263,21 @@ export default function PatientPlanScreen({
   const groupedReminders = care.grouped;
   const orderedSlots = care.orderedSlots;
 
+  const readingAlertKeys = new Set<string>();
+  for (const a of alerts) {
+    if (a.is_dismissed) continue;
+    if (
+      a.alert_type === "vital_threshold" ||
+      a.alert_type === "report_comparison" ||
+      a.alert_type === "nurse_observation"
+    ) {
+      readingAlertKeys.add(a.source_ref || String(a.id));
+    }
+  }
   const flaggedReadingsCount = (trends?.points || []).filter(
     (p) => Array.isArray(p.alerts) && p.alerts.length > 0
   ).length;
-  const unreadAlertsCount = alerts.filter((a) => !a.is_read).length;
-  const attentionCount = flaggedReadingsCount > 0 ? flaggedReadingsCount : unreadAlertsCount;
+  const attentionCount = readingAlertKeys.size > 0 ? readingAlertKeys.size : flaggedReadingsCount;
 
   const extraPlanFields = (planItem?.plan || {}) as ApprovedPlanItem["plan"] & {
     exercise?: string[];
@@ -283,6 +303,8 @@ export default function PatientPlanScreen({
       .map((m) => filterReadingsByRange(m, healthRange))
       .filter((m) => m.readings.length > 0);
     return [...ranged].sort((a, b) => {
+      if (a.key === "bp" && b.key !== "bp") return -1;
+      if (b.key === "bp" && a.key !== "bp") return 1;
       const ra = isMetricOutOfRange(a) ? 0 : 1;
       const rb = isMetricOutOfRange(b) ? 0 : 1;
       return ra - rb;
@@ -294,6 +316,20 @@ export default function PatientPlanScreen({
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.pageBg }}>
+      <PatientAppHeader
+        title="My Plan"
+        subtitle={
+          planItem
+            ? `${formatStr(lang, "approvedByDr", {
+                name: formatDoctorDisplayName(planItem.approved_by_name),
+              })}${planItem.reviewed_at ? ` · ${formatFriendlyDate(planItem.reviewed_at, lang)}` : ""}`
+            : "VivoQuest"
+        }
+        lang={lang}
+        topInset={topInset}
+        onBack={onBack}
+        onOpenNotifications={onOpenNotifications}
+      />
       <ScrollView
         contentContainerStyle={{ paddingBottom: 32 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
@@ -310,7 +346,7 @@ export default function PatientPlanScreen({
             borderBottomLeftRadius: 36,
             borderBottomRightRadius: 36,
             overflow: "hidden",
-            paddingTop: topInset + 12,
+            paddingTop: 6,
             paddingBottom: 20,
             paddingHorizontal: 16,
             backgroundColor: COLORS.heroStart,
@@ -327,84 +363,6 @@ export default function PatientPlanScreen({
               <Rect x={0} y={0} width={heroSize.width} height={heroSize.height} fill="url(#planHeroGrad)" />
             </Svg>
           ) : null}
-
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1, minWidth: 0 }}>
-              {onBack ? (
-                <TouchableOpacity
-                  onPress={onBack}
-                  accessibilityRole="button"
-                  accessibilityLabel="Back"
-                  style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: 14,
-                    backgroundColor: "rgba(255,255,255,0.16)",
-                    borderWidth: 1,
-                    borderColor: "rgba(255,255,255,0.18)",
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <ArrowLeft size={20} color="#FFFFFF" strokeWidth={2.2} />
-                </TouchableOpacity>
-              ) : null}
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    fontFamily: FONT_FAMILY,
-                    fontSize: 24,
-                    fontWeight: "800",
-                    color: "#FFFFFF",
-                    letterSpacing: -0.3,
-                  }}
-                >
-                  My Plan
-                </Text>
-                {planItem ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 5, marginTop: 2 }}>
-                    <CheckCircle2 size={13} color="rgba(255,255,255,0.9)" strokeWidth={2.2} />
-                    <Text
-                      numberOfLines={1}
-                      style={{
-                        fontFamily: FONT_FAMILY,
-                        fontSize: 12.5,
-                        fontWeight: "500",
-                        color: "rgba(255,255,255,0.9)",
-                        flex: 1,
-                      }}
-                    >
-                      {formatStr(lang, "approvedByDr", {
-                        name: formatDoctorDisplayName(planItem.approved_by_name),
-                      })}
-                      {planItem.reviewed_at ? ` · ${formatFriendlyDate(planItem.reviewed_at, lang)}` : ""}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-            </View>
-
-            {onOpenNotifications ? (
-              <TouchableOpacity
-                onPress={onOpenNotifications}
-                accessibilityRole="button"
-                accessibilityLabel="Notifications"
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 14,
-                  backgroundColor: "rgba(255,255,255,0.16)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.18)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Bell size={20} color="#FFFFFF" strokeWidth={2} />
-              </TouchableOpacity>
-            ) : null}
-          </View>
 
           {/* 3-Segment Control inside Hero */}
           <View

@@ -35,7 +35,12 @@ interface CareRequestRow {
   translation_status?: string;
   input_method?: string;
   status: string;
+  payment_status?: string;
+  staff_type?: string;
+  gender_preference?: string;
+  start_time?: string;
   price_total?: number | null;
+  price_total_paise?: number | null;
   price_per_day?: number | null;
   assigned_nurse_id?: number | null;
   assigned_nurse_name?: string | null;
@@ -61,6 +66,10 @@ function getStatusTone(status: string): { label: string; tone: "neutral" | "info
       return { label: "Reviewing", tone: "info" };
     case "price_offered":
       return { label: "Price offered", tone: "warning" };
+    case "awaiting_payment":
+      return { label: "Awaiting payment", tone: "warning" };
+    case "paid":
+      return { label: "Paid · Assign provider", tone: "success" };
     case "patient_agreed":
       return { label: "Patient agreed · Assign nurse", tone: "success" };
     case "confirmed":
@@ -273,7 +282,7 @@ export default function AdminCareRequestsPage() {
               );
               const showOriginal = Boolean(showOriginalMap[r.id]);
               const canSendPrice = r.status === "sent" || r.status === "admin_reviewing" || r.status === "REQUESTED";
-              const canAssign = r.status === "patient_agreed";
+              const canAssign = r.status === "patient_agreed" || r.status === "paid";
               const canDecline =
                 r.status === "sent" ||
                 r.status === "admin_reviewing" ||
@@ -284,8 +293,17 @@ export default function AdminCareRequestsPage() {
                 <Card
                   key={r.id}
                   title={`${r.patient_name} — ${CARE_TYPE_LABELS[r.care_type] || r.care_type}`}
-                  subtitle={`Request #${r.id} · Start ${r.start_date} · ${r.duration_text}`}
-                  action={<Badge tone={st.tone}>{st.label}</Badge>}
+                  subtitle={`Request #${r.id} · ${r.staff_type || "nursing"}${r.gender_preference ? ` · Pref: ${r.gender_preference}` : ""} · Start ${r.start_date} ${r.start_time || ""} · ${r.duration_text}`}
+                  action={
+                    <div className="flex items-center gap-1.5">
+                      {r.payment_status && r.payment_status !== "none" ? (
+                        <Badge tone={r.payment_status === "paid" ? "success" : "warning"}>
+                          Pay: {r.payment_status}
+                        </Badge>
+                      ) : null}
+                      <Badge tone={st.tone}>{st.label}</Badge>
+                    </div>
+                  }
                 >
                   <div className="space-y-3">
                     <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-800">

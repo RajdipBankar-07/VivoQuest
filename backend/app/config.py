@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     login_rate_limit_window_minutes: int = 15
 
     database_url: str = "postgresql+psycopg2://vivoquest:vivoquest_dev@localhost:5434/vivoquest"
-    jwt_secret: str = "change-me-in-production"
+    jwt_secret: str = "dev-only-jwt-secret-not-for-prod"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60
 
@@ -40,6 +40,17 @@ class Settings(BaseSettings):
     sms_provider: str = "none"
     sms_api_key: str = ""
     show_fixed_fee_to_patient: bool = False
+
+    payout_encryption_key: str = ""
+    id_doc_signing_key: str = ""
+    payment_provider: str = "mock"
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = ""
+    payment_test_mode: bool = True
+    payment_expiry_minutes: int = 15
+    push_provider: str = "none"  # "expo" or "none"
+    expo_access_token: str = ""
 
 
 settings = Settings()

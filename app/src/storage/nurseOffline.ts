@@ -8,6 +8,10 @@ export interface PendingVisitEvent {
   patientId: number;
   kind: "arrive" | "finish";
   clientTime: string;
+  lat?: number;
+  lng?: number;
+  accuracy_m?: number;
+  location_status?: "ok" | "unavailable";
 }
 
 function eventPendingKey(visitId: number, kind: "arrive" | "finish"): string {
@@ -156,9 +160,23 @@ export async function flushPendingReports(token: string): Promise<number> {
   for (const ev of events) {
     try {
       if (ev.kind === "arrive") {
-        await arriveVisit(token, ev.visitId, { client_time: ev.clientTime, offline: true });
+        await arriveVisit(token, ev.visitId, {
+          client_time: ev.clientTime,
+          offline: true,
+          lat: ev.lat,
+          lng: ev.lng,
+          accuracy_m: ev.accuracy_m,
+          location_status: ev.location_status,
+        });
       } else {
-        await finishVisit(token, ev.visitId, { client_time: ev.clientTime, offline: true });
+        await finishVisit(token, ev.visitId, {
+          client_time: ev.clientTime,
+          offline: true,
+          lat: ev.lat,
+          lng: ev.lng,
+          accuracy_m: ev.accuracy_m,
+          location_status: ev.location_status,
+        });
       }
       await AsyncStorage.removeItem(eventPendingKey(ev.visitId, ev.kind));
       uploaded += 1;

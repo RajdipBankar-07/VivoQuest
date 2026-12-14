@@ -42,6 +42,17 @@ from app.config import settings
 from app.database import Base, SessionLocal, engine, get_db
 from app.extractor import extract_plan
 from app.pdf_util import build_visit_report_pdf
+from app.matching_service import (
+    accept_care_request_by_staff,
+    broadcast_offers_for_care_request,
+    compute_staff_amount_paise,
+    decline_care_request_by_staff,
+    get_configured_service_areas,
+    get_matching_config,
+    handle_staff_cancel_after_accept,
+    refresh_open_requests_for_staff,
+    run_extra_care_matching_sweep,
+)
 from app.models import (
     AuditLog,
     CareEpisode,
@@ -51,12 +62,17 @@ from app.models import (
     CheckinEscalationConfig,
     ClinicalThresholdConfig,
     CoverRequest,
+    DeviceToken,
     DoctorNote,
+    ExtraCareMatchingConfig,
+    ExtraCarePayment,
+    ExtraCareRateCard,
     ExtraTest,
     ExtraTestCatalog,
     FamilyConsent,
     FamilyInviteToken,
     HealthAlert,
+    IdDocumentType,
     LoginAttempt,
     Notification,
     NotificationPreference,
@@ -72,12 +88,15 @@ from app.models import (
     PatientMessage,
     PatientNurseConversation,
     PendingContactChange,
+    PlatformFeeConfig,
     PrivacyDeleteRequest,
     Product,
     ProductClick,
+    RefundPolicyTier,
     Reminder,
     ReminderTick,
     Role,
+    StaffOffer,
     SupplyCatalog,
     SupportMessage,
     SupportRequest,
@@ -94,6 +113,7 @@ from app.models import (
 )
 from app.replacement_engine import (
     COVER_TRAVEL_BUFFER_MINUTES,
+    _haversine_km,
     check_and_repeat_support_reminders,
     cleanup_expired_location_shares,
     expire_stale_cover_requests,
@@ -105,6 +125,8 @@ from app.replacement_engine import (
     notify_admins,
     notify_permitted_family,
 )
+from app.pdf_util import generate_extra_care_receipt_pdf_bytes
+from app.push_service import send_push_to_user
 from app.report_service import (
     build_snapshot_payload,
     filter_report_for_role,
@@ -243,6 +265,28 @@ def _ensure_patient_columns() -> None:
         ("care_requests", "hours_per_day", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS hours_per_day INTEGER"),
         ("care_requests", "price_total", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS price_total INTEGER"),
         ("care_requests", "price_per_day", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS price_per_day INTEGER"),
+        ("care_requests", "staff_type", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS staff_type VARCHAR(24) NOT NULL DEFAULT 'nursing'"),
+        ("care_requests", "gender_preference", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS gender_preference VARCHAR(24) NOT NULL DEFAULT ''"),
+        ("care_requests", "start_time", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS start_time VARCHAR(16) NOT NULL DEFAULT '10:00 AM'"),
+        ("care_requests", "price_total_paise", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS price_total_paise INTEGER"),
+        ("care_requests", "rate_snapshot_json", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS rate_snapshot_json TEXT NOT NULL DEFAULT '{}'"),
+        ("care_requests", "terms_accepted_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ"),
+        ("care_requests", "terms_version", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS terms_version INTEGER"),
+        ("care_requests", "payment_status", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS payment_status VARCHAR(24) NOT NULL DEFAULT 'none'"),
+        ("visits", "care_request_id", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS care_request_id INTEGER"),
+        ("visits", "staff_type", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS staff_type VARCHAR(24) NOT NULL DEFAULT 'nursing'"),
+        ("nurse_profiles", "staff_type", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS staff_type VARCHAR(24) NOT NULL DEFAULT 'nursing'"),
+        ("nurse_profiles", "id_verification_status", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS id_verification_status VARCHAR(24) NOT NULL DEFAULT 'UNVERIFIED'"),
+        ("nurse_profiles", "id_verified_by", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS id_verified_by INTEGER"),
+        ("nurse_profiles", "id_verified_at", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS id_verified_at TIMESTAMPTZ"),
+        ("nurse_profiles", "id_rejection_reason", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS id_rejection_reason TEXT NOT NULL DEFAULT ''"),
+        ("nurse_profiles", "id_documents_json", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS id_documents_json TEXT NOT NULL DEFAULT '[]'"),
+        ("nurse_profiles", "payout_upi_id_enc", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS payout_upi_id_enc TEXT NOT NULL DEFAULT ''"),
+        ("nurse_profiles", "payout_upi_masked", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS payout_upi_masked VARCHAR(64) NOT NULL DEFAULT ''"),
+        ("nurse_profiles", "payout_bank_account_enc", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS payout_bank_account_enc TEXT NOT NULL DEFAULT ''"),
+        ("nurse_profiles", "payout_bank_last4", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS payout_bank_last4 VARCHAR(8) NOT NULL DEFAULT ''"),
+        ("nurse_profiles", "payout_ifsc", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS payout_ifsc VARCHAR(16) NOT NULL DEFAULT ''"),
+        ("nurse_profiles", "payout_account_name", "ALTER TABLE nurse_profiles ADD COLUMN IF NOT EXISTS payout_account_name VARCHAR(128) NOT NULL DEFAULT ''"),
         ("care_requests", "price_offered_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS price_offered_at TIMESTAMPTZ"),
         ("care_requests", "price_reminder_sent_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS price_reminder_sent_at TIMESTAMPTZ"),
         ("care_requests", "responded_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS responded_at TIMESTAMPTZ"),
@@ -257,6 +301,35 @@ def _ensure_patient_columns() -> None:
         ("patient_messages", "live_duration_label", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS live_duration_label VARCHAR(32)"),
         ("patient_messages", "conversation_id", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS conversation_id INTEGER REFERENCES patient_nurse_conversations(id)"),
         ("visits", "plan_id_nullable", "ALTER TABLE visits ALTER COLUMN plan_id DROP NOT NULL"),
+        ("visits", "main_nurse_id", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS main_nurse_id INTEGER REFERENCES users(id)"),
+        ("visits", "price_total_paise", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS price_total_paise INTEGER"),
+        ("visits", "rate_snapshot_json", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS rate_snapshot_json TEXT NOT NULL DEFAULT '{}'"),
+        ("visits", "platform_fee_percent", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS platform_fee_percent INTEGER"),
+        ("visits", "staff_amount_paise", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS staff_amount_paise INTEGER"),
+        ("care_requests", "matching_started_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS matching_started_at TIMESTAMPTZ"),
+        ("care_requests", "matching_deadline_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS matching_deadline_at TIMESTAMPTZ"),
+        ("care_requests", "reminder_count", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS reminder_count INTEGER NOT NULL DEFAULT 0"),
+        ("care_requests", "last_reminder_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS last_reminder_at TIMESTAMPTZ"),
+        ("extra_care_matching_configs", "reminder_after_minutes", "ALTER TABLE extra_care_matching_configs ADD COLUMN IF NOT EXISTS reminder_after_minutes INTEGER NOT NULL DEFAULT 120"),
+        ("extra_care_matching_configs", "max_reminders", "ALTER TABLE extra_care_matching_configs ADD COLUMN IF NOT EXISTS max_reminders INTEGER NOT NULL DEFAULT 2"),
+        ("extra_care_matching_configs", "service_areas_json", "ALTER TABLE extra_care_matching_configs ADD COLUMN IF NOT EXISTS service_areas_json TEXT NOT NULL DEFAULT '[\"Mumbai\"]'"),
+        ("staff_offers", "notified_at", "ALTER TABLE staff_offers ADD COLUMN IF NOT EXISTS notified_at TIMESTAMPTZ"),
+        ("staff_offers", "seen_at", "ALTER TABLE staff_offers ADD COLUMN IF NOT EXISTS seen_at TIMESTAMPTZ"),
+        ("extra_care_payments", "refunded_at", "ALTER TABLE extra_care_payments ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ"),
+        ("extra_care_payments", "gateway_refund_id", "ALTER TABLE extra_care_payments ADD COLUMN IF NOT EXISTS gateway_refund_id VARCHAR(128) NOT NULL DEFAULT ''"),
+        ("extra_care_payments", "refund_amount_paise", "ALTER TABLE extra_care_payments ADD COLUMN IF NOT EXISTS refund_amount_paise INTEGER"),
+        ("extra_care_payments", "refund_reason", "ALTER TABLE extra_care_payments ADD COLUMN IF NOT EXISTS refund_reason TEXT NOT NULL DEFAULT ''"),
+        ("extra_care_matching_configs", "arrive_distance_threshold_m", "ALTER TABLE extra_care_matching_configs ADD COLUMN IF NOT EXISTS arrive_distance_threshold_m INTEGER NOT NULL DEFAULT 300"),
+        ("visit_events", "arrive_lat", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS arrive_lat DOUBLE PRECISION"),
+        ("visit_events", "arrive_lng", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS arrive_lng DOUBLE PRECISION"),
+        ("visit_events", "arrive_accuracy_m", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS arrive_accuracy_m DOUBLE PRECISION"),
+        ("visit_events", "arrive_distance_m", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS arrive_distance_m DOUBLE PRECISION"),
+        ("visit_events", "arrive_location_status", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS arrive_location_status VARCHAR(24) NOT NULL DEFAULT 'ok'"),
+        ("visit_events", "arrive_distance_flagged", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS arrive_distance_flagged BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("visit_events", "finish_lat", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS finish_lat DOUBLE PRECISION"),
+        ("visit_events", "finish_lng", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS finish_lng DOUBLE PRECISION"),
+        ("visit_events", "finish_accuracy_m", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS finish_accuracy_m DOUBLE PRECISION"),
+        ("visit_events", "finish_location_status", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS finish_location_status VARCHAR(24) NOT NULL DEFAULT 'ok'"),
     ]
     with engine.begin() as conn:
         existing_cols = {
@@ -284,6 +357,7 @@ def _ensure_patient_columns() -> None:
                     """
                 )
             )
+        conn.execute(text("UPDATE visits SET main_nurse_id = nurse_id WHERE main_nurse_id IS NULL AND nurse_id IS NOT NULL"))
         conn.execute(
             text(
                 """
@@ -416,8 +490,83 @@ def _seed_extra_test_catalog(db: Session) -> None:
         db.commit()
 
 
+def _seed_phase_a_defaults(db: Session) -> None:
+    """Seed non_nursing platform fee (40%) and default ID document types; leave nursing fee unset."""
+    changed = False
+    has_non_nursing = (
+        db.query(PlatformFeeConfig)
+        .filter(PlatformFeeConfig.staff_type == "non_nursing")
+        .first()
+    )
+    if not has_non_nursing:
+        db.add(
+            PlatformFeeConfig(
+                staff_type="non_nursing",
+                fee_percent=40,
+                note="Initial non-nursing platform fee (40%)",
+            )
+        )
+        changed = True
+    if db.query(IdDocumentType).count() == 0:
+        db.add(
+            IdDocumentType(
+                code="government_photo_id",
+                label="Government Photo ID",
+                requires_last4=True,
+                is_optional=False,
+                is_active=True,
+            )
+        )
+        db.add(
+            IdDocumentType(
+                code="police_verification",
+                label="Police Verification",
+                requires_last4=False,
+                is_optional=True,
+                is_active=True,
+            )
+        )
+        changed = True
+    if db.query(RefundPolicyTier).count() == 0:
+        db.add(
+            RefundPolicyTier(
+                min_hours_before_start=24,
+                refund_percent=100,
+                deduction_paise=0,
+                label="At least 24 hours before start: 100% refund",
+                version=1,
+                is_active=True,
+            )
+        )
+        changed = True
+    if changed:
+        db.commit()
+
+
+def _assert_prod_secrets() -> None:
+    env_name = (settings.env or "development").strip().lower()
+    bad = []
+    if env_name != "development":
+        if not settings.jwt_secret or settings.jwt_secret.startswith("dev-") or "change-me" in settings.jwt_secret:
+            bad.append("JWT_SECRET")
+        if not settings.payout_encryption_key or settings.payout_encryption_key.startswith("dev-"):
+            bad.append("PAYOUT_ENCRYPTION_KEY")
+        if not settings.id_doc_signing_key or settings.id_doc_signing_key.startswith("dev-"):
+            bad.append("ID_DOC_SIGNING_KEY")
+    if (settings.payment_provider or "").strip().lower() == "razorpay":
+        if not settings.razorpay_key_id or settings.razorpay_key_id.startswith("dev-") or "change-me" in settings.razorpay_key_id:
+            bad.append("RAZORPAY_KEY_ID")
+        if not settings.razorpay_key_secret or settings.razorpay_key_secret.startswith("dev-") or "change-me" in settings.razorpay_key_secret:
+            bad.append("RAZORPAY_KEY_SECRET")
+        if not settings.razorpay_webhook_secret or settings.razorpay_webhook_secret.startswith("dev-") or "change-me" in settings.razorpay_webhook_secret:
+            bad.append("RAZORPAY_WEBHOOK_SECRET")
+    if bad:
+        raise RuntimeError(f"Missing or dev-default secrets for env={env_name}, payment_provider={settings.payment_provider}: {', '.join(bad)}")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    _assert_prod_secrets()
     Base.metadata.create_all(bind=engine)
     _ensure_patient_columns()
     db = SessionLocal()
@@ -425,6 +574,7 @@ async def lifespan(_app: FastAPI):
         seed_roles_and_admin(db, hash_password)
         seed_care_templates(db)
         _seed_extra_test_catalog(db)
+        _seed_phase_a_defaults(db)
         backfill_approved_plan_reminders(db)
         _backfill_visit_episodes(db)
         _backfill_visit_windows(db)
@@ -442,10 +592,14 @@ async def lifespan(_app: FastAPI):
 
     async def _cleanup_loop():
         while True:
-            await asyncio.sleep(300)
+            await asyncio.sleep(60)
             s = SessionLocal()
             try:
                 run_access_cleanup_engine(s)
+            except Exception:
+                pass
+            try:
+                run_extra_care_matching_sweep(s)
             except Exception:
                 pass
             finally:
@@ -573,14 +727,18 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
 
 
 @app.get("/auth/me")
-def get_me(current_user: User = Depends(get_current_user)):
+def get_me(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Return the currently authenticated user."""
-    return {
+    out = {
         "id": current_user.id,
         "email": current_user.email,
         "full_name": current_user.full_name,
         "role": current_user.role.name,
     }
+    if current_user.role.name == "nurse":
+        prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == current_user.id).first()
+        out["staff_type"] = (getattr(prof, "staff_type", None) or "nursing") if prof else "nursing"
+    return out
 
 
 @app.post("/admin/users", status_code=status.HTTP_201_CREATED)
@@ -931,6 +1089,7 @@ def list_patient_files(
     db: Session = Depends(get_db),
 ):
     """List uploaded discharge summary metadata for a patient (family excluded)."""
+    _require_nursing_staff(db, user)
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -980,6 +1139,7 @@ def download_patient_file(
     db: Session = Depends(get_db),
 ):
     """Protected proxy download: streams file from CARE through our backend (family excluded)."""
+    _require_nursing_staff(db, user)
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -1124,6 +1284,7 @@ def list_patient_plans(
     db: Session = Depends(get_db),
 ):
     """List plans for a patient. Nurse/patient/family see ONLY APPROVED; family needs can_view_plan."""
+    _require_nursing_staff(db, user)
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -1347,6 +1508,7 @@ def _notify(db: Session, user_id: int | None, text_msg: str) -> None:
     if not recent:
         db.add(Notification(user_id=user_id, text=text_msg))
         db.flush()
+        send_push_to_user(db, user_id, "VivoQuest", text_msg, data={"type": "notification"})
 
 
 def _sign_media_token(care_file_id: str, visit_id: int, user_id: int, ttl_seconds: int = 600) -> str:
@@ -1375,7 +1537,10 @@ def _verify_media_token(token: str) -> tuple[str, int, int] | None:
 def _compute_nurse_patient_access_ends_at(db: Session, nurse_id: int, patient_id: int) -> datetime | None:
     """Return when nurse's access to patient ends: None if active visits/episode exist, else last edit deadline."""
     pat = db.query(Patient).filter(Patient.id == patient_id).first()
-    is_primary = bool(pat and pat.assigned_nurse_id == nurse_id)
+    is_primary = bool(
+        (pat and pat.assigned_nurse_id == nurse_id)
+        or db.query(Visit.id).filter(Visit.patient_id == patient_id, Visit.main_nurse_id == nurse_id).first() is not None
+    )
 
     if is_primary:
         # Primary nurse retains access until ALL visits for the patient (including covered ones)
@@ -1678,7 +1843,19 @@ def ensure_visit_report_numbering(db: Session, visit: Visit, report: VisitReport
     return v_num, v_tot
 
 
-def _serialize_visit(db: Session, v: Visit, include_pricing: bool = True) -> dict:
+def _is_non_nursing_staff(db: Session, user: User) -> bool:
+    if not user or user.role.name != "nurse":
+        return False
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == user.id).first()
+    return bool(prof and (getattr(prof, "staff_type", "nursing") or "nursing") == "non_nursing")
+
+
+def _require_nursing_staff(db: Session, user: User) -> None:
+    if _is_non_nursing_staff(db, user):
+        raise HTTPException(status_code=403, detail="Non-nursing staff cannot access clinical records")
+
+
+def _serialize_visit(db: Session, v: Visit, include_pricing: bool = True, include_gps: bool = False) -> dict:
     patient = db.query(Patient).filter(Patient.id == v.patient_id).first()
     nurse = db.query(User).filter(User.id == v.nurse_id).first() if v.nurse_id else None
     patient_name = f"Patient #{v.patient_id}"
@@ -1733,9 +1910,23 @@ def _serialize_visit(db: Session, v: Visit, include_pricing: bool = True) -> dic
         "assigned_at": v.assigned_at.isoformat() if getattr(v, "assigned_at", None) else None,
         "last_patient_reminder_at": v.last_patient_reminder_at.isoformat() if getattr(v, "last_patient_reminder_at", None) else None,
         "first_visit_done": first_visit_done_for_patient(db, v.patient_id),
+        "staff_type": getattr(v, "staff_type", "nursing") or "nursing",
+        "care_request_id": getattr(v, "care_request_id", None),
+        "staff_amount_paise": getattr(v, "staff_amount_paise", None),
         "created_at": v.created_at.isoformat(),
         "updated_at": v.updated_at.isoformat(),
     }
+    if include_gps:
+        out["arrive_lat"] = getattr(ev, "arrive_lat", None) if ev else None
+        out["arrive_lng"] = getattr(ev, "arrive_lng", None) if ev else None
+        out["arrive_accuracy_m"] = getattr(ev, "arrive_accuracy_m", None) if ev else None
+        out["arrive_distance_m"] = getattr(ev, "arrive_distance_m", None) if ev else None
+        out["arrive_location_status"] = getattr(ev, "arrive_location_status", "ok") if ev else None
+        out["arrive_distance_flagged"] = bool(getattr(ev, "arrive_distance_flagged", False)) if ev else False
+        out["finish_lat"] = getattr(ev, "finish_lat", None) if ev else None
+        out["finish_lng"] = getattr(ev, "finish_lng", None) if ev else None
+        out["finish_accuracy_m"] = getattr(ev, "finish_accuracy_m", None) if ev else None
+        out["finish_location_status"] = getattr(ev, "finish_location_status", "ok") if ev else None
     if v.status == "COMPLETED":
         rep_row = db.query(VisitReport).filter(VisitReport.visit_id == v.id).first()
         if rep_row:
@@ -1783,6 +1974,131 @@ class ProposeTimeRequest(BaseModel):
     reason: str
 
 
+PRIVATE_ID_DOCS_DIR = Path(__file__).resolve().parent.parent / "private_uploads" / "id_docs"
+
+
+def _payout_key() -> bytes:
+    raw = (settings.payout_encryption_key or "").strip()
+    if not raw:
+        if settings.env != "development":
+            raise RuntimeError("PAYOUT_ENCRYPTION_KEY must be set in non-development environments")
+        raw = f"dev-payout:{settings.jwt_secret}"
+    return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
+def _id_doc_signing_key() -> bytes:
+    raw = (settings.id_doc_signing_key or "").strip()
+    if not raw:
+        if settings.env != "development":
+            raise RuntimeError("ID_DOC_SIGNING_KEY must be set in non-development environments")
+        raw = f"dev-iddoc:{settings.jwt_secret}"
+    return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
+def _encrypt_secret(plaintext: str) -> str:
+    raw = (plaintext or "").strip()
+    if not raw:
+        return ""
+    nonce = secrets.token_bytes(12)
+    key = _payout_key()
+    data = raw.encode("utf-8")
+    stream = bytearray()
+    counter = 0
+    while len(stream) < len(data):
+        stream.extend(hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest())
+        counter += 1
+    cipher = bytes(a ^ b for a, b in zip(data, stream[: len(data)]))
+    tag = hmac.new(key, nonce + cipher, hashlib.sha256).digest()[:16]
+    return base64.urlsafe_b64encode(nonce + tag + cipher).decode("ascii")
+
+
+def _decrypt_secret(token: str) -> str:
+    if not token:
+        return ""
+    try:
+        blob = base64.urlsafe_b64decode(token.encode("ascii"))
+        nonce, tag, cipher = blob[:12], blob[12:28], blob[28:]
+        key = _payout_key()
+        expected = hmac.new(key, nonce + cipher, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(tag, expected):
+            return ""
+        stream = bytearray()
+        counter = 0
+        while len(stream) < len(cipher):
+            stream.extend(hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest())
+            counter += 1
+        return bytes(a ^ b for a, b in zip(cipher, stream[: len(cipher)])).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def _mask_upi(upi: str) -> str:
+    u = (upi or "").strip()
+    if "@" not in u:
+        return ""
+    local, domain = u.split("@", 1)
+    prefix = local[:2] if len(local) > 2 else local[:1]
+    return f"{prefix}***@{domain}"
+
+
+def _sign_id_doc_token(nurse_id: int, file_key: str, ttl_seconds: int = 300) -> str:
+    exp = int(datetime.now(timezone.utc).timestamp()) + ttl_seconds
+    payload = f"{nurse_id}:{file_key}:{exp}".encode("utf-8")
+    sig = hmac.new(_id_doc_signing_key(), b"iddoc:" + payload, hashlib.sha256).hexdigest()
+    raw = f"{nurse_id}:{file_key}:{exp}:{sig}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def _verify_id_doc_token(token: str) -> tuple[int, str] | None:
+    try:
+        decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
+        nurse_id_s, file_key, exp_s, sig = decoded.split(":", 3)
+        if int(exp_s) < int(datetime.now(timezone.utc).timestamp()):
+            return None
+        payload = f"{nurse_id_s}:{file_key}:{exp_s}".encode("utf-8")
+        expected = hmac.new(_id_doc_signing_key(), b"iddoc:" + payload, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        if "/" in file_key or "\\" in file_key or ".." in file_key:
+            return None
+        return int(nurse_id_s), file_key
+    except Exception:
+        return None
+
+
+def _serialize_id_docs(nurse_id: int, raw_json: str | None) -> list[dict]:
+    try:
+        items = json.loads(raw_json or "[]")
+        if not isinstance(items, list):
+            return []
+    except Exception:
+        return []
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        fk = str(it.get("file_key") or "")
+        view_url = f"/files/signed-id-doc?token={_sign_id_doc_token(nurse_id, fk)}" if fk else None
+        out.append({
+            "id": it.get("id"),
+            "doc_type": it.get("doc_type"),
+            "doc_label": it.get("doc_label") or it.get("doc_type"),
+            "last4": it.get("last4") or "",
+            "uploaded_at": it.get("uploaded_at"),
+            "uploaded_by_role": it.get("uploaded_by_role") or "staff",
+            "view_url": view_url,
+        })
+    return out
+
+
+def _has_payout_details(prof: NurseProfile | None) -> bool:
+    if not prof:
+        return False
+    has_upi = bool(getattr(prof, "payout_upi_id_enc", ""))
+    has_bank = bool(getattr(prof, "payout_bank_account_enc", "")) and bool(getattr(prof, "payout_ifsc", ""))
+    return has_upi or has_bank
+
+
 @app.get("/admin/nurses")
 def list_nurses(
     _admin: User = Depends(require_roles("admin")),
@@ -1815,6 +2131,10 @@ def list_nurses(
             Visit.status != "CANCELLED",
         ).count()
         prof = profiles.get(n.id)
+        staff_type = (getattr(prof, "staff_type", None) or "nursing") if prof else "nursing"
+        id_status = (getattr(prof, "id_verification_status", None) or "UNVERIFIED") if prof else "UNVERIFIED"
+        has_payout = _has_payout_details(prof)
+        id_docs = _serialize_id_docs(n.id, getattr(prof, "id_documents_json", "[]")) if prof else []
         out.append({
             "id": n.id,
             "email": n.email,
@@ -1822,6 +2142,7 @@ def list_nurses(
             "visits_today": v_today,
             "visits_this_week": v_week,
             "profile": {
+                "staff_type": staff_type,
                 "service_zones": prof.service_zones if prof else [],
                 "city": prof.city if prof else "Mumbai",
                 "home_lat": prof.home_lat if prof else None,
@@ -1840,6 +2161,23 @@ def list_nurses(
                     else None
                 ),
                 "organization_id": prof.organization_id if prof else "default",
+                "id_verification_status": id_status,
+                "id_verified_at": (
+                    prof.id_verified_at.isoformat()
+                    if prof and getattr(prof, "id_verified_at", None)
+                    else None
+                ),
+                "id_rejection_reason": getattr(prof, "id_rejection_reason", "") if prof else "",
+                "id_documents": id_docs,
+                "has_payout_details": has_payout,
+                "payout_upi_masked": getattr(prof, "payout_upi_masked", "") if prof else "",
+                "payout_bank_last4": getattr(prof, "payout_bank_last4", "") if prof else "",
+                "payout_ifsc": getattr(prof, "payout_ifsc", "") if prof else "",
+                "payout_account_name": getattr(prof, "payout_account_name", "") if prof else "",
+                "warnings": {
+                    "unverified_id": id_status != "VERIFIED",
+                    "missing_payout_details": not has_payout,
+                },
             },
         })
     return out
@@ -1906,6 +2244,7 @@ class NurseProfileUpdateRequest(BaseModel):
     work_phone: str | None = None
     share_phone_with_colleagues: bool | None = None
     organization_id: str | None = None
+    staff_type: str | None = None
 
 
 @app.put("/admin/nurses/{nurse_id}/profile")
@@ -1939,6 +2278,11 @@ def admin_upsert_nurse_profile(
     prof.share_phone_with_colleagues = True
     if body.organization_id is not None and body.organization_id.strip():
         prof.organization_id = body.organization_id.strip()
+    if body.staff_type is not None:
+        st = body.staff_type.strip().lower()
+        if st not in ("nursing", "non_nursing"):
+            raise HTTPException(status_code=400, detail="staff_type must be 'nursing' or 'non_nursing'")
+        prof.staff_type = st
     if old_phone != prof.work_phone:
         notify_admins(
             db,
@@ -2352,7 +2696,7 @@ def list_visits(
         query = query.filter(Visit.status == status_filter.upper())
 
     rows = query.order_by(Visit.visit_date.asc(), Visit.id.asc()).all()
-    return [_serialize_visit(db, v) for v in rows]
+    return [_serialize_visit(db, v, include_gps=(user.role.name == "admin")) for v in rows]
 
 
 def _check_visit_actor(db: Session, visit: Visit, user: User) -> Patient:
@@ -3375,6 +3719,7 @@ def submit_visit_report_json(
     db: Session = Depends(get_db),
 ):
     """Nurse-only JSON report submission (supports base64 photos and dynamic template answers)."""
+    _require_nursing_staff(db, user)
     if len(body.photos) > 3:
         raise HTTPException(status_code=400, detail="Maximum 3 photos allowed per visit")
 
@@ -3650,6 +3995,7 @@ def nurse_edit_visit_report(
     db: Session = Depends(get_db),
 ):
     """Nurse-only: edit a submitted report within REPORT_EDIT_WINDOW_HOURS (requires edit_reason)."""
+    _require_nursing_staff(db, user)
     return _edit_existing_visit_report(db, visit_id, body, user, request, is_admin=False)
 
 
@@ -3764,6 +4110,7 @@ async def submit_visit_report(
     db: Session = Depends(get_db),
 ):
     """Nurse-only multipart form report submission."""
+    _require_nursing_staff(db, user)
     if len(photos) > 3:
         raise HTTPException(status_code=400, detail="Maximum 3 photos allowed per visit")
 
@@ -3895,6 +4242,7 @@ def get_visit_report(
     db: Session = Depends(get_db),
 ):
     """Read a completed visit's report from CARE (vitals, comparison, notes, proxy photo URLs)."""
+    _require_nursing_staff(db, user)
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
@@ -4034,6 +4382,7 @@ def get_visit_report_photo(
     db: Session = Depends(get_db),
 ):
     """Proxy a visit report photo through our backend (never expose CARE URLs)."""
+    _require_nursing_staff(db, user)
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
@@ -4061,6 +4410,7 @@ def get_visit_report_pdf(
     db: Session = Depends(get_db),
 ):
     """Generate and stream a downloadable PDF for a completed visit report (authenticated & audited)."""
+    _require_nursing_staff(db, user)
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
@@ -4299,11 +4649,63 @@ def get_patient_trends(
         rep = db.query(VisitReport).filter(VisitReport.visit_id == v.id).first()
         if not rep:
             continue
+        snap = {}
         try:
-            completed_reports.append(_build_report_from_care(db, v, patient, rep))
-            report_times.append(rep.created_at or v.completed_at or v.scheduled_start_utc)
-        except httpx.HTTPError:
+            snap = json.loads(rep.report_json or "{}")
+        except json.JSONDecodeError:
+            snap = {}
+
+        rep_dict: dict | None = None
+        if (rep.sync_status != "SYNCED" or (rep.version or 1) > 1 or not rep.care_encounter_id) and (
+            snap.get("vitals") or snap.get("cleaned") or snap.get("answers")
+        ):
+            rep_dict = {
+                "visit_id": v.id,
+                "patient_id": patient.id,
+                "visit_date": v.visit_date,
+                "visit_time": v.visit_time,
+                "vitals": snap.get("vitals", []),
+                "answers": snap.get("answers", []),
+                "notes": snap.get("notes", ""),
+            }
+        else:
+            try:
+                rep_dict = _build_report_from_care(db, v, patient, rep)
+            except httpx.HTTPError:
+                if snap.get("vitals") or snap.get("cleaned") or snap.get("answers"):
+                    rep_dict = {
+                        "visit_id": v.id,
+                        "patient_id": patient.id,
+                        "visit_date": v.visit_date,
+                        "visit_time": v.visit_time,
+                        "vitals": snap.get("vitals", []),
+                        "answers": snap.get("answers", []),
+                        "notes": snap.get("notes", ""),
+                    }
+        if not rep_dict:
             continue
+        if not rep_dict.get("vitals") and isinstance(snap.get("cleaned"), dict):
+            cleaned = snap["cleaned"]
+            fallback_vitals = []
+            if cleaned.get("bp_systolic") is not None and cleaned.get("bp_diastolic") is not None:
+                fallback_vitals.append({"key": "bp", "name": "Blood pressure", "value": f"{cleaned['bp_systolic']}/{cleaned['bp_diastolic']}", "unit": "mmHg"})
+            if cleaned.get("pulse") is not None:
+                fallback_vitals.append({"key": "pulse", "name": "Pulse", "value": str(cleaned["pulse"]), "unit": "bpm"})
+            if cleaned.get("spo2") is not None:
+                fallback_vitals.append({"key": "spo2", "name": "Oxygen level (SpO2)", "value": str(cleaned["spo2"]), "unit": "%"})
+            if cleaned.get("temperature") is not None:
+                t_unit = "°C" if str(snap.get("temperature_unit", "F")).upper() == "C" else "°F"
+                fallback_vitals.append({"key": "temperature", "name": "Body temperature", "value": str(cleaned["temperature"]), "unit": t_unit})
+            if cleaned.get("blood_sugar") is not None:
+                fallback_vitals.append({"key": "blood_sugar", "name": "Blood sugar", "value": str(cleaned["blood_sugar"]), "unit": "mg/dL"})
+            if cleaned.get("weight") is not None:
+                fallback_vitals.append({"key": "weight", "name": "Weight", "value": str(cleaned["weight"]), "unit": "kg"})
+            rep_dict["vitals"] = fallback_vitals
+        ts = rep.created_at or v.completed_at or v.scheduled_start_utc
+        if ts:
+            rep_dict["recorded_at"] = ts.isoformat()
+        completed_reports.append(rep_dict)
+        report_times.append(ts)
 
     points = [_extract_trend_point(r, measured_at=ts) for r, ts in zip(completed_reports, report_times)]
     temp_uses_c = any(
@@ -5384,6 +5786,7 @@ def get_patient_visit_form(
     db: Session = Depends(get_db),
 ):
     """Return combined visit form fields and supplies for a patient (defaults to General)."""
+    _require_nursing_staff(db, user)
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -6491,6 +6894,7 @@ def nurse_list_reports(
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
+    _require_nursing_staff(db, user)
     """Nurse-only: list visits needing reports (to_fill), drafts, or submitted reports with edit window and search."""
     check_overdue_reports(db)
     now = datetime.now(timezone.utc)
@@ -6680,6 +7084,7 @@ def nurse_list_visits(
         .order_by(Visit.visit_date.asc(), Visit.id.asc())
         .all()
     )
+    is_non_nursing = _is_non_nursing_staff(db, user)
     cur_year = datetime.now(timezone.utc).year
     patient_cache: dict[int, dict] = {}
     out = []
@@ -6694,20 +7099,25 @@ def nurse_list_visits(
                     care_data = {}
             yob = care_data.get("year_of_birth")
             age = (cur_year - yob) if isinstance(yob, int) else None
-            tpls, _ = get_combined_fields_for_patient(db, pat) if pat else ([], [])
+            tpls = [] if is_non_nursing else (get_combined_fields_for_patient(db, pat)[0] if pat else [])
             patient_cache[v.patient_id] = {
                 "name": care_data.get("name") or f"Patient #{v.patient_id}",
-                "age": age,
+                "age": None if is_non_nursing else age,
                 "address": care_data.get("address", ""),
                 "template_names": [t.name for t in tpls],
             }
         pinfo = patient_cache[v.patient_id]
-        base = _serialize_visit(db, v, include_pricing=False)
+        base = _serialize_visit(db, v, include_pricing=False, include_gps=False)
         base["patient_name"] = pinfo["name"]
         base["patient_age"] = pinfo["age"]
         base["patient_address"] = pinfo["address"]
         base["template_names"] = pinfo["template_names"]
         base["handover_note"] = getattr(v, "handover_note", "") or ""
+        if getattr(v, "care_request_id", None):
+            cr_row = db.query(CareRequest).filter(CareRequest.id == v.care_request_id).first()
+            base["care_request_help_note"] = (cr_row.notes or "") if cr_row else ""
+        else:
+            base["care_request_help_note"] = ""
         out.append(base)
     return out
 
@@ -6770,6 +7180,7 @@ def nurse_list_patients(
     db: Session = Depends(get_db),
 ):
     """Nurse-only: default nurse sees her patients; cover nurse sees patient only while visit active or within edit window."""
+    _require_nursing_staff(db, user)
     now = datetime.now(timezone.utc)
     edit_cutoff = now - timedelta(hours=settings.report_edit_window_hours)
     wipe_local = _get_nurse_wipe_local_ids(db, user.id)
@@ -6998,7 +7409,6 @@ def nurse_create_cover_request(
         db.query(CoverRequest)
         .filter(
             CoverRequest.visit_id == visit.id,
-            CoverRequest.to_nurse == body.candidate_nurse_id,
             CoverRequest.status == "PENDING",
         )
         .first()
@@ -7006,7 +7416,7 @@ def nurse_create_cover_request(
     if existing_pending:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "COVER_REQUEST_PENDING", "message": "A pending cover request already exists for this nurse."},
+            detail={"code": "COVER_REQUEST_PENDING", "message": "An active transfer request is already pending for this visit."},
         )
 
     eligible_ids = {c["nurse_id"] for c in get_cover_candidates(db, visit, user.id)}
@@ -7256,8 +7666,10 @@ def nurse_accept_cover_request(
         )
 
     now = datetime.now(timezone.utc)
+    if visit.main_nurse_id is None:
+        visit.main_nurse_id = visit.nurse_id
     old_nurse_id = visit.nurse_id
-    # CORE RULE: only this single visit changes; patient.assigned_nurse_id and other visits stay unchanged
+    # CORE RULE: only this single visit changes; main_nurse_id, patient.assigned_nurse_id and other visits stay unchanged
     visit.nurse_id = user.id
     visit.cover_needed = False
     visit.needs_nurse = False
@@ -7295,11 +7707,27 @@ def nurse_accept_cover_request(
     pat_name, _ = get_patient_meta(patient) if patient else (f"Patient #{visit.patient_id}", "")
     cover_first = (user.full_name or "").strip().split()[0] if user.full_name else "Nurse"
 
-    _notify(
-        db,
-        req.from_nurse,
-        f"Cover confirmed: {cover_first} accepted your cover request for {pat_name} on {visit.visit_date} at {visit.visit_time}.",
-    )
+    is_back_to_main = bool(visit.main_nurse_id and user.id == visit.main_nurse_id)
+    if is_back_to_main:
+        _notify(
+            db,
+            req.from_nurse,
+            f"Back with {cover_first}: {cover_first} accepted the transfer back for {pat_name} on {visit.visit_date} at {visit.visit_time}.",
+        )
+        notify_admins(
+            db,
+            f"FYI: Visit #{visit.id} on {visit.visit_date} at {visit.visit_time} transferred back to main nurse {user.full_name}.",
+        )
+    else:
+        _notify(
+            db,
+            req.from_nurse,
+            f"Cover confirmed: {cover_first} accepted your cover request for {pat_name} on {visit.visit_date} at {visit.visit_time}.",
+        )
+        notify_admins(
+            db,
+            f"FYI: Visit #{visit.id} on {visit.visit_date} at {visit.visit_time} covered by {user.full_name}.",
+        )
     if patient and patient.patient_user_id:
         _notify(
             db,
@@ -7313,21 +7741,32 @@ def nurse_accept_cover_request(
             f"Your nurse for {visit.visit_date} is now {cover_first}. {cover_first} will visit you on {visit.visit_date}.",
         )
         _sync_patient_nurse_conversations_for_patient(db, patient)
-    notify_admins(
-        db,
-        f"FYI: Visit #{visit.id} on {visit.visit_date} at {visit.visit_time} covered by {user.full_name}.",
-    )
+    a_id, b_id = min(req.from_nurse, req.to_nurse), max(req.from_nurse, req.to_nurse)
     th = (
+        db.query(NurseThread)
+        .filter(
+            NurseThread.nurse_a == a_id,
+            NurseThread.nurse_b == b_id,
+            NurseThread.visit_id == visit.id,
+        )
+        .order_by(NurseThread.id.desc())
+        .first()
+    ) or (
         db.query(NurseThread)
         .filter(NurseThread.cover_request_id == req.id)
         .first()
     )
     if th:
+        th.cover_request_id = req.id
         db.add(
             NurseMessage(
                 thread_id=th.id,
                 sender_id=user.id,
-                text=f"Cover request accepted by {user.full_name}.",
+                text=(
+                    f"Visit transferred back to {user.full_name}."
+                    if is_back_to_main
+                    else f"Cover request accepted by {user.full_name}."
+                ),
             )
         )
 
@@ -8259,15 +8698,19 @@ class PatientCheckinRequest(BaseModel):
 
 class CareRequestCreate(BaseModel):
     care_type: Literal["CHECKUP_VISIT", "FEW_HOURS", "FULL_DAY", "BED_CARE", "OTHER"]
+    staff_type: Literal["nursing", "non_nursing", "not_sure"] = "not_sure"
+    gender_preference: Literal["", "any", "female", "male"] = ""
     start_date: str
+    start_time: str = "10:00 AM"
     duration_text: str = ""
     duration_value: int | None = None
-    duration_unit: Literal["hours", "days"] | None = None
+    duration_unit: Literal["hours", "days", "24h"] | None = None
     hours_per_day: int | None = None
     note: str = ""
     original_text: str | None = None
     original_lang: str = "en"
     input_method: Literal["TYPED", "VOICE"] = "TYPED"
+    terms_accepted: bool = False
 
 
 class AdminOfferPriceRequest(BaseModel):
@@ -8410,6 +8853,11 @@ def _list_checkins_for_patient(
 
 
 _PRICE_VISIBLE_STATUSES = {
+    "awaiting_payment",
+    "paid",
+    "matching",
+    "unmatched",
+    "refunded",
     "price_offered",
     "patient_agreed",
     "confirmed",
@@ -8505,7 +8953,10 @@ def _serialize_care_request(db: Session, row: CareRequest, *, include_price: boo
         "patient_id": row.patient_id,
         "patient_name": pat_user.full_name if pat_user else f"Patient #{row.patient_id}",
         "care_type": row.care_type,
+        "staff_type": getattr(row, "staff_type", "nursing") or "nursing",
+        "gender_preference": getattr(row, "gender_preference", "") or "",
         "start_date": row.start_date,
+        "start_time": getattr(row, "start_time", "10:00 AM") or "10:00 AM",
         "duration_text": row.duration_text,
         "duration_value": row.duration_value,
         "duration_unit": row.duration_unit,
@@ -8517,14 +8968,24 @@ def _serialize_care_request(db: Session, row: CareRequest, *, include_price: boo
         "translation_status": row.translation_status or "NONE",
         "input_method": row.input_method or "TYPED",
         "status": row.status,
+        "payment_status": getattr(row, "payment_status", "none") or "none",
         "price_total": row.price_total if show_price else None,
+        "price_total_paise": getattr(row, "price_total_paise", None) if show_price else None,
         "price_per_day": row.price_per_day if show_price else None,
+        "terms_version": getattr(row, "terms_version", None),
+        "terms_accepted_at": (
+            row.terms_accepted_at.isoformat() if getattr(row, "terms_accepted_at", None) else None
+        ),
         "price_offered_at": row.price_offered_at.isoformat() if (show_price and row.price_offered_at) else None,
         "responded_at": row.responded_at.isoformat() if row.responded_at else None,
         "decline_reason": row.decline_reason,
         "confirmed_visit_ids": visit_ids,
+        "visit_id": visit_ids[0] if visit_ids else None,
         "assigned_nurse_id": row.assigned_nurse_id,
         "assigned_nurse_name": nurse.full_name if nurse else None,
+        "matched_staff_name": nurse.full_name if (nurse and row.status in ("confirmed", "ASSIGNED")) else None,
+        "matching_started_at": row.matching_started_at.isoformat() if getattr(row, "matching_started_at", None) else None,
+        "matching_deadline_at": row.matching_deadline_at.isoformat() if getattr(row, "matching_deadline_at", None) else None,
         "admin_message": row.admin_message,
         "can_act": can_act,
         "created_at": row.created_at.isoformat() if row.created_at else None,
@@ -8787,6 +9248,7 @@ def nurse_get_patient_overview(
     db: Session = Depends(get_db),
 ):
     """Server-enforced Patient Overview for assigned nurse (full) or cover nurse (single visit + earlier reports)."""
+    _require_nursing_staff(db, user)
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -8915,6 +9377,7 @@ def nurse_get_patient_checkins(
     db: Session = Depends(get_db),
 ):
     """Nurse-only (assigned nurse): list daily check-ins translated to nurse's language."""
+    _require_nursing_staff(db, user)
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -8970,6 +9433,8 @@ def _create_visits_for_care_request(db: Session, row: CareRequest, nurse: User) 
             patient_id=row.patient_id,
             plan_id=plan.id if plan else None,
             nurse_id=nurse.id,
+            care_request_id=row.id,
+            staff_type=getattr(row, "staff_type", "nursing") or "nursing",
             visit_date=vdate,
             visit_time=visit_time,
             status="CONFIRMED",
@@ -9008,7 +9473,11 @@ def create_care_request(
         dur_val = body.duration_value
         dur_unit = body.duration_unit
         hpd = body.hours_per_day
-        if dur_unit == "days":
+        if dur_unit == "24h":
+            hpd = 24
+            unit_lbl = "day" if dur_val == 1 else "days"
+            duration_clean = f"{dur_val} {unit_lbl} · 24 hrs (full day & night)"
+        elif dur_unit == "days":
             if hpd is not None and hpd not in (4, 8, 12, 24):
                 raise HTTPException(status_code=422, detail="hours_per_day must be 4, 8, 12, or 24")
             hpd = hpd or 8
@@ -9035,28 +9504,76 @@ def create_care_request(
     detected_lang = _detect_lang_from_text(clean_orig, body.original_lang)
     tr = get_translator().translate_to_english(clean_orig, detected_lang)
 
-    row = CareRequest(
-        patient_id=patient.id,
-        care_type=body.care_type,
-        start_date=body.start_date,
-        duration_text=duration_clean,
-        duration_value=dur_val,
-        duration_unit=dur_unit,
-        hours_per_day=hpd,
-        note=clean_note,
-        input_method=body.input_method,
-        original_text=clean_orig,
-        original_lang=detected_lang,
-        translated_en=tr.translated_en,
-        translation_status=tr.status,
-        status="sent",
-    )
+    gender_pref = "" if body.care_type == "CHECKUP_VISIT" else (body.gender_preference or "")
+
+    if body.staff_type in ("nursing", "non_nursing"):
+        if not body.terms_accepted:
+            raise HTTPException(
+                status_code=422,
+                detail="Please accept the terms and cancellation policy before continuing.",
+            )
+        quote = _compute_extra_care_quote(
+            db,
+            staff_type=body.staff_type,
+            care_type=body.care_type,
+            start_date=body.start_date,
+            start_time=body.start_time,
+            duration_value=dur_val,
+            duration_unit=dur_unit,
+            hours_per_day=hpd,
+        )
+        row = CareRequest(
+            patient_id=patient.id,
+            care_type=body.care_type,
+            staff_type=body.staff_type,
+            gender_preference=gender_pref,
+            start_date=body.start_date,
+            start_time=body.start_time,
+            duration_text=duration_clean,
+            duration_value=dur_val,
+            duration_unit=dur_unit,
+            hours_per_day=hpd,
+            note=clean_note,
+            input_method=body.input_method,
+            original_text=clean_orig,
+            original_lang=detected_lang,
+            translated_en=tr.translated_en,
+            translation_status=tr.status,
+            status="awaiting_payment",
+            payment_status="pending",
+            price_total_paise=quote["total_paise"],
+            price_total=quote["total_paise"] // 100,
+            rate_snapshot_json=json.dumps(quote["rate_snapshot"]),
+            terms_accepted_at=datetime.now(timezone.utc),
+            terms_version=quote["terms_version"],
+        )
+    else:
+        row = CareRequest(
+            patient_id=patient.id,
+            care_type=body.care_type,
+            staff_type="not_sure",
+            gender_preference=gender_pref,
+            start_date=body.start_date,
+            start_time=body.start_time,
+            duration_text=duration_clean,
+            duration_value=dur_val,
+            duration_unit=dur_unit,
+            hours_per_day=hpd,
+            note=clean_note,
+            input_method=body.input_method,
+            original_text=clean_orig,
+            original_lang=detected_lang,
+            translated_en=tr.translated_en,
+            translation_status=tr.status,
+            status="sent",
+            payment_status="none",
+        )
     db.add(row)
     db.flush()
 
     _notify_admins(
         db,
-        f"New extra care request #{row.id} ({row.care_type}, start {row.start_date}, {row.duration_text}) from {user.full_name}.",
+        f"New extra care request #{row.id} ({row.staff_type}, {row.care_type}, start {row.start_date}, {row.duration_text}) from {user.full_name}.",
     )
     db.commit()
     db.refresh(row)
@@ -9375,10 +9892,10 @@ def admin_assign_care_request(
     row = db.query(CareRequest).filter(CareRequest.id == request_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Care request not found")
-    if row.status != "patient_agreed":
+    if row.status not in ("patient_agreed", "paid", "matching", "unmatched"):
         raise HTTPException(
             status_code=400,
-            detail="Care provider can only be assigned after the patient agrees to the price",
+            detail="Care provider can only be assigned after the patient agrees to the price or pays",
         )
 
     nurse = (
@@ -9405,7 +9922,34 @@ def admin_assign_care_request(
     raise_if_nurse_unavailable(db, nurse.id, r_start, r_end_buf, "admin", row.start_date)
 
     now = datetime.now(timezone.utc)
+    for rem_offer in (
+        db.query(StaffOffer)
+        .filter(StaffOffer.care_request_id == row.id, StaffOffer.status == "open")
+        .all()
+    ):
+        rem_offer.status = "cancelled"
+        rem_offer.responded_at = now
     visit_ids = _create_visits_for_care_request(db, row, nurse)
+    patient_price_paise = getattr(row, "price_total_paise", None) or ((row.price_total or 0) * 100)
+    fee_pct, staff_amount_paise = compute_staff_amount_paise(db, getattr(row, "staff_type", "nursing") or "nursing", patient_price_paise)
+    for vid in visit_ids:
+        v_obj = db.query(Visit).filter(Visit.id == vid).first()
+        if v_obj:
+            v_obj.price_total_paise = patient_price_paise
+            v_obj.rate_snapshot_json = getattr(row, "rate_snapshot_json", "{}") or "{}"
+            v_obj.platform_fee_percent = fee_pct
+            v_obj.staff_amount_paise = staff_amount_paise
+            v_obj.assigned_at = now
+        db.add(
+            VisitAssignmentHistory(
+                visit_id=vid,
+                from_nurse=row.assigned_nurse_id,
+                to_nurse=nurse.id,
+                reason="Manual Admin assignment for Extra Care request",
+                mode="ADMIN",
+            )
+        )
+    _get_or_create_patient_nurse_conversation(db, row.patient_id, nurse.id)
     row.status = "confirmed"
     row.assigned_nurse_id = nurse.id
     if body.admin_message:
@@ -10732,6 +11276,10 @@ def update_notification_preferences(
 class VisitArriveFinishBody(BaseModel):
     client_time: datetime | None = None
     offline: bool = False
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0)
+    location_status: Literal["ok", "unavailable"] = "ok"
 
 
 @app.post("/nurse/visits/{visit_id}/arrive")
@@ -10774,6 +11322,31 @@ def nurse_arrive_visit(
             body.client_time if body.client_time.tzinfo else body.client_time.replace(tzinfo=timezone.utc)
         )
     ev.arrived_offline = bool(body.offline)
+    has_coords = body.lat is not None and body.lng is not None and body.location_status != "unavailable"
+    if has_coords:
+        ev.arrive_lat = float(body.lat)
+        ev.arrive_lng = float(body.lng)
+        ev.arrive_accuracy_m = float(body.accuracy_m) if body.accuracy_m is not None else None
+        ev.arrive_location_status = "ok"
+        pat_loc = db.query(PatientLocation).filter(PatientLocation.patient_id == visit.patient_id).first()
+        if pat_loc and pat_loc.home_lat is not None and pat_loc.home_lng is not None:
+            dist_m = round(_haversine_km(ev.arrive_lat, ev.arrive_lng, pat_loc.home_lat, pat_loc.home_lng) * 1000.0, 1)
+            ev.arrive_distance_m = dist_m
+            cfg = get_matching_config(db)
+            threshold_m = int(getattr(cfg, "arrive_distance_threshold_m", 300) or 300)
+            if dist_m > threshold_m:
+                ev.arrive_distance_flagged = True
+                notify_admins(
+                    db,
+                    f"Location flag: {user.full_name} arrived {int(round(dist_m))}m from patient address for visit #{visit.id}.",
+                )
+    else:
+        ev.arrive_location_status = "unavailable"
+        ev.arrive_distance_flagged = True
+        notify_admins(
+            db,
+            f"Location unavailable: {user.full_name} marked arrival for visit #{visit.id} without GPS.",
+        )
     visit.in_progress = True
     visit.updated_at = now
 
@@ -10797,6 +11370,9 @@ def nurse_arrive_visit(
         "visit_id": visit.id,
         "arrived_at": ev.arrived_at.isoformat(),
         "arrived_offline": ev.arrived_offline,
+        "arrive_location_status": ev.arrive_location_status,
+        "arrive_distance_m": ev.arrive_distance_m,
+        "arrive_distance_flagged": ev.arrive_distance_flagged,
     }
 
 
@@ -10824,6 +11400,13 @@ def nurse_finish_visit(
         ev.finished_client_time = (
             body.client_time if body.client_time.tzinfo else body.client_time.replace(tzinfo=timezone.utc)
         )
+    if body.lat is not None and body.lng is not None and body.location_status != "unavailable":
+        ev.finish_lat = float(body.lat)
+        ev.finish_lng = float(body.lng)
+        ev.finish_accuracy_m = float(body.accuracy_m) if body.accuracy_m is not None else None
+        ev.finish_location_status = "ok"
+    else:
+        ev.finish_location_status = "unavailable"
     visit.in_progress = False
     visit.updated_at = now
     db.commit()
@@ -10845,6 +11428,64 @@ def nurse_finish_visit(
         "arrived_at": a.isoformat(),
         "finished_at": f.isoformat(),
         "actual_duration_minutes": dur_mins,
+        "finish_location_status": ev.finish_location_status,
+    }
+
+
+class StaffVisitCompleteBody(BaseModel):
+    tasks_done: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+@app.post("/staff/visits/{visit_id}/complete")
+def staff_complete_non_nursing_visit(
+    visit_id: int,
+    body: StaffVisitCompleteBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Non-clinical visit completion for non_nursing staff (tasks checklist + notes, no vitals)."""
+    visit = db.query(Visit).filter(Visit.id == visit_id).first()
+    if not visit:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    if visit.nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the assigned staff member can complete this visit")
+    if visit.status == "CANCELLED":
+        raise HTTPException(status_code=409, detail="Visit is CANCELLED")
+    now = datetime.now(timezone.utc)
+    ev = db.query(VisitEvent).filter(VisitEvent.visit_id == visit.id).first()
+    if not ev or not ev.arrived_at:
+        raise HTTPException(status_code=409, detail="Visit must be marked arrived before completing")
+    if not ev.finished_at:
+        ev.finished_at = now
+    visit.in_progress = False
+    visit.status = "COMPLETED"
+    visit.completed_at = now
+    visit.updated_at = now
+    summary_parts = []
+    if body.tasks_done:
+        summary_parts.append("Tasks: " + ", ".join(t.strip() for t in body.tasks_done if t.strip()))
+    if body.notes.strip():
+        summary_parts.append(body.notes.strip())
+    if summary_parts:
+        visit.handover_note = " | ".join(summary_parts)
+    patient = db.query(Patient).filter(Patient.id == visit.patient_id).first()
+    if patient and patient.patient_user_id:
+        _notify(db, patient.patient_user_id, f"{user.full_name} completed your care visit on {visit.visit_date}.")
+    db.commit()
+    log_audit(
+        db,
+        action="staff_visit_completed",
+        user_id=user.id,
+        resource=f"visit:{visit.id}",
+        details=f"tasks={len(body.tasks_done)}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "visit_id": visit.id,
+        "status": visit.status,
+        "completed_at": visit.completed_at.isoformat(),
     }
 
 
@@ -11178,6 +11819,7 @@ def nurse_add_visit_extra_test(
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
+    _require_nursing_staff(db, user)
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
@@ -11201,6 +11843,7 @@ def nurse_add_patient_extra_test(
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
+    _require_nursing_staff(db, user)
     if not _nurse_has_active_patient_access(db, user.id, patient_id):
         raise HTTPException(status_code=403, detail="Access denied")
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
@@ -11221,6 +11864,7 @@ def nurse_update_visit_extra_test(
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
+    _require_nursing_staff(db, user)
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
@@ -11380,6 +12024,7 @@ def nurse_add_visit_extra_item(
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
+    _require_nursing_staff(db, user)
     if not body.patient_ack:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -11452,6 +12097,7 @@ def nurse_update_visit_extra_item(
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
+    _require_nursing_staff(db, user)
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit or visit.nurse_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
@@ -11511,6 +12157,7 @@ def nurse_list_visit_extra_items(
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
+    _require_nursing_staff(db, user)
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
@@ -11702,6 +12349,7 @@ def nurse_tag_wound_photo(
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
+    _require_nursing_staff(db, user)
     visit = db.query(Visit).filter(Visit.id == visit_id).first()
     if not visit or visit.nurse_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
@@ -11758,6 +12406,7 @@ def nurse_get_wound_photos(
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
+    _require_nursing_staff(db, user)
     if not _nurse_has_active_patient_access(db, user.id, patient_id):
         raise HTTPException(status_code=403, detail="Access denied")
     return _build_wound_photo_comparison(db, patient_id, user.id, limit)
@@ -11905,6 +12554,16 @@ def _serialize_nurse_self_profile(user: User, prof: NurseProfile | None) -> dict
         "education": edu,
         "certificates": certs,
         "weekly_availability": avail,
+        "staff_type": (getattr(prof, "staff_type", None) or "nursing") if prof else "nursing",
+        "gender": prof.gender if prof else "",
+        "id_verification_status": (getattr(prof, "id_verification_status", None) or "UNVERIFIED") if prof else "UNVERIFIED",
+        "id_rejection_reason": getattr(prof, "id_rejection_reason", "") if prof else "",
+        "id_documents": _serialize_id_docs(user.id, getattr(prof, "id_documents_json", "[]")) if prof else [],
+        "has_payout_details": _has_payout_details(prof),
+        "payout_upi_masked": getattr(prof, "payout_upi_masked", "") if prof else "",
+        "payout_bank_last4": getattr(prof, "payout_bank_last4", "") if prof else "",
+        "payout_ifsc": getattr(prof, "payout_ifsc", "") if prof else "",
+        "payout_account_name": getattr(prof, "payout_account_name", "") if prof else "",
     }
 
 
@@ -11920,6 +12579,8 @@ def nurse_get_me(
         "email": user.email,
         "full_name": user.full_name,
         "role": user.role.name,
+        "staff_type": (getattr(prof, "staff_type", None) or "nursing") if prof else "nursing",
+        "id_verification_status": (getattr(prof, "id_verification_status", None) or "UNVERIFIED") if prof else "UNVERIFIED",
         "work_phone": work_phone,
         "profile_complete": bool(work_phone),
         "phone_shared_consent_at": (
@@ -12119,13 +12780,10 @@ def admin_verify_nurse_certificate(
     if not updated_item:
         raise HTTPException(status_code=404, detail="Item not found")
     setattr(prof, field, json.dumps(items))
-    db.add(
-        Notification(
-            user_id=nurse_id,
-            title=f"{'Education' if body.kind == 'education' else 'Certificate'} {body.status}",
-            message=f"{updated_item.get('title')} marked {body.status}.",
-            kind="info",
-        )
+    _notify(
+        db,
+        nurse_id,
+        f"{'Education' if body.kind == 'education' else 'Certificate'} {body.status}: {updated_item.get('title')}.",
     )
     db.commit()
     log_audit(
@@ -12154,12 +12812,11 @@ def nurse_list_unavailability(
         "items": [
             {
                 "id": r.id,
-                "type": r.kind,
+                "type": r.type,
                 "start_at": r.start_at.isoformat() if r.start_at else None,
                 "end_at": r.end_at.isoformat() if r.end_at else None,
                 "reason": r.reason,
                 "status": r.status,
-                "mode": r.mode,
                 "created_at": r.created_at.isoformat() if r.created_at else None,
             }
             for r in rows
@@ -12220,6 +12877,1401 @@ def admin_revoke_user_sessions(
         ip_address=request.client.host if request.client else "",
     )
     return {"ok": True, "user_id": user_id, "revoked_at": datetime.now(timezone.utc).isoformat()}
+
+
+# ── Phase A: Platform Fees, Staff ID Verification & Payout Details ───────────
+
+class PlatformFeeCreateBody(BaseModel):
+    staff_type: Literal["nursing", "non_nursing"]
+    fee_percent: int = Field(ge=0, le=100)
+    effective_from: str | None = None
+    note: str = ""
+
+
+def _serialize_fee_row(r: PlatformFeeConfig) -> dict:
+    return {
+        "id": r.id,
+        "staff_type": r.staff_type,
+        "fee_percent": r.fee_percent,
+        "effective_from": r.effective_from.isoformat() if r.effective_from else None,
+        "note": r.note,
+        "created_by": r.created_by,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    }
+
+
+def _get_active_platform_fee(db: Session, staff_type: str, at_dt: datetime | None = None) -> PlatformFeeConfig | None:
+    ref = at_dt or datetime.now(timezone.utc)
+    return (
+        db.query(PlatformFeeConfig)
+        .filter(
+            PlatformFeeConfig.staff_type == staff_type,
+            PlatformFeeConfig.effective_from <= ref,
+        )
+        .order_by(PlatformFeeConfig.effective_from.desc(), PlatformFeeConfig.id.desc())
+        .first()
+    )
+
+
+@app.get("/admin/platform-fees")
+def admin_list_platform_fees(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    history = (
+        db.query(PlatformFeeConfig)
+        .order_by(PlatformFeeConfig.effective_from.desc(), PlatformFeeConfig.id.desc())
+        .all()
+    )
+    current_non_nursing = _get_active_platform_fee(db, "non_nursing")
+    current_nursing = _get_active_platform_fee(db, "nursing")
+    return {
+        "current": {
+            "non_nursing": _serialize_fee_row(current_non_nursing) if current_non_nursing else None,
+            "nursing": _serialize_fee_row(current_nursing) if current_nursing else None,
+        },
+        "nursing_fee_unset": current_nursing is None,
+        "history": [_serialize_fee_row(r) for r in history],
+    }
+
+
+@app.post("/admin/platform-fees", status_code=status.HTTP_201_CREATED)
+def admin_create_platform_fee(
+    body: PlatformFeeCreateBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    eff = datetime.now(timezone.utc)
+    if body.effective_from:
+        try:
+            eff = datetime.fromisoformat(body.effective_from.replace("Z", "+00:00"))
+            if eff.tzinfo is None:
+                eff = eff.replace(tzinfo=timezone.utc)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid effective_from ISO timestamp")
+    row = PlatformFeeConfig(
+        staff_type=body.staff_type,
+        fee_percent=body.fee_percent,
+        effective_from=eff,
+        note=(body.note or "").strip(),
+        created_by=admin.id,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    log_audit(
+        db,
+        action="platform_fee_updated",
+        user_id=admin.id,
+        resource=f"platform_fee:{row.staff_type}",
+        details=f"fee_percent={row.fee_percent}, effective_from={row.effective_from.isoformat()}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_fee_row(row)
+
+
+class IdDocumentTypeBody(BaseModel):
+    code: str
+    label: str
+    requires_last4: bool = True
+    is_optional: bool = False
+    is_active: bool = True
+
+
+class IdDocumentTypePatch(BaseModel):
+    label: str | None = None
+    requires_last4: bool | None = None
+    is_optional: bool | None = None
+    is_active: bool | None = None
+
+
+def _serialize_doc_type(d: IdDocumentType) -> dict:
+    return {
+        "id": d.id,
+        "code": d.code,
+        "label": d.label,
+        "requires_last4": d.requires_last4,
+        "is_optional": d.is_optional,
+        "is_active": d.is_active,
+    }
+
+
+@app.get("/admin/id-document-types")
+def admin_list_id_doc_types(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    rows = db.query(IdDocumentType).order_by(IdDocumentType.id.asc()).all()
+    return {"items": [_serialize_doc_type(r) for r in rows]}
+
+
+@app.post("/admin/id-document-types", status_code=status.HTTP_201_CREATED)
+def admin_create_id_doc_type(
+    body: IdDocumentTypeBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    code = re.sub(r"[^a-z0-9_]+", "_", body.code.strip().lower()).strip("_")
+    label = body.label.strip()
+    if not code or not label:
+        raise HTTPException(status_code=400, detail="code and label are required")
+    if db.query(IdDocumentType).filter(IdDocumentType.code == code).first():
+        raise HTTPException(status_code=409, detail="Document type code already exists")
+    row = IdDocumentType(
+        code=code,
+        label=label,
+        requires_last4=body.requires_last4,
+        is_optional=body.is_optional,
+        is_active=body.is_active,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    log_audit(
+        db,
+        action="id_doc_type_created",
+        user_id=admin.id,
+        resource=f"id_doc_type:{row.code}",
+        details=f"label={row.label}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_doc_type(row)
+
+
+@app.patch("/admin/id-document-types/{doc_type_id}")
+def admin_patch_id_doc_type(
+    doc_type_id: int,
+    body: IdDocumentTypePatch,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    row = db.query(IdDocumentType).filter(IdDocumentType.id == doc_type_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Document type not found")
+    if body.label is not None and body.label.strip():
+        row.label = body.label.strip()
+    if body.requires_last4 is not None:
+        row.requires_last4 = body.requires_last4
+    if body.is_optional is not None:
+        row.is_optional = body.is_optional
+    if body.is_active is not None:
+        row.is_active = body.is_active
+    db.commit()
+    db.refresh(row)
+    log_audit(
+        db,
+        action="id_doc_type_updated",
+        user_id=admin.id,
+        resource=f"id_doc_type:{row.code}",
+        details=f"is_active={row.is_active}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_doc_type(row)
+
+
+@app.get("/staff/id-document-types")
+def staff_list_id_doc_types(
+    _user: User = Depends(require_roles("nurse", "admin")),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(IdDocumentType)
+        .filter(IdDocumentType.is_active.is_(True))
+        .order_by(IdDocumentType.id.asc())
+        .all()
+    )
+    return {"items": [_serialize_doc_type(r) for r in rows]}
+
+
+class StaffIdDocumentUploadBody(BaseModel):
+    doc_type: str
+    last4: str = ""
+    image_base64: str
+
+
+def _save_private_id_doc(
+    db: Session,
+    nurse_id: int,
+    body: StaffIdDocumentUploadBody,
+    uploaded_by_role: str,
+) -> dict:
+    doc_type_row = (
+        db.query(IdDocumentType)
+        .filter(IdDocumentType.code == body.doc_type.strip().lower(), IdDocumentType.is_active.is_(True))
+        .first()
+    )
+    if not doc_type_row:
+        raise HTTPException(status_code=400, detail="Unsupported or inactive ID document type")
+
+    raw_last4 = (body.last4 or "").strip()
+    digits = re.sub(r"\D+", "", raw_last4)
+    if len(digits) > 4:
+        raise HTTPException(
+            status_code=400,
+            detail="Store only the last 4 digits of the ID number, never the full number.",
+        )
+    if doc_type_row.requires_last4 and len(digits) != 4:
+        raise HTTPException(status_code=400, detail="Please enter the last 4 digits of the ID.")
+
+    b64 = (body.image_base64 or "").strip()
+    ext = "jpg"
+    if b64.startswith("data:"):
+        header, _, b64_part = b64.partition(",")
+        if "png" in header.lower():
+            ext = "png"
+        elif "pdf" in header.lower():
+            ext = "pdf"
+        b64 = b64_part
+    try:
+        file_bytes = base64.b64decode(b64, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 document image")
+    if not file_bytes or len(file_bytes) > 6 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Document file must be non-empty and <= 6 MB")
+
+    PRIVATE_ID_DOCS_DIR.mkdir(parents=True, exist_ok=True)
+    file_key = f"n{nurse_id}_{doc_type_row.code}_{int(datetime.now(timezone.utc).timestamp())}_{secrets.token_hex(6)}.{ext}"
+    (PRIVATE_ID_DOCS_DIR / file_key).write_bytes(file_bytes)
+
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse_id).first()
+    if not prof:
+        prof = NurseProfile(nurse_id=nurse_id)
+        db.add(prof)
+    docs = _safe_json_list(getattr(prof, "id_documents_json", "[]"))
+    entry = {
+        "id": f"doc-{secrets.token_hex(6)}",
+        "doc_type": doc_type_row.code,
+        "doc_label": doc_type_row.label,
+        "last4": digits,
+        "file_key": file_key,
+        "uploaded_at": datetime.now(timezone.utc).isoformat(),
+        "uploaded_by_role": uploaded_by_role,
+    }
+    docs.append(entry)
+    prof.id_documents_json = json.dumps(docs)
+    if (getattr(prof, "id_verification_status", None) or "UNVERIFIED") in ("UNVERIFIED", "REJECTED"):
+        prof.id_verification_status = "PENDING"
+    db.commit()
+    db.refresh(prof)
+    return {
+        **{k: v for k, v in entry.items() if k != "file_key"},
+        "view_url": f"/files/signed-id-doc?token={_sign_id_doc_token(nurse_id, file_key)}",
+    }
+
+
+@app.post("/nurse/id-documents", status_code=status.HTTP_201_CREATED)
+def nurse_upload_id_document(
+    body: StaffIdDocumentUploadBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    saved = _save_private_id_doc(db, user.id, body, "staff")
+    log_audit(
+        db,
+        action="staff_id_document_uploaded",
+        user_id=user.id,
+        resource=f"nurse:{user.id}",
+        details=f"doc_type={saved['doc_type']}, last4={saved['last4']}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return saved
+
+
+@app.post("/admin/nurses/{nurse_id}/id-documents", status_code=status.HTTP_201_CREATED)
+def admin_upload_nurse_id_document(
+    nurse_id: int,
+    body: StaffIdDocumentUploadBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).options(joinedload(User.role)).filter(User.id == nurse_id).first()
+    if not target or not target.role or target.role.name != "nurse":
+        raise HTTPException(status_code=404, detail="Staff member not found")
+    saved = _save_private_id_doc(db, nurse_id, body, "admin")
+    log_audit(
+        db,
+        action="admin_id_document_uploaded",
+        user_id=admin.id,
+        resource=f"nurse:{nurse_id}",
+        details=f"doc_type={saved['doc_type']}, last4={saved['last4']}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return saved
+
+
+@app.get("/files/signed-id-doc")
+def get_signed_id_document(
+    token: str = Query(...),
+):
+    parsed = _verify_id_doc_token(token)
+    if not parsed:
+        raise HTTPException(status_code=403, detail="Invalid or expired document link")
+    _nurse_id, file_key = parsed
+    fpath = PRIVATE_ID_DOCS_DIR / file_key
+    if not fpath.is_file():
+        raise HTTPException(status_code=404, detail="Document not found")
+    ext = fpath.suffix.lower()
+    media = "image/png" if ext == ".png" else "application/pdf" if ext == ".pdf" else "image/jpeg"
+    return Response(
+        content=fpath.read_bytes(),
+        media_type=media,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+class AdminIdVerificationBody(BaseModel):
+    status: Literal["UNVERIFIED", "PENDING", "VERIFIED", "REJECTED"]
+    rejection_reason: str = ""
+
+
+@app.patch("/admin/nurses/{nurse_id}/id-verification")
+def admin_verify_staff_id(
+    nurse_id: int,
+    body: AdminIdVerificationBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).options(joinedload(User.role)).filter(User.id == nurse_id).first()
+    if not target or not target.role or target.role.name != "nurse":
+        raise HTTPException(status_code=404, detail="Staff member not found")
+    if body.status == "REJECTED" and not body.rejection_reason.strip():
+        raise HTTPException(status_code=400, detail="rejection_reason is required when rejecting")
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse_id).first()
+    if not prof:
+        prof = NurseProfile(nurse_id=nurse_id)
+        db.add(prof)
+    prof.id_verification_status = body.status
+    prof.id_verified_by = admin.id if body.status == "VERIFIED" else None
+    prof.id_verified_at = datetime.now(timezone.utc) if body.status == "VERIFIED" else None
+    prof.id_rejection_reason = body.rejection_reason.strip() if body.status == "REJECTED" else ""
+    _notify(
+        db,
+        nurse_id,
+        (
+            "Your ID verification has been approved."
+            if body.status == "VERIFIED"
+            else f"ID verification status updated to {body.status}."
+        ),
+    )
+    db.commit()
+    db.refresh(prof)
+    if body.status == "VERIFIED":
+        refresh_open_requests_for_staff(db, nurse_id)
+    log_audit(
+        db,
+        action="staff_id_verification_updated",
+        user_id=admin.id,
+        resource=f"nurse:{nurse_id}",
+        details=f"status={body.status}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "nurse_id": nurse_id,
+        "id_verification_status": prof.id_verification_status,
+        "id_verified_at": prof.id_verified_at.isoformat() if prof.id_verified_at else None,
+        "id_rejection_reason": prof.id_rejection_reason,
+    }
+
+
+class StaffPayoutDetailsBody(BaseModel):
+    upi_id: str | None = None
+    bank_account_number: str | None = None
+    ifsc: str | None = None
+    account_name: str | None = None
+
+
+@app.get("/nurse/payout-details")
+def nurse_get_payout_details(
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == user.id).first()
+    return {
+        "has_payout_details": _has_payout_details(prof),
+        "upi_masked": getattr(prof, "payout_upi_masked", "") if prof else "",
+        "bank_last4": getattr(prof, "payout_bank_last4", "") if prof else "",
+        "ifsc": getattr(prof, "payout_ifsc", "") if prof else "",
+        "account_name": getattr(prof, "payout_account_name", "") if prof else "",
+    }
+
+
+@app.patch("/nurse/payout-details")
+def nurse_update_payout_details(
+    body: StaffPayoutDetailsBody,
+    request: Request,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    upi = (body.upi_id or "").strip()
+    acct = re.sub(r"\s+", "", (body.bank_account_number or "").strip())
+    ifsc = (body.ifsc or "").strip().upper()
+    acct_name = (body.account_name or "").strip()
+
+    has_upi = bool(upi)
+    has_bank = bool(acct or ifsc or acct_name)
+    if not has_upi and not has_bank:
+        raise HTTPException(status_code=400, detail="Provide either a UPI ID or bank account details.")
+    if has_upi and ("@" not in upi or len(upi) < 5):
+        raise HTTPException(status_code=400, detail="Enter a valid UPI ID (e.g. name@bank).")
+    if has_bank:
+        if len(acct) < 6 or not acct.isdigit():
+            raise HTTPException(status_code=400, detail="Enter a valid numeric bank account number.")
+        if len(ifsc) != 11:
+            raise HTTPException(status_code=400, detail="Enter a valid 11-character IFSC code.")
+        if not acct_name:
+            raise HTTPException(status_code=400, detail="Account holder name is required.")
+
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == user.id).first()
+    if not prof:
+        prof = NurseProfile(nurse_id=user.id)
+        db.add(prof)
+    if has_upi:
+        prof.payout_upi_id_enc = _encrypt_secret(upi)
+        prof.payout_upi_masked = _mask_upi(upi)
+    if has_bank:
+        prof.payout_bank_account_enc = _encrypt_secret(acct)
+        prof.payout_bank_last4 = acct[-4:]
+        prof.payout_ifsc = ifsc
+        prof.payout_account_name = acct_name
+    db.commit()
+    db.refresh(prof)
+    log_audit(
+        db,
+        action="staff_payout_details_updated",
+        user_id=user.id,
+        resource=f"nurse:{user.id}",
+        details=f"has_upi={bool(prof.payout_upi_masked)}, bank_last4={prof.payout_bank_last4}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "has_payout_details": _has_payout_details(prof),
+        "upi_masked": prof.payout_upi_masked,
+        "bank_last4": prof.payout_bank_last4,
+        "ifsc": prof.payout_ifsc,
+        "account_name": prof.payout_account_name,
+    }
+
+
+@app.get("/admin/nurses/{nurse_id}/payout-details")
+def admin_view_nurse_payout_details(
+    nurse_id: int,
+    request: Request,
+    reveal: bool = Query(default=False),
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).options(joinedload(User.role)).filter(User.id == nurse_id).first()
+    if not target or not target.role or target.role.name != "nurse":
+        raise HTTPException(status_code=404, detail="Staff member not found")
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse_id).first()
+    log_audit(
+        db,
+        action="admin_viewed_staff_payout",
+        user_id=admin.id,
+        resource=f"nurse:{nurse_id}",
+        details=f"reveal={reveal}",
+        ip_address=request.client.host if request.client else "",
+    )
+    out = {
+        "nurse_id": nurse_id,
+        "has_payout_details": _has_payout_details(prof),
+        "upi_masked": getattr(prof, "payout_upi_masked", "") if prof else "",
+        "bank_last4": getattr(prof, "payout_bank_last4", "") if prof else "",
+        "ifsc": getattr(prof, "payout_ifsc", "") if prof else "",
+        "account_name": getattr(prof, "payout_account_name", "") if prof else "",
+    }
+    if reveal and prof:
+        out["upi_id"] = _decrypt_secret(getattr(prof, "payout_upi_id_enc", ""))
+        out["bank_account_number"] = _decrypt_secret(getattr(prof, "payout_bank_account_enc", ""))
+    return out
+
+
+# ── Phase B: Extra Care Rate Card, Quote, Refund Policy & UPI Payments ───────
+
+class RateCardCreateBody(BaseModel):
+    staff_type: Literal["nursing", "non_nursing"]
+    day_hourly_rate_paise: int = Field(gt=0)
+    night_hourly_rate_paise: int = Field(gt=0)
+    night_start_hour: int = Field(ge=0, le=23, default=22)
+    night_end_hour: int = Field(ge=0, le=23, default=6)
+    minimum_hours: int = Field(ge=1, le=24, default=2)
+    flat_24h_rate_paise: int | None = Field(default=None, gt=0)
+    currency: str = "INR"
+    effective_from: str | None = None
+    note: str = ""
+
+
+def _serialize_rate_card(r: ExtraCareRateCard) -> dict:
+    return {
+        "id": r.id,
+        "staff_type": r.staff_type,
+        "day_hourly_rate_paise": r.day_hourly_rate_paise,
+        "night_hourly_rate_paise": r.night_hourly_rate_paise,
+        "night_start_hour": r.night_start_hour,
+        "night_end_hour": r.night_end_hour,
+        "minimum_hours": r.minimum_hours,
+        "flat_24h_rate_paise": r.flat_24h_rate_paise,
+        "currency": r.currency,
+        "is_active": r.is_active,
+        "effective_from": r.effective_from.isoformat() if r.effective_from else None,
+        "note": r.note,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    }
+
+
+def _get_active_rate_card(db: Session, staff_type: str) -> ExtraCareRateCard | None:
+    now = datetime.now(timezone.utc)
+    return (
+        db.query(ExtraCareRateCard)
+        .filter(
+            ExtraCareRateCard.staff_type == staff_type,
+            ExtraCareRateCard.is_active.is_(True),
+            ExtraCareRateCard.effective_from <= now,
+        )
+        .order_by(ExtraCareRateCard.effective_from.desc(), ExtraCareRateCard.id.desc())
+        .first()
+    )
+
+
+@app.get("/admin/extra-care/rate-cards")
+def admin_list_rate_cards(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    history = (
+        db.query(ExtraCareRateCard)
+        .order_by(ExtraCareRateCard.effective_from.desc(), ExtraCareRateCard.id.desc())
+        .all()
+    )
+    n_cur = _get_active_rate_card(db, "nursing")
+    nn_cur = _get_active_rate_card(db, "non_nursing")
+    return {
+        "current": {
+            "nursing": _serialize_rate_card(n_cur) if n_cur else None,
+            "non_nursing": _serialize_rate_card(nn_cur) if nn_cur else None,
+        },
+        "history": [_serialize_rate_card(r) for r in history],
+    }
+
+
+@app.post("/admin/extra-care/rate-cards", status_code=status.HTTP_201_CREATED)
+def admin_create_rate_card(
+    body: RateCardCreateBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    eff = datetime.now(timezone.utc)
+    if body.effective_from:
+        try:
+            eff = datetime.fromisoformat(body.effective_from.replace("Z", "+00:00"))
+            if eff.tzinfo is None:
+                eff = eff.replace(tzinfo=timezone.utc)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid effective_from ISO timestamp")
+    row = ExtraCareRateCard(
+        staff_type=body.staff_type,
+        day_hourly_rate_paise=body.day_hourly_rate_paise,
+        night_hourly_rate_paise=body.night_hourly_rate_paise,
+        night_start_hour=body.night_start_hour,
+        night_end_hour=body.night_end_hour,
+        minimum_hours=body.minimum_hours,
+        flat_24h_rate_paise=body.flat_24h_rate_paise,
+        currency=body.currency.strip().upper() or "INR",
+        is_active=True,
+        effective_from=eff,
+        note=(body.note or "").strip(),
+        created_by=admin.id,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    log_audit(
+        db,
+        action="rate_card_created",
+        user_id=admin.id,
+        resource=f"rate_card:{row.staff_type}",
+        details=f"day={row.day_hourly_rate_paise}, night={row.night_hourly_rate_paise}, min_h={row.minimum_hours}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_rate_card(row)
+
+
+@app.get("/extra-care/availability")
+def get_extra_care_availability(
+    _user: User = Depends(require_roles("patient", "family", "nurse", "admin")),
+    db: Session = Depends(get_db),
+):
+    n_cur = _get_active_rate_card(db, "nursing")
+    nn_cur = _get_active_rate_card(db, "non_nursing")
+    return {
+        "nursing_available": n_cur is not None,
+        "non_nursing_available": nn_cur is not None,
+        "nursing_minimum_hours": n_cur.minimum_hours if n_cur else None,
+        "non_nursing_minimum_hours": nn_cur.minimum_hours if nn_cur else None,
+        "nursing_has_24h": bool(n_cur and n_cur.flat_24h_rate_paise),
+        "non_nursing_has_24h": bool(nn_cur and nn_cur.flat_24h_rate_paise),
+    }
+
+
+class RefundPolicyTierInput(BaseModel):
+    min_hours_before_start: int = Field(ge=0)
+    refund_percent: int = Field(ge=0, le=100)
+    deduction_paise: int = Field(ge=0, default=0)
+    label: str
+
+
+class RefundPolicyUpdateBody(BaseModel):
+    tiers: list[RefundPolicyTierInput]
+
+
+@app.get("/admin/refund-policy")
+def admin_get_refund_policy(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    active = (
+        db.query(RefundPolicyTier)
+        .filter(RefundPolicyTier.is_active.is_(True))
+        .order_by(RefundPolicyTier.min_hours_before_start.desc())
+        .all()
+    )
+    return {
+        "version": active[0].version if active else 1,
+        "tiers": [
+            {
+                "id": t.id,
+                "min_hours_before_start": t.min_hours_before_start,
+                "refund_percent": t.refund_percent,
+                "deduction_paise": t.deduction_paise,
+                "label": t.label,
+            }
+            for t in active
+        ],
+    }
+
+
+@app.put("/admin/refund-policy")
+def admin_update_refund_policy(
+    body: RefundPolicyUpdateBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    if not body.tiers:
+        raise HTTPException(status_code=400, detail="At least one refund policy tier is required")
+    cur_max = db.query(func.max(RefundPolicyTier.version)).scalar() or 0
+    new_ver = int(cur_max) + 1
+    db.query(RefundPolicyTier).filter(RefundPolicyTier.is_active.is_(True)).update({"is_active": False})
+    for t in body.tiers:
+        db.add(
+            RefundPolicyTier(
+                min_hours_before_start=t.min_hours_before_start,
+                refund_percent=t.refund_percent,
+                deduction_paise=t.deduction_paise,
+                label=t.label.strip(),
+                version=new_ver,
+                is_active=True,
+                created_by=admin.id,
+            )
+        )
+    db.commit()
+    log_audit(
+        db,
+        action="refund_policy_updated",
+        user_id=admin.id,
+        resource=f"refund_policy:v{new_ver}",
+        details=f"tiers={len(body.tiers)}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return admin_get_refund_policy(admin, db)
+
+
+def _is_night_hour(hour_24: int, night_start: int, night_end: int) -> bool:
+    if night_start > night_end:
+        return hour_24 >= night_start or hour_24 < night_end
+    return night_start <= hour_24 < night_end
+
+
+def _parse_start_dt(start_date_s: str, start_time_s: str) -> datetime:
+    try:
+        d = date.fromisoformat(start_date_s.strip())
+    except ValueError:
+        raise HTTPException(status_code=422, detail="start_date must be YYYY-MM-DD")
+    s = (start_time_s or "10:00 AM").strip().upper()
+    m = re.match(r"^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$", s)
+    if not m:
+        raise HTTPException(status_code=422, detail="start_time must be HH:MM AM/PM")
+    hr = int(m.group(1))
+    mn = int(m.group(2))
+    ap = m.group(3)
+    if ap == "PM" and hr < 12:
+        hr += 12
+    elif ap == "AM" and hr == 12:
+        hr = 0
+    if hr < 0 or hr > 23 or mn < 0 or mn > 59:
+        raise HTTPException(status_code=422, detail="Invalid start_time")
+    local_dt = datetime(d.year, d.month, d.day, hr, mn, tzinfo=CLINIC_TZ)
+    return local_dt.astimezone(timezone.utc)
+
+
+def _build_terms_summary(db: Session) -> tuple[str, int]:
+    tiers = (
+        db.query(RefundPolicyTier)
+        .filter(RefundPolicyTier.is_active.is_(True))
+        .order_by(RefundPolicyTier.min_hours_before_start.desc())
+        .all()
+    )
+    version = tiers[0].version if tiers else 1
+    lines = ["Cancellation & Refund Policy:"]
+    for t in tiers:
+        extra = f" (deduction Rs {t.deduction_paise / 100:.0f})" if t.deduction_paise else ""
+        lines.append(f"• {t.label}{extra}")
+    lines.append("• Bookings require at least 24 hours advance notice.")
+    return "\n".join(lines), version
+
+
+def _compute_extra_care_quote(
+    db: Session,
+    *,
+    staff_type: str,
+    care_type: str,
+    start_date: str,
+    start_time: str,
+    duration_value: int,
+    duration_unit: str,
+    hours_per_day: int | None = None,
+) -> dict:
+    rate = _get_active_rate_card(db, staff_type)
+    if not rate:
+        raise HTTPException(status_code=400, detail="Not available right now")
+
+    start_utc = _parse_start_dt(start_date, start_time)
+    now_utc = datetime.now(timezone.utc)
+    if start_utc < now_utc + timedelta(hours=24) - timedelta(minutes=1):
+        raise HTTPException(
+            status_code=422,
+            detail="Start date and time must be at least 24 hours from now.",
+        )
+
+    day_hours = 0
+    night_hours = 0
+    total_paise = 0
+
+    if duration_unit == "24h":
+        days = max(1, duration_value)
+        if rate.flat_24h_rate_paise:
+            total_paise = days * rate.flat_24h_rate_paise
+            day_hours = days * 12
+            night_hours = days * 12
+        else:
+            start_local = start_utc.astimezone(CLINIC_TZ)
+            for h_idx in range(24):
+                cur_hr = (start_local.hour + h_idx) % 24
+                if _is_night_hour(cur_hr, rate.night_start_hour, rate.night_end_hour):
+                    night_hours += 1
+                    total_paise += rate.night_hourly_rate_paise
+                else:
+                    day_hours += 1
+                    total_paise += rate.day_hourly_rate_paise
+            day_hours *= days
+            night_hours *= days
+            total_paise *= days
+    elif duration_unit == "days":
+        days = max(1, duration_value)
+        per_day_hrs = max(rate.minimum_hours, hours_per_day or 8)
+        start_local = start_utc.astimezone(CLINIC_TZ)
+        d_hrs = 0
+        n_hrs = 0
+        d_paise = 0
+        for h_idx in range(per_day_hrs):
+            cur_hr = (start_local.hour + h_idx) % 24
+            if _is_night_hour(cur_hr, rate.night_start_hour, rate.night_end_hour):
+                n_hrs += 1
+                d_paise += rate.night_hourly_rate_paise
+            else:
+                d_hrs += 1
+                d_paise += rate.day_hourly_rate_paise
+        day_hours = d_hrs * days
+        night_hours = n_hrs * days
+        total_paise = d_paise * days
+    else:
+        hrs = max(rate.minimum_hours, duration_value)
+        start_local = start_utc.astimezone(CLINIC_TZ)
+        for h_idx in range(hrs):
+            cur_hr = (start_local.hour + h_idx) % 24
+            if _is_night_hour(cur_hr, rate.night_start_hour, rate.night_end_hour):
+                night_hours += 1
+                total_paise += rate.night_hourly_rate_paise
+            else:
+                day_hours += 1
+                total_paise += rate.day_hourly_rate_paise
+
+    terms_text, terms_version = _build_terms_summary(db)
+    return {
+        "staff_type": staff_type,
+        "care_type": care_type,
+        "day_hours": day_hours,
+        "night_hours": night_hours,
+        "total_hours": day_hours + night_hours,
+        "total_paise": total_paise,
+        "currency": rate.currency,
+        "minimum_hours_applied": rate.minimum_hours,
+        "rate_snapshot": _serialize_rate_card(rate),
+        "terms_text": terms_text,
+        "terms_version": terms_version,
+    }
+
+
+class ExtraCareQuoteBody(BaseModel):
+    staff_type: Literal["nursing", "non_nursing"]
+    care_type: Literal["CHECKUP_VISIT", "FEW_HOURS", "FULL_DAY", "BED_CARE", "OTHER"] = "FEW_HOURS"
+    start_date: str
+    start_time: str = "10:00 AM"
+    duration_value: int = Field(ge=1, default=2)
+    duration_unit: Literal["hours", "days", "24h"] = "hours"
+    hours_per_day: int | None = None
+
+
+@app.post("/extra-care/quote")
+def compute_extra_care_quote(
+    body: ExtraCareQuoteBody,
+    user: User = Depends(require_roles("patient", "family", "admin")),
+    db: Session = Depends(get_db),
+):
+    if user.role.name == "family":
+        fc = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .first()
+        )
+        if not fc or not fc.can_view_charges:
+            raise HTTPException(status_code=403, detail="Family charges permission required")
+    return _compute_extra_care_quote(
+        db,
+        staff_type=body.staff_type,
+        care_type=body.care_type,
+        start_date=body.start_date,
+        start_time=body.start_time,
+        duration_value=body.duration_value,
+        duration_unit=body.duration_unit,
+        hours_per_day=body.hours_per_day,
+    )
+
+
+def _authorize_care_request_payer(db: Session, user: User, patient_id: int) -> None:
+    if user.role.name == "patient":
+        pat = _get_patient_for_user(db, user)
+        if pat.id != patient_id:
+            raise HTTPException(status_code=403, detail="Not authorized for this patient")
+        return
+    if user.role.name == "family":
+        fc = (
+            db.query(FamilyConsent)
+            .filter(
+                FamilyConsent.family_user_id == user.id,
+                FamilyConsent.patient_id == patient_id,
+                FamilyConsent.is_active.is_(True),
+            )
+            .first()
+        )
+        if not fc or not fc.can_view_charges:
+            raise HTTPException(status_code=403, detail="Family member is not permitted to view or pay charges")
+        return
+    if user.role.name != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+
+def _create_provider_upi_order(care_req: CareRequest, amount_paise: int) -> dict:
+    provider = (settings.payment_provider or "mock").strip().lower()
+    rupees_str = f"{amount_paise / 100:.2f}"
+    if provider == "razorpay":
+        if not settings.razorpay_key_id or not settings.razorpay_key_secret:
+            raise HTTPException(status_code=503, detail="Razorpay credentials are not configured")
+        try:
+            with httpx.Client(timeout=10.0) as hc:
+                res = hc.post(
+                    "https://api.razorpay.com/v1/orders",
+                    auth=(settings.razorpay_key_id, settings.razorpay_key_secret),
+                    json={
+                        "amount": amount_paise,
+                        "currency": "INR",
+                        "receipt": f"vq_cr_{care_req.id}",
+                        "notes": {"care_request_id": str(care_req.id)},
+                    },
+                )
+                if res.status_code not in (200, 201):
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Razorpay order creation failed ({res.status_code})",
+                    )
+                order_id = res.json().get("id")
+                if not order_id:
+                    raise HTTPException(status_code=502, detail="Razorpay did not return an order id")
+
+                upi_qr_payload = ""
+                try:
+                    qr_res = hc.post(
+                        "https://api.razorpay.com/v1/payments/qr_codes",
+                        auth=(settings.razorpay_key_id, settings.razorpay_key_secret),
+                        json={
+                            "type": "upi_qr",
+                            "name": f"VivoQuest Request #{care_req.id}",
+                            "usage": "single_use",
+                            "fixed_amount": True,
+                            "payment_amount": amount_paise,
+                            "description": f"Extra Care #{care_req.id}",
+                        },
+                    )
+                    if qr_res.status_code in (200, 201):
+                        qdata = qr_res.json()
+                        upi_qr_payload = str(qdata.get("image_url") or qdata.get("id") or "")
+                except httpx.HTTPError:
+                    upi_qr_payload = ""
+        except HTTPException:
+            raise
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Razorpay unreachable: {exc}")
+
+        upi_intent = f"upi://pay?pa=vivoquest@upi&pn=VivoQuest&tr={order_id}&am={rupees_str}&cu=INR"
+        return {
+            "provider": "razorpay",
+            "gateway_order_id": order_id,
+            "upi_qr_payload": upi_qr_payload or upi_intent,
+            "upi_intent_url": upi_intent,
+        }
+
+    if settings.env.lower() == "production" or not settings.payment_test_mode:
+        raise HTTPException(status_code=503, detail="Mock payment provider is disabled")
+    order_id = f"order_{care_req.id}_{secrets.token_hex(6)}"
+    upi_intent = f"upi://pay?pa=vivoquest@upi&pn=VivoQuest&tr={order_id}&am={rupees_str}&cu=INR"
+    return {
+        "provider": "mock",
+        "gateway_order_id": order_id,
+        "upi_qr_payload": upi_intent,
+        "upi_intent_url": upi_intent,
+    }
+
+
+def _apply_payment_transition(
+    db: Session,
+    payment: ExtraCarePayment,
+    *,
+    new_status: Literal["paid", "failed", "expired"],
+    gateway_payment_id: str = "",
+    failure_reason: str = "",
+    actor_user_id: int | None = None,
+    ip_address: str = "",
+) -> ExtraCarePayment:
+    # Idempotent: already paid or flagged for late-payment review
+    if payment.status in ("paid", "late_paid_review"):
+        return payment
+    now = datetime.now(timezone.utc)
+    cr = db.query(CareRequest).filter(CareRequest.id == payment.care_request_id).first()
+
+    if new_status == "paid":
+        # Late payment after expiry: do NOT silently lose money; flag for Admin review
+        if payment.status == "expired" or (payment.expires_at and payment.expires_at <= now):
+            payment.status = "late_paid_review"
+            payment.paid_at = now
+            if gateway_payment_id:
+                payment.gateway_payment_id = gateway_payment_id
+            payment.failure_reason = "Late payment received after session expiry; Admin review required."
+            if cr:
+                cr.status = "admin_reviewing"
+                cr.payment_status = "late_review"
+                cr.updated_at = now
+            _notify_admins(
+                db,
+                f"URGENT: Late payment (Rs {payment.amount_paise / 100:.2f}, ref {payment.gateway_payment_id}) received after expiry for Care Request #{payment.care_request_id}. Please review.",
+            )
+            _notify_patient_and_family_care_request(
+                db,
+                payment.patient_id,
+                f"Payment for extra care request #{payment.care_request_id} was received after expiry and is under Admin review.",
+            )
+            db.commit()
+            db.refresh(payment)
+            log_audit(
+                db,
+                action="extra_care_late_payment_review",
+                user_id=actor_user_id,
+                resource=f"care_request:{payment.care_request_id}",
+                details=f"payment_id={payment.id}, amount_paise={payment.amount_paise}, ref={payment.gateway_payment_id}",
+                ip_address=ip_address,
+            )
+            return payment
+
+        payment.status = "paid"
+        payment.paid_at = now
+        if gateway_payment_id:
+            payment.gateway_payment_id = gateway_payment_id
+        if not payment.receipt_number:
+            payment.receipt_number = f"VQ-EC-{payment.care_request_id}-{payment.id}"
+        if cr:
+            cr.status = "paid"
+            cr.payment_status = "paid"
+            cr.updated_at = now
+        _notify_patient_and_family_care_request(
+            db,
+            payment.patient_id,
+            f"Payment received for extra care request #{payment.care_request_id}. Receipt {payment.receipt_number} is ready.",
+        )
+        _notify_admins(
+            db,
+            f"Extra care request #{payment.care_request_id} paid (Rs {payment.amount_paise / 100:.2f}). Ready for assignment.",
+        )
+        db.commit()
+        db.refresh(payment)
+        log_audit(
+            db,
+            action="extra_care_payment_paid",
+            user_id=actor_user_id,
+            resource=f"care_request:{payment.care_request_id}",
+            details=f"payment_id={payment.id}, amount_paise={payment.amount_paise}, ref={payment.gateway_payment_id}",
+            ip_address=ip_address,
+        )
+        if cr and cr.status == "paid":
+            broadcast_offers_for_care_request(db, cr, actor_user_id=actor_user_id)
+        return payment
+
+    payment.status = new_status
+    payment.failure_reason = failure_reason
+    if cr and cr.payment_status != "paid":
+        cr.payment_status = new_status
+        cr.updated_at = now
+    if new_status == "failed":
+        _notify_patient_and_family_care_request(
+            db,
+            payment.patient_id,
+            f"Payment failed for extra care request #{payment.care_request_id}. Please try again.",
+        )
+    db.commit()
+    db.refresh(payment)
+    log_audit(
+        db,
+        action=f"extra_care_payment_{new_status}",
+        user_id=actor_user_id,
+        resource=f"care_request:{payment.care_request_id}",
+        details=f"payment_id={payment.id}, reason={failure_reason}",
+        ip_address=ip_address,
+    )
+    return payment
+
+
+def _serialize_payment(p: ExtraCarePayment) -> dict:
+    return {
+        "id": p.id,
+        "care_request_id": p.care_request_id,
+        "patient_id": p.patient_id,
+        "provider": p.provider,
+        "gateway_order_id": p.gateway_order_id,
+        "gateway_payment_id": p.gateway_payment_id,
+        "upi_qr_payload": p.upi_qr_payload,
+        "upi_intent_url": p.upi_intent_url,
+        "amount_paise": p.amount_paise,
+        "currency": p.currency,
+        "status": p.status,
+        "expires_at": p.expires_at.isoformat() if p.expires_at else None,
+        "paid_at": p.paid_at.isoformat() if p.paid_at else None,
+        "failure_reason": p.failure_reason,
+        "test_mode": bool(p.test_mode and settings.payment_test_mode and settings.env.lower() != "production"),
+        "receipt_number": p.receipt_number,
+    }
+
+
+@app.post("/patient/care-requests/{request_id}/pay")
+def initiate_care_request_payment(
+    request_id: int,
+    request: Request,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    cr = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not cr:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    _authorize_care_request_payer(db, user, cr.patient_id)
+    if cr.status == "paid":
+        existing_paid = (
+            db.query(ExtraCarePayment)
+            .filter(ExtraCarePayment.care_request_id == cr.id, ExtraCarePayment.status == "paid")
+            .order_by(ExtraCarePayment.id.desc())
+            .first()
+        )
+        if existing_paid:
+            return _serialize_payment(existing_paid)
+    if cr.status not in ("awaiting_payment", "price_offered"):
+        raise HTTPException(status_code=400, detail="This request is not awaiting payment")
+
+    amount_paise = getattr(cr, "price_total_paise", None) or ((cr.price_total or 0) * 100)
+    if amount_paise <= 0:
+        raise HTTPException(status_code=400, detail="Request price is not set")
+
+    now = datetime.now(timezone.utc)
+    # Expire stale pending payments for this request
+    stale = (
+        db.query(ExtraCarePayment)
+        .filter(
+            ExtraCarePayment.care_request_id == cr.id,
+            ExtraCarePayment.status == "pending",
+            ExtraCarePayment.expires_at <= now,
+        )
+        .all()
+    )
+    for sp in stale:
+        _apply_payment_transition(db, sp, new_status="expired")
+
+    active_pending = (
+        db.query(ExtraCarePayment)
+        .filter(
+            ExtraCarePayment.care_request_id == cr.id,
+            ExtraCarePayment.status == "pending",
+            ExtraCarePayment.expires_at > now,
+        )
+        .order_by(ExtraCarePayment.id.desc())
+        .first()
+    )
+    if active_pending:
+        return _serialize_payment(active_pending)
+
+    order_info = _create_provider_upi_order(cr, amount_paise)
+    p = ExtraCarePayment(
+        care_request_id=cr.id,
+        patient_id=cr.patient_id,
+        initiated_by=user.id,
+        provider=order_info["provider"],
+        gateway_order_id=order_info["gateway_order_id"],
+        upi_qr_payload=order_info["upi_qr_payload"],
+        upi_intent_url=order_info["upi_intent_url"],
+        amount_paise=amount_paise,
+        currency="INR",
+        status="pending",
+        expires_at=now + timedelta(minutes=max(1, settings.payment_expiry_minutes)),
+        test_mode=settings.payment_test_mode,
+    )
+    db.add(p)
+    cr.payment_status = "pending"
+    db.commit()
+    db.refresh(p)
+    log_audit(
+        db,
+        action="extra_care_payment_initiated",
+        user_id=user.id,
+        resource=f"care_request:{cr.id}",
+        details=f"payment_id={p.id}, amount_paise={amount_paise}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_payment(p)
+
+
+@app.get("/patient/care-requests/{request_id}/payment-status")
+def get_care_request_payment_status(
+    request_id: int,
+    user: User = Depends(require_roles("patient", "family", "admin")),
+    db: Session = Depends(get_db),
+):
+    cr = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not cr:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    _authorize_care_request_payer(db, user, cr.patient_id)
+    p = (
+        db.query(ExtraCarePayment)
+        .filter(ExtraCarePayment.care_request_id == cr.id)
+        .order_by(ExtraCarePayment.id.desc())
+        .first()
+    )
+    if not p:
+        return {"status": cr.payment_status or "none", "care_request_id": cr.id}
+    if p.status == "pending" and p.expires_at <= datetime.now(timezone.utc):
+        _apply_payment_transition(db, p, new_status="expired")
+    return _serialize_payment(p)
+
+
+class MockPayBody(BaseModel):
+    outcome: Literal["paid", "failed"] = "paid"
+    reason: str = "Simulated failure"
+
+
+@app.post("/patient/care-requests/{request_id}/mock-pay")
+def mock_pay_care_request(
+    request_id: int,
+    body: MockPayBody,
+    request: Request,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    if settings.env.lower() == "production" or not settings.payment_test_mode:
+        raise HTTPException(status_code=403, detail="Mock payment is disabled")
+    cr = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not cr:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    _authorize_care_request_payer(db, user, cr.patient_id)
+    p = (
+        db.query(ExtraCarePayment)
+        .filter(ExtraCarePayment.care_request_id == cr.id)
+        .order_by(ExtraCarePayment.id.desc())
+        .first()
+    )
+    if not p:
+        raise HTTPException(status_code=404, detail="No payment initiated for this request")
+    if p.status == "pending" and p.expires_at <= datetime.now(timezone.utc):
+        _apply_payment_transition(db, p, new_status="expired")
+        raise HTTPException(status_code=400, detail="Payment session expired; please start a new payment")
+    updated = _apply_payment_transition(
+        db,
+        p,
+        new_status=body.outcome,
+        gateway_payment_id=f"mock_pay_{secrets.token_hex(5)}" if body.outcome == "paid" else "",
+        failure_reason=body.reason if body.outcome == "failed" else "",
+        actor_user_id=user.id,
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_payment(updated)
+
+
+@app.post("/payments/webhook")
+async def payment_gateway_webhook(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    raw_body = await request.body()
+    sig_header = request.headers.get("X-Razorpay-Signature") or request.headers.get("X-Webhook-Signature") or ""
+    secret = (settings.razorpay_webhook_secret or "").strip()
+    if not secret and settings.env == "development":
+        secret = "dev-webhook-secret"
+    if not secret:
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
+    expected_sig = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    if not sig_header or not hmac.compare_digest(sig_header, expected_sig):
+        raise HTTPException(status_code=403, detail="Invalid webhook signature")
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    # Support both flat test payloads and Razorpay nested webhook payloads
+    rzp_entity = (
+        (payload.get("payload") or {}).get("payment", {}).get("entity")
+        if isinstance(payload.get("payload"), dict)
+        else None
+    )
+    if isinstance(rzp_entity, dict):
+        order_id = str(rzp_entity.get("order_id") or "")
+        payment_id = str(rzp_entity.get("id") or "")
+        paid_amount_raw = rzp_entity.get("amount")
+        rzp_event = str(payload.get("event") or "").lower()
+        event_status = "paid" if rzp_event == "payment.captured" or str(rzp_entity.get("status") or "").lower() == "captured" else (
+            "failed" if rzp_event == "payment.failed" or str(rzp_entity.get("status") or "").lower() == "failed" else ""
+        )
+        fail_reason = str(rzp_entity.get("error_description") or "")
+    else:
+        order_id = str(payload.get("gateway_order_id") or payload.get("order_id") or "")
+        payment_id = str(payload.get("gateway_payment_id") or payload.get("payment_id") or "")
+        paid_amount_raw = payload.get("amount_paise") if "amount_paise" in payload else payload.get("amount")
+        event_status = str(payload.get("status") or "").lower()
+        fail_reason = str(payload.get("failure_reason") or "")
+
+    if event_status not in ("paid", "failed"):
+        return {"ok": True, "ignored": True}
+    if not order_id:
+        raise HTTPException(status_code=400, detail="order_id is required")
+
+    p = db.query(ExtraCarePayment).filter(ExtraCarePayment.gateway_order_id == order_id).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Payment order not found")
+
+    if p.status == "paid":
+        return {"ok": True, "duplicate": True, "status": p.status}
+
+    if event_status == "paid":
+        if paid_amount_raw is None or int(paid_amount_raw) != p.amount_paise:
+            log_audit(
+                db,
+                action="extra_care_webhook_amount_mismatch",
+                user_id=None,
+                resource=f"care_request:{p.care_request_id}",
+                details=f"expected={p.amount_paise}, got={paid_amount_raw}, order_id={order_id}",
+                ip_address=request.client.host if request.client else "",
+            )
+            raise HTTPException(status_code=400, detail="Paid amount does not match order amount")
+
+    _apply_payment_transition(
+        db,
+        p,
+        new_status="paid" if event_status == "paid" else "failed",
+        gateway_payment_id=payment_id,
+        failure_reason=fail_reason,
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"ok": True, "status": p.status}
+
+
+@app.get("/patient/care-requests/{request_id}/receipt.pdf")
+def download_care_request_receipt_pdf(
+    request_id: int,
+    user: User = Depends(require_roles("patient", "family", "admin")),
+    db: Session = Depends(get_db),
+):
+    cr = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not cr:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    _authorize_care_request_payer(db, user, cr.patient_id)
+    p = (
+        db.query(ExtraCarePayment)
+        .filter(ExtraCarePayment.care_request_id == cr.id, ExtraCarePayment.status == "paid")
+        .order_by(ExtraCarePayment.id.desc())
+        .first()
+    )
+    if not p:
+        raise HTTPException(status_code=404, detail="No paid receipt found for this request")
+    pat = db.query(Patient).filter(Patient.id == cr.patient_id).first()
+    pat_user = db.query(User).filter(User.id == pat.patient_user_id).first() if pat and pat.patient_user_id else None
+    terms_txt, _ = _build_terms_summary(db)
+    pdf_bytes = generate_extra_care_receipt_pdf_bytes(
+        receipt_number=p.receipt_number,
+        patient_name=pat_user.full_name if pat_user else f"Patient #{cr.patient_id}",
+        care_request_id=cr.id,
+        staff_type=getattr(cr, "staff_type", "nursing") or "nursing",
+        care_type=cr.care_type,
+        start_date=cr.start_date,
+        start_time=getattr(cr, "start_time", "10:00 AM") or "10:00 AM",
+        duration_text=cr.duration_text,
+        amount_paise=p.amount_paise,
+        currency=p.currency,
+        gateway_payment_id=p.gateway_payment_id,
+        provider=p.provider,
+        paid_at_str=p.paid_at.strftime("%d %b %Y, %I:%M %p UTC") if p.paid_at else "",
+        terms_text=terms_txt,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="receipt-{p.receipt_number}.pdf"'},
+    )
+
+
+@app.get("/admin/payments")
+def admin_list_payments(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    rows = db.query(ExtraCarePayment).order_by(ExtraCarePayment.id.desc()).all()
+    out = []
+    for p in rows:
+        pat = db.query(Patient).filter(Patient.id == p.patient_id).first()
+        pat_user = db.query(User).filter(User.id == pat.patient_user_id).first() if pat and pat.patient_user_id else None
+        out.append({
+            **_serialize_payment(p),
+            "patient_name": pat_user.full_name if pat_user else f"Patient #{p.patient_id}",
+        })
+    return {"items": out}
 
 
 @app.post("/nurse/profile/consent")
@@ -12393,13 +14445,31 @@ def _nurse_thread_meta(db: Session, th: NurseThread, user: User) -> dict:
     other_id = th.nurse_b if th.nurse_a == user.id else th.nurse_a
     other_u = db.query(User).filter(User.id == other_id).first() if user.role.name == "nurse" else None
     other_prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == other_id).first() if user.role.name == "nurse" else None
-    cov_req = (
-        db.query(CoverRequest).filter(CoverRequest.id == th.cover_request_id).first()
-        if th.cover_request_id
-        else None
-    )
+    cov_req = None
+    if th.visit_id:
+        cov_req = (
+            db.query(CoverRequest)
+            .filter(
+                CoverRequest.visit_id == th.visit_id,
+                or_(
+                    and_(CoverRequest.from_nurse == th.nurse_a, CoverRequest.to_nurse == th.nurse_b),
+                    and_(CoverRequest.from_nurse == th.nurse_b, CoverRequest.to_nurse == th.nurse_a),
+                ),
+            )
+            .order_by(CoverRequest.id.desc())
+            .first()
+        )
+    if not cov_req and th.cover_request_id:
+        cov_req = db.query(CoverRequest).filter(CoverRequest.id == th.cover_request_id).first()
     cov_visit = (
         db.query(Visit).filter(Visit.id == th.visit_id).first()
+        if th.visit_id
+        else None
+    )
+    active_visit_pending = (
+        db.query(CoverRequest)
+        .filter(CoverRequest.visit_id == th.visit_id, CoverRequest.status == "PENDING")
+        .first()
         if th.visit_id
         else None
     )
@@ -12425,8 +14495,11 @@ def _nurse_thread_meta(db: Session, th: NurseThread, user: User) -> dict:
         and cov_visit
         and cov_visit.nurse_id == user.id
         and cov_visit.status not in ("COMPLETED", "CANCELLED")
-        and (not cov_req or cov_req.status not in ("PENDING", "ACCEPTED"))
+        and not active_visit_pending
     )
+    main_nid = (cov_visit.main_nurse_id or (cov_pat.assigned_nurse_id if cov_pat else None) or cov_visit.nurse_id) if cov_visit else None
+    cur_nid = cov_visit.nurse_id if cov_visit else None
+    cur_u = db.query(User).filter(User.id == cur_nid).first() if (cur_nid and user.role.name == "nurse") else None
     return {
         "id": th.id,
         "nurse_a": th.nurse_a,
@@ -12434,7 +14507,7 @@ def _nurse_thread_meta(db: Session, th: NurseThread, user: User) -> dict:
         "other_nurse_id": other_id if user.role.name == "nurse" else None,
         "other_nurse_name": (other_u.full_name if other_u else "Nurse") if user.role.name == "nurse" else None,
         "other_nurse_phone": (other_prof.work_phone if other_prof and other_prof.work_phone else None) if user.role.name == "nurse" else None,
-        "cover_request_id": th.cover_request_id,
+        "cover_request_id": cov_req.id if cov_req else th.cover_request_id,
         "cover_request_status": cov_req.status if cov_req else None,
         "cover_request_created_at": cov_req.created_at.isoformat() if cov_req and cov_req.created_at else None,
         "cover_request_expires_at": cov_req.expires_at.isoformat() if cov_req and cov_req.expires_at else None,
@@ -12444,8 +14517,13 @@ def _nurse_thread_meta(db: Session, th: NurseThread, user: User) -> dict:
         "cover_visit_duration_minutes": getattr(cov_visit, "duration_minutes", 60) if cov_visit else None,
         "cover_area": cov_area,
         "cover_care_type": care_types,
-        "is_incoming": bool(cov_req and cov_req.to_nurse == user.id),
+        "is_incoming": bool(cov_req and cov_req.to_nurse == user.id and cov_req.status == "PENDING"),
         "can_assign": can_assign,
+        "current_nurse_id": cur_nid if user.role.name == "nurse" else None,
+        "current_nurse_name": (cur_u.full_name if cur_u else None) if user.role.name == "nurse" else None,
+        "main_nurse_id": main_nid if user.role.name == "nurse" else None,
+        "is_other_main_nurse": bool(main_nid and other_id == main_nid) if user.role.name == "nurse" else False,
+        "is_back_with_main": bool(main_nid and cur_nid == main_nid) if user.role.name == "nurse" else False,
         "visit_id": th.visit_id,
         "created_at": th.created_at.isoformat(),
         "closed_at": th.closed_at.isoformat() if th.closed_at else None,
@@ -13606,3 +15684,318 @@ def admin_run_cleanup_engine(
 ):
     """Manually trigger the idempotent access cleanup and cover request expiry engine."""
     return run_access_cleanup_engine(db)
+
+
+# ---------------------------------------------------------------------------
+# Phase C: Broadcast Staff Requests, First-Accept-Wins, Admin Queue & Auto-Refund
+# ---------------------------------------------------------------------------
+
+
+class StaffOfferDeclineRequest(BaseModel):
+    reason: str = ""
+
+
+class ExtraCareMatchingConfigUpdate(BaseModel):
+    matching_deadline_hours: int = Field(..., ge=1, le=23)
+    reminder_after_minutes: int = Field(120, ge=1, le=720)
+    max_reminders: int = Field(2, ge=0, le=2)
+    service_areas: list[str] = Field(default_factory=lambda: ["Mumbai"])
+    arrive_distance_threshold_m: int = Field(300, ge=50, le=5000)
+
+
+@app.get("/staff/requests/open")
+def list_open_staff_requests(
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Staff-only (nursing & non_nursing): list open broadcast Extra Care requests with area & net earnings only."""
+    now = datetime.now(timezone.utc)
+    offers = (
+        db.query(StaffOffer)
+        .filter(StaffOffer.staff_id == user.id, StaffOffer.status == "open")
+        .order_by(StaffOffer.notified_at.desc())
+        .all()
+    )
+    out = []
+    marked_seen = False
+    for o in offers:
+        cr = db.query(CareRequest).filter(CareRequest.id == o.care_request_id).first()
+        if not cr or cr.status != "matching":
+            continue
+        if cr.matching_deadline_at and cr.matching_deadline_at <= now:
+            continue
+        if not o.seen_at:
+            o.seen_at = now
+            marked_seen = True
+        pat_loc = db.query(PatientLocation).filter(PatientLocation.patient_id == cr.patient_id).first()
+        area = pat_loc.label if (pat_loc and pat_loc.label) else "Service area"
+        out.append(
+            {
+                "offer_id": o.id,
+                "care_request_id": cr.id,
+                "status": o.status,
+                "staff_type": cr.staff_type,
+                "care_type": cr.care_type,
+                "start_date": cr.start_date,
+                "start_time": cr.start_time,
+                "duration_text": cr.duration_text,
+                "duration_value": cr.duration_value,
+                "duration_unit": cr.duration_unit,
+                "gender_preference": cr.gender_preference,
+                "area": area,
+                "staff_amount_paise": o.staff_amount_paise,
+                "currency": "INR",
+                "notified_at": o.notified_at.isoformat() if o.notified_at else None,
+            }
+        )
+    if marked_seen:
+        db.commit()
+    return out
+
+
+@app.post("/staff/requests/{request_id}/accept")
+def staff_accept_broadcast_request(
+    request_id: int,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    return accept_care_request_by_staff(
+        db,
+        request_id,
+        user,
+        _create_visits_for_care_request,
+        _get_or_create_patient_nurse_conversation,
+    )
+
+
+@app.post("/staff/requests/{request_id}/decline")
+def staff_decline_broadcast_request(
+    request_id: int,
+    body: StaffOfferDeclineRequest | None = None,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    return decline_care_request_by_staff(db, request_id, user, reason=body.reason if body else "")
+
+
+@app.post("/staff/care-requests/{request_id}/cancel")
+def staff_cancel_accepted_care_request(
+    request_id: int,
+    body: StaffOfferDeclineRequest | None = None,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    """Assigned staff cancels after accepting -> reopen broadcast matching, notify patient neutrally."""
+    cr = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not cr:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    if cr.assigned_nurse_id != user.id:
+        raise HTTPException(status_code=403, detail="You are not assigned to this request")
+    new_offers = handle_staff_cancel_after_accept(db, cr, user, reason=body.reason if body else "")
+    return {
+        "ok": True,
+        "care_request_id": cr.id,
+        "status": cr.status,
+        "broadcast_count": len(new_offers),
+    }
+
+
+@app.get("/admin/extra-care-matching-config")
+def admin_get_matching_config(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    cfg = get_matching_config(db)
+    db.commit()
+    return {
+        "matching_deadline_hours": cfg.matching_deadline_hours,
+        "reminder_after_minutes": cfg.reminder_after_minutes,
+        "max_reminders": cfg.max_reminders,
+        "service_areas": get_configured_service_areas(cfg),
+        "arrive_distance_threshold_m": int(getattr(cfg, "arrive_distance_threshold_m", 300) or 300),
+        "updated_at": cfg.updated_at.isoformat() if cfg.updated_at else None,
+    }
+
+
+@app.put("/admin/extra-care-matching-config")
+def admin_update_matching_config(
+    body: ExtraCareMatchingConfigUpdate,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    cfg = get_matching_config(db)
+    cfg.matching_deadline_hours = body.matching_deadline_hours
+    cfg.reminder_after_minutes = body.reminder_after_minutes
+    cfg.max_reminders = body.max_reminders
+    clean_areas = [a.strip() for a in body.service_areas if a.strip()] or ["Mumbai"]
+    cfg.service_areas_json = json.dumps(clean_areas)
+    cfg.arrive_distance_threshold_m = body.arrive_distance_threshold_m
+    cfg.updated_by = admin.id
+    db.commit()
+    db.refresh(cfg)
+    log_audit(
+        db,
+        action="extra_care_matching_config_updated",
+        user_id=admin.id,
+        resource="extra_care_matching_config",
+        details=f"deadline={cfg.matching_deadline_hours}h, rem={cfg.reminder_after_minutes}m, areas={clean_areas}",
+    )
+    return {
+        "matching_deadline_hours": cfg.matching_deadline_hours,
+        "reminder_after_minutes": cfg.reminder_after_minutes,
+        "max_reminders": cfg.max_reminders,
+        "service_areas": clean_areas,
+        "arrive_distance_threshold_m": cfg.arrive_distance_threshold_m,
+        "updated_at": cfg.updated_at.isoformat() if cfg.updated_at else None,
+    }
+
+
+class PushTokenRegisterBody(BaseModel):
+    token: str = Field(..., min_length=5, max_length=255)
+    platform: str = Field("unknown", max_length=24)
+    device_id: str = Field("", max_length=128)
+
+
+class PushTokenRemoveBody(BaseModel):
+    token: str | None = None
+    device_id: str | None = None
+
+
+@app.post("/staff/push-token")
+def register_staff_push_token(
+    body: PushTokenRegisterBody,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    tok = body.token.strip()
+    existing = (
+        db.query(DeviceToken)
+        .filter(DeviceToken.user_id == user.id, DeviceToken.token == tok)
+        .first()
+    )
+    if existing:
+        existing.platform = body.platform or existing.platform
+        existing.device_id = body.device_id or existing.device_id
+        existing.updated_at = datetime.now(timezone.utc)
+    else:
+        db.add(
+            DeviceToken(
+                user_id=user.id,
+                token=tok,
+                platform=body.platform or "unknown",
+                device_id=body.device_id or "",
+            )
+        )
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/staff/push-token")
+def remove_staff_push_token(
+    body: PushTokenRemoveBody | None = None,
+    user: User = Depends(require_roles("nurse")),
+    db: Session = Depends(get_db),
+):
+    q = db.query(DeviceToken).filter(DeviceToken.user_id == user.id)
+    if body and body.token:
+        q = q.filter(DeviceToken.token == body.token.strip())
+    elif body and body.device_id:
+        q = q.filter(DeviceToken.device_id == body.device_id.strip())
+    deleted = q.delete(synchronize_session=False)
+    db.commit()
+    return {"ok": True, "deleted": deleted}
+
+
+@app.get("/admin/extra-care-requests")
+def admin_list_extra_care_matching_requests(
+    status_filter: str | None = Query(default=None),
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    q = db.query(CareRequest).order_by(CareRequest.id.desc())
+    if status_filter:
+        q = q.filter(CareRequest.status == status_filter)
+    else:
+        q = q.filter(CareRequest.status.in_(("paid", "matching", "confirmed", "unmatched", "refunded", "ASSIGNED")))
+    rows = q.limit(100).all()
+    out = []
+    for cr in rows:
+        base = _serialize_care_request(db, cr, include_price=True)
+        patient_price_paise = getattr(cr, "price_total_paise", None) or ((cr.price_total or 0) * 100)
+        fee_pct, staff_amount_paise = compute_staff_amount_paise(db, cr.staff_type, patient_price_paise)
+        platform_fee_paise = (patient_price_paise - staff_amount_paise) if fee_pct is not None else None
+        offers = (
+            db.query(StaffOffer)
+            .filter(StaffOffer.care_request_id == cr.id)
+            .order_by(StaffOffer.notified_at.asc(), StaffOffer.id.asc())
+            .all()
+        )
+        staff_ids = list({o.staff_id for o in offers})
+        staff_map = (
+            {u.id: u.full_name for u in db.query(User).filter(User.id.in_(staff_ids)).all()}
+            if staff_ids
+            else {}
+        )
+        accepted_offer = next((o for o in offers if o.status == "accepted"), None)
+        pay = (
+            db.query(ExtraCarePayment)
+            .filter(ExtraCarePayment.care_request_id == cr.id)
+            .order_by(ExtraCarePayment.id.desc())
+            .first()
+        )
+        out.append(
+            {
+                **base,
+                "patient_price_paise": patient_price_paise,
+                "platform_fee_percent": fee_pct,
+                "platform_fee_paise": platform_fee_paise,
+                "staff_amount_paise": staff_amount_paise,
+                "gateway_refund_id": pay.gateway_refund_id if pay else "",
+                "notified_count": len(offers),
+                "seen_count": sum(1 for o in offers if o.seen_at is not None),
+                "accepted_by_name": staff_map.get(accepted_offer.staff_id) if accepted_offer else base.get("matched_staff_name"),
+                "accepted_at": accepted_offer.responded_at.isoformat() if (accepted_offer and accepted_offer.responded_at) else None,
+                "reminder_count": getattr(cr, "reminder_count", 0) or 0,
+                "offers": [
+                    {
+                        "id": o.id,
+                        "staff_id": o.staff_id,
+                        "staff_name": staff_map.get(o.staff_id, f"Staff #{o.staff_id}"),
+                        "status": o.status,
+                        "staff_amount_paise": o.staff_amount_paise,
+                        "notified_at": o.notified_at.isoformat() if o.notified_at else None,
+                        "seen_at": o.seen_at.isoformat() if o.seen_at else None,
+                        "responded_at": o.responded_at.isoformat() if o.responded_at else None,
+                        "decline_reason": o.decline_reason,
+                    }
+                    for o in offers
+                ],
+            }
+        )
+    return out
+
+
+@app.post("/admin/extra-care-requests/{request_id}/retry-matching")
+def admin_retry_matching(
+    request_id: int,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    cr = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not cr:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    if cr.status not in ("paid", "unmatched", "matching"):
+        raise HTTPException(status_code=400, detail=f"Cannot retry matching from status {cr.status}")
+    if cr.status == "unmatched":
+        cr.status = "matching"
+        db.flush()
+    created = broadcast_offers_for_care_request(db, cr, actor_user_id=admin.id)
+    return {"ok": True, "status": cr.status, "new_offers": len(created)}
+
+
+@app.post("/admin/extra-care-requests/run-sweep")
+def admin_run_matching_sweep(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    return run_extra_care_matching_sweep(db)

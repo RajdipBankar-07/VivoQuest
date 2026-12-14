@@ -19,7 +19,9 @@ import { StatusBar } from "expo-status-bar";
 import { AuthUser, clearSession, createOrGetNurseThread, fetchHealthAlerts, fetchMessages, fetchNotifications, fetchNurseMe, fetchNurseThreads, fetchNurseVisits, fetchNurseWipeLocal, fetchPatientMe, fetchSupportThreads, fetchVisits, loadSession, NursePatient, NurseVisit, setUnauthorizedHandler, Visit } from "./src/api";
 import { BottomNavigation, PatientTabKey } from "./src/components/BottomNavigation";
 import { NurseBottomNavigation, NurseTabKey } from "./src/components/NurseBottomNavigation";
+import { StaffBottomNavigation, StaffTabKey } from "./src/components/StaffBottomNavigation";
 import { API_BASE_URL } from "./src/config";
+import { registerForStaffPushToken, unregisterStaffPushToken } from "./src/notifications";
 import LoginScreen from "./src/screens/LoginScreen";
 import NotificationsScreen from "./src/screens/NotificationsScreen";
 import ReportDetailScreen from "./src/screens/ReportDetailScreen";
@@ -35,6 +37,9 @@ import NursePatientsScreen from "./src/screens/nurse/NursePatientsScreen";
 import NurseReportsScreen from "./src/screens/nurse/NurseReportsScreen";
 import NurseWorkPhoneGateScreen from "./src/screens/nurse/NurseWorkPhoneGateScreen";
 import TodaysVisitsScreen from "./src/screens/nurse/TodaysVisitsScreen";
+import StaffMyVisitsScreen from "./src/screens/staff/StaffMyVisitsScreen";
+import StaffProfileScreen from "./src/screens/staff/StaffProfileScreen";
+import StaffRequestsScreen from "./src/screens/staff/StaffRequestsScreen";
 import { ErrorState, LoadingState } from "./src/components/States";
 import { getNurseStr } from "./src/i18n";
 import { getActiveNursePatientIds, wipeInactivePatientCaches } from "./src/utils/nurseAccess";
@@ -126,7 +131,9 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [screen, setScreen] = useState<Screen>("home");
   const [nurseTab, setNurseTab] = useState<NurseTabKey>("today");
-  const [nurseSubScreen, setNurseSubScreen] = useState<null | "todays_visits" | "patient_overview" | "ask_cover">(null);
+  const [staffTab, setStaffTab] = useState<StaffTabKey>("requests");
+  const [staffType, setStaffType] = useState<"nursing" | "non_nursing">("nursing");
+  const [nurseSubScreen, setNurseSubScreen] = useState<null | "todays_visits" | "patient_overview" | "ask_cover" | "staff_requests">(null);
   const [askCoverVisit, setAskCoverVisit] = useState<NurseVisit | null>(null);
   const [pendingAdminChatPrefill, setPendingAdminChatPrefill] = useState<string | null>(null);
   const [selectedNursePatientId, setSelectedNursePatientId] = useState<number | null>(null);
@@ -200,19 +207,29 @@ export default function App() {
       return;
     }
     const cacheKey = `vq_nurse_profile_complete_${user.id}`;
+    const staffTypeCacheKey = `vq_staff_type_${user.id}`;
     setNurseGateChecking(true);
     setNurseGateError("");
     try {
       const me = await fetchNurseMe(token);
-      setNurseProfileComplete(Boolean(me.profile_complete));
+      const st = me.staff_type === "non_nursing" ? "non_nursing" : "nursing";
+      setStaffType(st);
+      setNurseProfileComplete(st === "non_nursing" ? true : Boolean(me.profile_complete));
       await AsyncStorage.setItem(cacheKey, me.profile_complete ? "1" : "0").catch(() => {});
+      await AsyncStorage.setItem(staffTypeCacheKey, st).catch(() => {});
     } catch {
-      const cached = await AsyncStorage.getItem(cacheKey).catch(() => null);
-      if (cached === "1") {
+      const cachedSt = await AsyncStorage.getItem(staffTypeCacheKey).catch(() => null);
+      if (cachedSt === "non_nursing") {
+        setStaffType("non_nursing");
         setNurseProfileComplete(true);
       } else {
-        setNurseProfileComplete(null);
-        setNurseGateError(getNurseStr(lang, "offlineGateNotice"));
+        const cached = await AsyncStorage.getItem(cacheKey).catch(() => null);
+        if (cached === "1") {
+          setNurseProfileComplete(true);
+        } else {
+          setNurseProfileComplete(null);
+          setNurseGateError(getNurseStr(lang, "offlineGateNotice"));
+        }
       }
     } finally {
       setNurseGateChecking(false);
@@ -222,9 +239,11 @@ export default function App() {
   useEffect(() => {
     if (token && user?.role === "nurse") {
       checkNurseProfileGate();
+      registerForStaffPushToken(token).catch(() => {});
     } else {
       setNurseProfileComplete(null);
       setNurseGateError("");
+      setStaffType("nursing");
     }
   }, [token, user?.role, checkNurseProfileGate]);
 
@@ -312,11 +331,16 @@ export default function App() {
   }, [token, user?.role]);
 
   async function handleLogout() {
+    if (token && user?.role === "nurse") {
+      await unregisterStaffPushToken(token).catch(() => {});
+    }
     await clearSession();
     setToken(null);
     setUser(null);
     setSelectedVisit(null);
     setNurseTab("today");
+    setStaffTab("requests");
+    setStaffType("nursing");
     setNurseSubScreen(null);
     setSelectedNursePatientId(null);
     setSelectedNursePatient(null);
@@ -404,24 +428,18 @@ export default function App() {
       );
     }
 
-    const isPatientHome =
-      ((patientTab === "home" || patientTab === "visits" || patientTab === "plan" || patientTab === "more") &&
-        !patientSub) ||
-      patientSub === "profile" ||
-      patientSub === "settings";
-
     return (
       <TextScaleContext.Provider value={textSize}>
       <SafeAreaView
         style={[
           styles.screen,
           {
-            paddingTop: isPatientHome ? 0 : safeTop,
-            backgroundColor: isPatientHome ? "#3F1FA8" : styles.screen.backgroundColor,
+            paddingTop: 0,
+            backgroundColor: "#3F1FA8",
           },
         ]}
       >
-        <StatusBar style={isPatientHome ? "light" : "dark"} />
+        <StatusBar style="light" />
         <View style={{ flex: 1 }}>
           {patientSub === "report_detail" && selectedVisit ? (
             <ReportDetailScreen
@@ -457,6 +475,7 @@ export default function App() {
               token={token}
               patientName={user.full_name}
               lang={lang}
+              topInset={safeTop}
               onBack={() => setPatientSub(null)}
             />
           ) : patientSub === "alerts" ? (
@@ -559,6 +578,9 @@ export default function App() {
               token={token}
               patientName={user.full_name}
               lang={lang}
+              topInset={safeTop}
+              unreadCount={unreadNotifs}
+              onOpenNotifications={() => setPatientSub("notifications")}
               onBack={() => setPatientSub(null)}
             />
           ) : patientSub === "store" ? (
@@ -618,6 +640,7 @@ export default function App() {
               token={token}
               patientName={user.full_name}
               lang={lang}
+              topInset={safeTop}
               onBack={() => setPatientSub(null)}
             />
           ) : patientSub === "extra_care" ? (
@@ -625,6 +648,7 @@ export default function App() {
               token={token}
               patientName={user.full_name}
               lang={lang}
+              topInset={safeTop}
               initialTab={extraCareTab}
               onBack={() => setPatientSub(null)}
             />
@@ -855,6 +879,92 @@ export default function App() {
     );
   }
 
+  if (staffType === "non_nursing") {
+    return (
+      <SafeAreaView
+        style={[
+          styles.screen,
+          {
+            backgroundColor: screen === "home" ? "#3F1FA8" : nurseTheme.colors.background,
+            paddingTop: screen === "home" ? 0 : safeTop,
+          },
+        ]}
+      >
+        <StatusBar style={screen === "home" ? "light" : "dark"} />
+        <View style={{ flex: 1 }}>
+          {screen === "notifications" && (
+            <NotificationsScreen
+              token={token}
+              isNurse
+              lang={lang}
+              onBack={() => setScreen("home")}
+            />
+          )}
+          {screen === "home" && staffTab === "requests" && (
+            <StaffRequestsScreen
+              token={token}
+              lang={lang}
+              isFocused={screen === "home" && staffTab === "requests"}
+              unreadNotifications={unreadNotifs}
+              onOpenNotifications={() => setScreen("notifications")}
+              onAccepted={() => {
+                setStaffTab("visits");
+              }}
+            />
+          )}
+          {screen === "home" && staffTab === "visits" && (
+            <StaffMyVisitsScreen
+              token={token}
+              lang={lang}
+              unreadNotifications={unreadNotifs}
+              onOpenNotifications={() => setScreen("notifications")}
+              onMessagePatient={(pid, pname) => {
+                setPendingNursePatientChat({ id: pid, name: pname } as NursePatient);
+                setStaffTab("msgs");
+              }}
+            />
+          )}
+          {screen === "home" && staffTab === "msgs" && (
+            <NurseMessagesScreen
+              token={token}
+              lang={lang}
+              initialPatient={pendingNursePatientChat}
+              onClearInitialPatient={() => setPendingNursePatientChat(null)}
+              unreadNotifs={unreadNotifs}
+              onOpenNotifications={() => setScreen("notifications")}
+              onUnreadNurseCountChange={setUnreadNurseMsgs}
+            />
+          )}
+          {screen === "home" && staffTab === "profile" && (
+            <StaffProfileScreen
+              token={token}
+              user={user}
+              lang={lang}
+              onChangeLang={(l) => {
+                setLang(l);
+                saveStoredLang(l).catch(() => {});
+              }}
+              onLogout={handleLogout}
+              unreadNotifications={unreadNotifs}
+              onOpenNotifications={() => setScreen("notifications")}
+            />
+          )}
+        </View>
+        {screen === "home" ? (
+          <StaffBottomNavigation
+            activeTab={staffTab}
+            onSelectTab={(tab) => {
+              setStaffTab(tab);
+              setScreen("home");
+            }}
+            lang={lang}
+            badges={unreadNurseMsgs > 0 ? { msgs: unreadNurseMsgs } : undefined}
+          />
+        ) : null}
+      </SafeAreaView>
+    );
+  }
+
   const showNurseBottomNav = screen === "home";
   const isNurseTab =
     screen === "home" &&
@@ -879,6 +989,20 @@ export default function App() {
     >
       <StatusBar style={isNurseTab ? "light" : "dark"} />
       <View style={{ flex: 1 }}>
+        {screen === "home" && nurseSubScreen === "staff_requests" && (
+          <StaffRequestsScreen
+            token={token}
+            lang={lang}
+            isFocused={screen === "home" && nurseSubScreen === "staff_requests"}
+            unreadNotifications={unreadNotifs}
+            onOpenNotifications={() => setScreen("notifications")}
+            onBack={() => setNurseSubScreen(null)}
+            onAccepted={() => {
+              setNurseSubScreen(null);
+              setNurseTab("today");
+            }}
+          />
+        )}
         {screen === "home" && nurseSubScreen === "ask_cover" && (
           <AskCoverNurseScreen
             token={token}
@@ -961,6 +1085,7 @@ export default function App() {
             onOpenPatientOverview={(pid) => openNursePatientOverview(pid)}
             onSeeAllVisits={() => setNurseSubScreen("todays_visits")}
             onOpenReports={() => setNurseTab("reports")}
+            onOpenRequests={() => setNurseSubScreen("staff_requests")}
             onOpenNotifications={() => setScreen("notifications")}
             onOpenNurseChat={handleOpenNurseChat}
           />

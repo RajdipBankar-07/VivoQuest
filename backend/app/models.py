@@ -120,6 +120,7 @@ class Visit(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
     plan_id: Mapped[int | None] = mapped_column(ForeignKey("care_plans.id"), nullable=True, index=True)
+    main_nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     visit_date: Mapped[str] = mapped_column(String(16), nullable=False)
     original_visit_date: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -134,6 +135,12 @@ class Visit(Base):
     charges_settled_note: Mapped[str] = mapped_column(Text, default="", nullable=False)
     care_encounter_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     care_episode_id: Mapped[int | None] = mapped_column(ForeignKey("care_episodes.id"), nullable=True, index=True)
+    care_request_id: Mapped[int | None] = mapped_column(ForeignKey("care_requests.id"), nullable=True, index=True)
+    staff_type: Mapped[str] = mapped_column(String(24), default="nursing", nullable=False)
+    price_total_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rate_snapshot_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    platform_fee_percent: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    staff_amount_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     duration_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     scheduled_start_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -446,7 +453,10 @@ class CareRequest(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
     care_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    staff_type: Mapped[str] = mapped_column(String(24), default="nursing", nullable=False)
+    gender_preference: Mapped[str] = mapped_column(String(24), default="", nullable=False)
     start_date: Mapped[str] = mapped_column(String(16), nullable=False)
+    start_time: Mapped[str] = mapped_column(String(16), default="10:00 AM", nullable=False)
     duration_text: Mapped[str] = mapped_column(String(128), nullable=False)
     duration_value: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     duration_unit: Mapped[str] = mapped_column(String(16), default="hours", nullable=False)
@@ -460,12 +470,21 @@ class CareRequest(Base):
     status: Mapped[str] = mapped_column(String(24), default="sent", nullable=False, index=True)
     price_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
     price_per_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    price_total_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rate_snapshot_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    terms_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    payment_status: Mapped[str] = mapped_column(String(24), default="none", nullable=False)
     price_offered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     price_reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     decline_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     confirmed_visit_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     assigned_nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    matching_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    matching_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reminder_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     admin_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
@@ -595,6 +614,18 @@ class NurseProfile(Base):
     education_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     certificates_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     weekly_availability_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    staff_type: Mapped[str] = mapped_column(String(24), default="nursing", nullable=False)
+    id_verification_status: Mapped[str] = mapped_column(String(24), default="UNVERIFIED", nullable=False)
+    id_verified_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    id_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    id_rejection_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    id_documents_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    payout_upi_id_enc: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    payout_upi_masked: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    payout_bank_account_enc: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    payout_bank_last4: Mapped[str] = mapped_column(String(8), default="", nullable=False)
+    payout_ifsc: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    payout_account_name: Mapped[str] = mapped_column(String(128), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -707,6 +738,16 @@ class VisitEvent(Base):
     arrived_client_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_client_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     arrived_offline: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    arrive_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    arrive_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    arrive_accuracy_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    arrive_distance_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    arrive_location_status: Mapped[str] = mapped_column(String(24), default="ok", nullable=False)
+    arrive_distance_flagged: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    finish_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    finish_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    finish_accuracy_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    finish_location_status: Mapped[str] = mapped_column(String(24), default="ok", nullable=False)
     nurse_overdue_reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     admin_overdue_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -892,3 +933,150 @@ class NurseAdminMessage(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PlatformFeeConfig(Base):
+    """Admin-managed platform fee percent per staff_type with effective-from history."""
+
+    __tablename__ = "platform_fee_configs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    staff_type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)  # nursing | non_nursing
+    fee_percent: Mapped[int] = mapped_column(Integer, nullable=False)
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class IdDocumentType(Base):
+    """Admin-editable list of allowed staff ID document types."""
+
+    __tablename__ = "id_document_types"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    code: Mapped[str] = mapped_column(String(48), unique=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(96), nullable=False)
+    requires_last4: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_optional: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ExtraCareRateCard(Base):
+    """Admin-managed rate card per staff_type with history (all money in paise)."""
+
+    __tablename__ = "extra_care_rate_cards"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    staff_type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)  # nursing | non_nursing
+    day_hourly_rate_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    night_hourly_rate_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    night_start_hour: Mapped[int] = mapped_column(Integer, default=22, nullable=False)
+    night_end_hour: Mapped[int] = mapped_column(Integer, default=6, nullable=False)
+    minimum_hours: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    flat_24h_rate_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class RefundPolicyTier(Base):
+    """Admin-editable cancellation & refund policy tiers (applied in Phase F; shown in Phase B terms)."""
+
+    __tablename__ = "refund_policy_tiers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    min_hours_before_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    refund_percent: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+    deduction_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    label: Mapped[str] = mapped_column(String(160), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ExtraCarePayment(Base):
+    """UPI payment record linked to a CareRequest."""
+
+    __tablename__ = "extra_care_payments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    care_request_id: Mapped[int] = mapped_column(ForeignKey("care_requests.id"), nullable=False, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    initiated_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    provider: Mapped[str] = mapped_column(String(24), default="mock", nullable=False)  # razorpay | mock
+    gateway_order_id: Mapped[str] = mapped_column(String(128), default="", nullable=False, index=True)
+    gateway_payment_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    upi_qr_payload: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    upi_intent_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False, index=True)  # pending | paid | failed | expired
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    failure_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    test_mode: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    receipt_number: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    gateway_refund_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    refund_amount_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    refund_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ExtraCareMatchingConfig(Base):
+    """Admin-configurable auto-matching timing, reminders, and service areas for paid Extra Care requests."""
+
+    __tablename__ = "extra_care_matching_configs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    matching_deadline_hours: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    reminder_after_minutes: Mapped[int] = mapped_column(Integer, default=120, nullable=False)
+    max_reminders: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    service_areas_json: Mapped[str] = mapped_column(Text, default='["Mumbai"]', nullable=False)
+    arrive_distance_threshold_m: Mapped[int] = mapped_column(Integer, default=300, nullable=False)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class StaffOffer(Base):
+    """Broadcast offer row per (care_request_id, staff_id) for a paid Extra Care request."""
+
+    __tablename__ = "staff_offers"
+    __table_args__ = (
+        UniqueConstraint("care_request_id", "staff_id", name="uq_staff_offer_req_staff"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    care_request_id: Mapped[int] = mapped_column(ForeignKey("care_requests.id"), nullable=False, index=True)
+    staff_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(24), default="open", nullable=False, index=True)  # open | accepted | declined | taken | expired | cancelled
+    staff_amount_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    notified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decline_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+
+
+class DeviceToken(Base):
+    """Registered Expo push tokens per user/device for fast staff notifications."""
+
+    __tablename__ = "device_tokens"
+    __table_args__ = (
+        UniqueConstraint("user_id", "token", name="uq_device_token_user_token"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    token: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    platform: Mapped[str] = mapped_column(String(24), default="unknown", nullable=False)
+    device_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+

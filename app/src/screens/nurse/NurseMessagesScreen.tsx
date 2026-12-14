@@ -151,6 +151,11 @@ export default function NurseMessagesScreen({
     coverCareType?: string[];
     isIncoming?: boolean;
     canAssign?: boolean;
+    currentNurseId?: number | null;
+    currentNurseName?: string | null;
+    mainNurseId?: number | null;
+    isOtherMainNurse?: boolean;
+    isBackWithMain?: boolean;
   } | null>(null);
   const [confirmAssignOpen, setConfirmAssignOpen] = useState(false);
   const [assignBusy, setAssignBusy] = useState(false);
@@ -352,6 +357,11 @@ export default function NurseMessagesScreen({
                 coverCareType: res.thread.cover_care_type ?? prev.coverCareType,
                 isIncoming: res.thread.is_incoming ?? prev.isIncoming,
                 canAssign: res.thread.can_assign ?? prev.canAssign,
+                currentNurseId: res.thread.current_nurse_id ?? prev.currentNurseId,
+                currentNurseName: res.thread.current_nurse_name ?? prev.currentNurseName,
+                mainNurseId: res.thread.main_nurse_id ?? prev.mainNurseId,
+                isOtherMainNurse: res.thread.is_other_main_nurse ?? prev.isOtherMainNurse,
+                isBackWithMain: res.thread.is_back_with_main ?? prev.isBackWithMain,
               }
             : prev
         );
@@ -952,7 +962,9 @@ export default function NurseMessagesScreen({
                 {areaStr} · {careTypesStr}
               </Text>
 
-              {selectedNurseThread.coverRequestId && requestSentLabel ? (
+              {selectedNurseThread.coverRequestId &&
+              requestSentLabel &&
+              !(selectedNurseThread.canAssign && coverSt === "ACCEPTED") ? (
                 <View style={{ marginTop: 4, gap: 2 }}>
                   <Text style={{ fontSize: 12.5, color: nurseTheme.colors.muted }}>
                     Request Sent: <Text style={{ fontWeight: "700", color: nurseTheme.colors.ink }}>{requestSentLabel}</Text>
@@ -1086,10 +1098,12 @@ export default function NurseMessagesScreen({
                     </TouchableOpacity>
                   </View>
                 </>
-              ) : coverSt === "ACCEPTED" ? (
+              ) : coverSt === "ACCEPTED" && !selectedNurseThread.canAssign ? (
                 <View style={{ backgroundColor: "#E6F6EC", borderRadius: 12, padding: 10, marginTop: 4 }}>
                   <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#14693A" }}>
-                    Accepted · {selectedNurseThread.otherNurseName} is covering this visit.
+                    {selectedNurseThread.isBackWithMain
+                      ? `Back with ${selectedNurseThread.currentNurseName || selectedNurseThread.otherNurseName}`
+                      : `${selectedNurseThread.currentNurseName || selectedNurseThread.otherNurseName} is now covering this visit.`}
                   </Text>
                 </View>
               ) : isTimerExpired ? (
@@ -1114,13 +1128,22 @@ export default function NurseMessagesScreen({
                       }}
                     >
                       <Text style={{ fontSize: 14.5, fontWeight: "700", color: "#FFFFFF" }}>
-                        Assign this visit to {selectedNurseThread.otherNurseName}
+                        {selectedNurseThread.isOtherMainNurse
+                          ? `Transfer back to ${selectedNurseThread.otherNurseName}`
+                          : `Transfer this visit to ${selectedNurseThread.otherNurseName}`}
                       </Text>
                     </TouchableOpacity>
                   ) : null}
                 </>
               ) : selectedNurseThread.canAssign ? (
                 <>
+                  {coverSt === "DECLINED" ? (
+                    <View style={{ backgroundColor: "#F1F5F9", borderRadius: 12, padding: 10, marginTop: 4 }}>
+                      <Text style={{ fontSize: 13, fontWeight: "700", color: "#475569" }}>
+                        Request declined.
+                      </Text>
+                    </View>
+                  ) : null}
                   <TouchableOpacity
                     disabled={assignBusy}
                     onPress={() => setConfirmAssignOpen(true)}
@@ -1135,7 +1158,9 @@ export default function NurseMessagesScreen({
                     }}
                   >
                     <Text style={{ fontSize: 15, fontWeight: "700", color: "#FFFFFF" }}>
-                      Assign this visit to {selectedNurseThread.otherNurseName}
+                      {selectedNurseThread.isOtherMainNurse
+                        ? `Transfer back to ${selectedNurseThread.otherNurseName}`
+                        : `Transfer this visit to ${selectedNurseThread.otherNurseName}`}
                     </Text>
                   </TouchableOpacity>
                   <Text style={{ fontSize: 12, color: nurseTheme.colors.muted, textAlign: "center" }}>
@@ -1155,7 +1180,11 @@ export default function NurseMessagesScreen({
 
         <ConfirmDialog
           visible={confirmAssignOpen}
-          title={`Assign visit to ${selectedNurseThread.otherNurseName}?`}
+          title={
+            selectedNurseThread.isOtherMainNurse
+              ? `Transfer back to ${selectedNurseThread.otherNurseName}?`
+              : `Transfer this visit to ${selectedNurseThread.otherNurseName}?`
+          }
           message="She will have 1 hour to accept. The admin is informed."
           confirmLabel="Send request"
           busy={assignBusy}

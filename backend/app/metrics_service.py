@@ -505,7 +505,7 @@ def build_trends_metrics(
     patient: Patient,
     completed_reports: list[dict],
 ) -> list[dict]:
-    """Build HealthMetricItem[] for /patients/{id}/trends so My Plan > Health uses the exact same metrics & ranges."""
+    """Build HealthMetricItem[] for /patients/{id}/trends including all metrics from any visit."""
     if not completed_reports:
         return []
     curr_rep = completed_reports[-1]
@@ -515,25 +515,68 @@ def build_trends_metrics(
     _, template_fields = get_combined_fields_for_patient(db, patient)
     readings_by_report = [extract_report_readings(rep, template_fields) for rep in completed_reports]
 
+    eval_by_key = {item["key"]: item for item in latest_eval}
+    ordered_keys = [item["key"] for item in latest_eval]
+    seen_keys = set(ordered_keys)
+
+    # Also include any reading keys present only in earlier reports (generic fallback if no definition)
+    fallback_meta: dict[str, dict] = {}
+    for rmap in readings_by_report:
+        for k, r in rmap.items():
+            if k in seen_keys or r.get("ad_hoc_skip"):
+                continue
+            seen_keys.add(k)
+            ordered_keys.append(k)
+            fallback_meta[k] = r
+
+    thresholds = ensure_default_thresholds(db)
     metrics: list[dict] = []
-    for item in latest_eval:
-        key = item["key"]
+    for key in ordered_keys:
+        item = eval_by_key.get(key)
+        if item is None:
+            fb = fallback_meta[key]
+            mtype = fb.get("type", "single")
+            unit = fb.get("unit", "")
+            n_min, n_max, s_min, s_max = _resolve_default_range(key, unit, thresholds)
+            item = {
+                "key": key,
+                "label": fb.get("label") or key.replace("_", " ").title(),
+                "unit": unit,
+                "type": mtype,
+                "normalMin": n_min,
+                "normalMax": n_max,
+                "secondaryNormalMin": s_min,
+                "secondaryNormalMax": s_max,
+                "scaleMax": fb.get("scaleMax"),
+                "pairLabels": ["Systolic (upper number)", "Diastolic (lower number)"] if key == "bp" else None,
+                "out_of_range": False,
+                "status": "no_range" if (n_min is None and n_max is None) else "normal",
+                "status_label": "Normal range: set by your care team" if (n_min is None and n_max is None) else "In normal range",
+                "measured_this_visit": False,
+            }
+
         series: list[dict] = []
         for rep, rmap in zip(completed_reports, readings_by_report):
             r = rmap.get(key)
             if not r:
                 continue
+            rec_at = rep.get("recorded_at")
             if item["type"] == "pair":
                 series.append({
                     "value": r.get("num"),
                     "secondaryValue": r.get("secondary_num"),
                     "date": rep["visit_date"],
+                    **({"recorded_at": rec_at} if rec_at else {}),
                 })
             else:
                 series.append({
                     "value": r.get("num") if r.get("num") is not None else r.get("display"),
                     "date": rep["visit_date"],
+                    **({"recorded_at": rec_at} if rec_at else {}),
                 })
+
+        if not series and not item.get("measured_this_visit"):
+            continue
 
         metrics.append({
             "key": key,

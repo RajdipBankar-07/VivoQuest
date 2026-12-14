@@ -989,3 +989,100 @@ def build_visit_report_pdf(
         ),
     )
     return buf.getvalue()
+
+
+def generate_extra_care_receipt_pdf_bytes(
+    *,
+    receipt_number: str,
+    patient_name: str,
+    care_request_id: int,
+    staff_type: str,
+    care_type: str,
+    start_date: str,
+    start_time: str,
+    duration_text: str,
+    amount_paise: int,
+    currency: str,
+    gateway_payment_id: str,
+    provider: str,
+    paid_at_str: str,
+    terms_text: str = "",
+) -> bytes:
+    """Build a VivoQuest Extra Care UPI Payment Receipt PDF."""
+    from io import BytesIO
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import SimpleDocTemplate
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=40,
+        rightMargin=40,
+        topMargin=40,
+        bottomMargin=40,
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "VQReceiptTitle",
+        parent=styles["Heading1"],
+        fontSize=18,
+        textColor=colors.HexColor("#3F1FA8"),
+        spaceAfter=4,
+    )
+    sub_style = ParagraphStyle(
+        "VQReceiptSub",
+        parent=styles["Normal"],
+        fontSize=10,
+        textColor=colors.HexColor("#5B5478"),
+        spaceAfter=14,
+    )
+    body_style = ParagraphStyle(
+        "VQReceiptBody",
+        parent=styles["Normal"],
+        fontSize=9.5,
+        textColor=colors.HexColor("#1E1540"),
+        leading=14,
+    )
+
+    rupees = amount_paise / 100.0
+    rows = [
+        ["Receipt Number", receipt_number or f"VQ-EC-{care_request_id}"],
+        ["Care Request ID", f"#{care_request_id}"],
+        ["Patient", patient_name],
+        ["Staff Type", "Non-nursing Care Attendant" if staff_type == "non_nursing" else "Nursing Staff"],
+        ["Care Type", care_type],
+        ["Schedule", f"{start_date} · {start_time} ({duration_text})"],
+        ["Payment Status", "PAID"],
+        ["Amount Paid", f"{currency} {rupees:,.2f}"],
+        ["Payment Provider", provider.upper()],
+        ["Gateway Reference", gateway_payment_id or "—"],
+        ["Paid At", paid_at_str],
+    ]
+    tbl = Table(rows, colWidths=[160, 340])
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F5F2FF")),
+                ("TEXTCOLOR", (0, 0), (0, -1), colors.HexColor("#3F1FA8")),
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("FONTNAME", (1, 0), (1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 10),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#E5DEFF")),
+                ("PADDING", (0, 0), (-1, -1), 8),
+            ]
+        )
+    )
+
+    story = [
+        Paragraph("VivoQuest Home Care — Payment Receipt", title_style),
+        Paragraph("Official payment confirmation for your Extra Care booking.", sub_style),
+        tbl,
+        Spacer(1, 16),
+    ]
+    if terms_text:
+        story.append(Paragraph("<b>Accepted Terms &amp; Cancellation Policy:</b>", body_style))
+        story.append(Spacer(1, 4))
+        story.append(Paragraph(terms_text.replace("\n", "<br/>"), body_style))
+
+    doc.build(story)
+    return buf.getvalue()

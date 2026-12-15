@@ -19,7 +19,7 @@ function detectHost(): string | null {
   return null;
 }
 
-const FALLBACK_HOST = "10.191.11.41";
+const FALLBACK_HOST = "10.71.133.41";
 const HOST = detectHost() || FALLBACK_HOST;
 
 export const API_BASE_URL = `http://${HOST}:8000`;

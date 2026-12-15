@@ -20,16 +20,18 @@ import {
   WifiOff,
 } from "lucide-react-native";
 import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, Rect, Stop } from "react-native-svg";
-import { fetchNurseReports, fetchNurseVisits, NurseVisit } from "../api";
+import { acceptVisit, fetchNurseReports, fetchNurseVisits, NurseVisit } from "../api";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { formatShortTime } from "../components/nurse/NurseSyncPill";
 import { IncomingCoverRequestsCard } from "../components/nurse/IncomingCoverRequestsCard";
 import { NurseTopBar } from "../components/nurse/NurseTopBar";
+import { ProposeTimeSheet } from "../components/nurse/ProposeTimeSheet";
 import { AppLang, getNurseStr } from "../i18n";
 import { useNurseConnectivity } from "../storage/nurseOffline";
 import { getNurseFont, nurseTheme } from "../theme";
 import { formatFriendlyDate } from "../utils/dateFormat";
-import { isVisitConfirmedForNurse } from "../utils/visitStatus";
+import { getRescheduleStatusText, isVisitConfirmedForNurse } from "../utils/visitStatus";
 import {
   getActiveNursePatientIds,
   getNurseDisplayFirstName,
@@ -198,6 +200,9 @@ export default function TodayScreen({
   const [error, setError] = useState("");
   const [heroSize, setHeroSize] = useState({ width: 0, height: 0 });
   const [visitsSectionY, setVisitsSectionY] = useState(0);
+  const [proposeVisit, setProposeVisit] = useState<NurseVisit | null>(null);
+  const [confirmUnconfirmedVisit, setConfirmUnconfirmedVisit] = useState<NurseVisit | null>(null);
+  const [acceptBusyId, setAcceptBusyId] = useState<number | null>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const { isOnline, pendingCount, refreshPending } = useNurseConnectivity(token);
 
@@ -370,10 +375,32 @@ export default function TodayScreen({
             <>
               <View style={styles.nextCardTopRow}>
                 <Text style={styles.nextCardEyebrow}>NEXT VISIT · TODAY</Text>
-                <View style={styles.nextTimeChip}>
-                  <Text style={styles.nextTimeChipText}>
-                    {formatShortTime(nextTodayVisit.visit_time)}
-                  </Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <View
+                    style={{
+                      backgroundColor: isVisitConfirmedForNurse(nextTodayVisit) ? "#E6F6EC" : "#FEF3C7",
+                      borderRadius: 999,
+                      paddingHorizontal: 9,
+                      paddingVertical: 3,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: "700",
+                        color: isVisitConfirmedForNurse(nextTodayVisit) ? "#14693A" : "#92400E",
+                      }}
+                    >
+                      {isVisitConfirmedForNurse(nextTodayVisit)
+                        ? "Patient confirmed"
+                        : getRescheduleStatusText(nextTodayVisit, "nurse")}
+                    </Text>
+                  </View>
+                  <View style={styles.nextTimeChip}>
+                    <Text style={styles.nextTimeChipText}>
+                      {formatShortTime(nextTodayVisit.visit_time)}
+                    </Text>
+                  </View>
                 </View>
               </View>
 
@@ -390,10 +417,23 @@ export default function TodayScreen({
                 </Text>
               </View>
 
+              {!nextTodayVisit.patient_accepted ? (
+                <View style={{ backgroundColor: "#FEF3C7", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, marginTop: 10 }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#92400E" }}>
+                    Patient has not confirmed yet
+                  </Text>
+                </View>
+              ) : null}
+
               <TouchableOpacity
-                onPress={() =>
-                  onStartReport ? onStartReport(nextTodayVisit) : onSelectVisit(nextTodayVisit)
-                }
+                onPress={() => {
+                  if (!nextTodayVisit.patient_accepted) {
+                    setConfirmUnconfirmedVisit(nextTodayVisit);
+                    return;
+                  }
+                  if (onStartReport) onStartReport(nextTodayVisit);
+                  else onSelectVisit(nextTodayVisit);
+                }}
                 style={styles.primaryActionBtn}
                 activeOpacity={0.85}
               >
@@ -470,6 +510,98 @@ export default function TodayScreen({
               onAccepted={() => load(true)}
               onOpenNurseChat={onOpenNurseChat}
             />
+
+        {visits
+          .filter(
+            (v) =>
+              ((v.status || "").toUpperCase() === "PROPOSED" ||
+                (v.status || "").toUpperCase() === "PATIENT_ACCEPTED") &&
+              (v.proposed_by_role === "patient" || (v.patient_accepted && !v.nurse_accepted))
+          )
+              .map((pv) => (
+                <View
+                  key={`prop-${pv.id}`}
+                  style={{
+                    backgroundColor: "#FFFFFF",
+                    borderRadius: 20,
+                    padding: 16,
+                    borderWidth: 1.5,
+                    borderColor: "#F59E0B",
+                    marginBottom: 12,
+                    gap: 6,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                    <Text style={{ fontSize: 13, fontWeight: "800", color: "#92400E" }}>
+                      Patient proposed a new time
+                    </Text>
+                    <View style={{ backgroundColor: "#FEF3C7", borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 }}>
+                      <Text style={{ fontSize: 11.5, fontWeight: "700", color: "#92400E" }}>
+                        {getRescheduleStatusText(pv, "nurse")}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={{ fontSize: 15.5, fontWeight: "800", color: "#1E1540" }}>
+                    {pv.patient_name}
+                  </Text>
+                  {pv.previous_visit_date || pv.previous_visit_time ? (
+                    <Text style={{ fontSize: 12.5, color: "#5B5478" }}>
+                      Old time: {formatFriendlyDate(pv.previous_visit_date || pv.visit_date, lang)} · {pv.previous_visit_time || ""}
+                    </Text>
+                  ) : null}
+                  <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#3F1FA8" }}>
+                    New time: {formatFriendlyDate(pv.visit_date, lang)} · {pv.visit_time}
+                  </Text>
+                  {pv.change_reason ? (
+                    <Text style={{ fontSize: 12.5, color: "#5B5478" }}>Reason: {pv.change_reason}</Text>
+                  ) : null}
+                  <View style={{ flexDirection: "row", gap: 10, marginTop: 6 }}>
+                    <TouchableOpacity
+                      disabled={acceptBusyId === pv.id}
+                      onPress={async () => {
+                        setAcceptBusyId(pv.id);
+                        try {
+                          await acceptVisit(token, pv.id, pv.proposal_version);
+                          load(true);
+                        } catch (e: unknown) {
+                          setError(e instanceof Error ? e.message : "Could not accept proposal");
+                        } finally {
+                          setAcceptBusyId(null);
+                        }
+                      }}
+                      style={{
+                        flex: 1,
+                        minHeight: 44,
+                        borderRadius: 14,
+                        backgroundColor: "#5B33D6",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        opacity: acceptBusyId === pv.id ? 0.6 : 1,
+                      }}
+                    >
+                      <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>
+                        {acceptBusyId === pv.id ? "Accepting..." : "Accept"}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => setProposeVisit(pv)}
+                      style={{
+                        flex: 1.2,
+                        minHeight: 44,
+                        borderRadius: 14,
+                        backgroundColor: "#EDE7FF",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        paddingHorizontal: 8,
+                      }}
+                    >
+                      <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#5B33D6" }}>
+                        Propose another time
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ))}
 
             {/* ONE Row of THREE Equal Summary Tiles */}
             <View style={styles.summaryRow}>
@@ -754,6 +886,33 @@ export default function TodayScreen({
         )}
       </View>
     </ScrollView>
+    {proposeVisit ? (
+      <ProposeTimeSheet
+        visible
+        token={token}
+        visit={proposeVisit}
+        lang={lang}
+        onClose={() => setProposeVisit(null)}
+        onProposed={() => {
+          setProposeVisit(null);
+          load(true);
+        }}
+      />
+    ) : null}
+    <ConfirmDialog
+      visible={confirmUnconfirmedVisit !== null}
+      title="Patient has not confirmed yet"
+      message="The patient has not confirmed this visit time yet. Are you sure you want to start?"
+      confirmLabel="Start anyway"
+      onCancel={() => setConfirmUnconfirmedVisit(null)}
+      onConfirm={() => {
+        const target = confirmUnconfirmedVisit;
+        setConfirmUnconfirmedVisit(null);
+        if (!target) return;
+        if (onStartReport) onStartReport(target);
+        else onSelectVisit(target);
+      }}
+    />
     </View>
   );
 }

@@ -50,7 +50,7 @@ import {
   NursePatientStatusKey,
   sortClassifiedPatients,
 } from "../../utils/nursePatientsHelper";
-import { isVisitConfirmedForNurse } from "../../utils/visitStatus";
+import { getRescheduleStatusText, isVisitConfirmedForNurse } from "../../utils/visitStatus";
 
 function getStatusBadgeStyle(status: NursePatientStatusKey): {
   bg: string;
@@ -719,7 +719,7 @@ export default function NursePatientsScreen({
                                   color: confirmed ? "#14693A" : "#92400E",
                                 }}
                               >
-                                {confirmed ? "Confirmed" : "Waiting for patient"}
+                                {getRescheduleStatusText(uv, "nurse")}
                               </Text>
                             </View>
                           </View>

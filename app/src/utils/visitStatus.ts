@@ -44,6 +44,26 @@ export function getPatientStatusLabel(cs: CanonicalVisitStatus): "Confirmed" | "
   return "Pending";
 }
 
+export function getRescheduleStatusText(
+  v: Pick<Visit, "status" | "canonical_status" | "nurse_accepted" | "patient_accepted" | "proposed_by_role">,
+  viewerRole: "patient" | "nurse"
+): string {
+  const st = (v.status || "").toUpperCase().trim();
+  if (st === "COMPLETED") return "Completed";
+  if (st === "CANCELLED") return "Cancelled";
+  if (st === "CONFIRMED" || (Boolean(v.nurse_accepted) && Boolean(v.patient_accepted))) {
+    return "Confirmed";
+  }
+  const by = (v.proposed_by_role || "").toLowerCase().trim();
+  if (by === "nurse" || (Boolean(v.nurse_accepted) && !Boolean(v.patient_accepted))) {
+    return viewerRole === "patient" ? "Waiting for your reply" : "Waiting for patient";
+  }
+  if (by === "patient" || (Boolean(v.patient_accepted) && !Boolean(v.nurse_accepted))) {
+    return viewerRole === "patient" ? "Waiting for nurse" : "Waiting for your reply";
+  }
+  return viewerRole === "patient" ? "Waiting for nurse" : "Waiting for your reply";
+}
+
 export function parseVisitTimeMinutesShared(timeStr: string | null | undefined): number {
   const s = String(timeStr || "").trim().toUpperCase();
   const m = s.match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/);

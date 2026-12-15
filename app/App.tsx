@@ -244,6 +244,9 @@ export default function App() {
       setNurseProfileComplete(null);
       setNurseGateError("");
       setStaffType("nursing");
+      if (token && user?.role === "patient") {
+        registerForStaffPushToken(token).catch(() => {});
+      }
     }
   }, [token, user?.role, checkNurseProfileGate]);
 
@@ -331,7 +334,7 @@ export default function App() {
   }, [token, user?.role]);
 
   async function handleLogout() {
-    if (token && user?.role === "nurse") {
+    if (token && (user?.role === "nurse" || user?.role === "patient")) {
       await unregisterStaffPushToken(token).catch(() => {});
     }
     await clearSession();
@@ -522,6 +525,19 @@ export default function App() {
                     setChargesVisitId(null);
                     setPatientSub("charges");
                   }
+                } else if (tab === "visits" && visitId) {
+                  setPatientSub(null);
+                  fetchVisits(token)
+                    .then((vs) => {
+                      const match = vs.find((v) => v.id === visitId);
+                      if (match) {
+                        setSelectedVisit(match);
+                        setPatientSub("visit_detail");
+                      } else {
+                        selectPatientTab("visits");
+                      }
+                    })
+                    .catch(() => selectPatientTab("visits"));
                 } else {
                   setPatientSub(null);
                   selectPatientTab(tab);

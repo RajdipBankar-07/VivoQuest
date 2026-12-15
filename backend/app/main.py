@@ -330,6 +330,12 @@ def _ensure_patient_columns() -> None:
         ("visit_events", "finish_lng", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS finish_lng DOUBLE PRECISION"),
         ("visit_events", "finish_accuracy_m", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS finish_accuracy_m DOUBLE PRECISION"),
         ("visit_events", "finish_location_status", "ALTER TABLE visit_events ADD COLUMN IF NOT EXISTS finish_location_status VARCHAR(24) NOT NULL DEFAULT 'ok'"),
+        ("visits", "proposed_by_role", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS proposed_by_role VARCHAR(16)"),
+        ("visits", "previous_visit_date", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS previous_visit_date VARCHAR(16)"),
+        ("visits", "previous_visit_time", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS previous_visit_time VARCHAR(16)"),
+        ("visits", "proposal_version", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS proposal_version INTEGER NOT NULL DEFAULT 0"),
+        ("extra_care_payments", "qr_id", "ALTER TABLE extra_care_payments ADD COLUMN IF NOT EXISTS qr_id VARCHAR(128) NOT NULL DEFAULT ''"),
+        ("extra_care_payments", "qr_image_url", "ALTER TABLE extra_care_payments ADD COLUMN IF NOT EXISTS qr_image_url TEXT NOT NULL DEFAULT ''"),
     ]
     with engine.begin() as conn:
         existing_cols = {
@@ -571,6 +577,7 @@ async def lifespan(_app: FastAPI):
     _ensure_patient_columns()
     db = SessionLocal()
     try:
+        _merge_duplicate_nurse_threads(db)
         seed_roles_and_admin(db, hash_password)
         seed_care_templates(db)
         _seed_extra_test_catalog(db)
@@ -1899,6 +1906,10 @@ def _serialize_visit(db: Session, v: Visit, include_pricing: bool = True, includ
         "nurse_accepted": v.nurse_accepted,
         "patient_accepted": v.patient_accepted,
         "change_reason": v.change_reason,
+        "proposed_by_role": getattr(v, "proposed_by_role", None),
+        "previous_visit_date": getattr(v, "previous_visit_date", None),
+        "previous_visit_time": getattr(v, "previous_visit_time", None),
+        "proposal_version": int(getattr(v, "proposal_version", 0) or 0),
         "arrived_at": arrived_iso,
         "finished_at": finished_iso,
         "actual_duration_minutes": actual_dur,
@@ -2712,14 +2723,19 @@ def _check_visit_actor(db: Session, visit: Visit, user: User) -> Patient:
     return patient
 
 
+class AcceptVisitBody(BaseModel):
+    proposal_version: int | None = None
+
+
 @app.post("/visits/{visit_id}/accept")
 def accept_visit(
     visit_id: int,
     request: Request,
+    body: AcceptVisitBody | None = None,
     user: User = Depends(require_roles("nurse", "patient")),
     db: Session = Depends(get_db),
 ):
-    """Nurse or patient accepts the proposed visit date/time (idempotent)."""
+    """Nurse or patient accepts the proposed visit date/time (idempotent, latest proposal only)."""
     visit = db.query(Visit).filter(Visit.id == visit_id).with_for_update().first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
@@ -2732,6 +2748,11 @@ def accept_visit(
         )
     if visit.status == "UNASSIGNED":
         raise HTTPException(status_code=400, detail="Cannot accept visit in status UNASSIGNED")
+    if body and body.proposal_version is not None and int(getattr(visit, "proposal_version", 0) or 0) != body.proposal_version:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A newer time proposal exists. Please review the latest proposal.",
+        )
 
     if user.role.name == "nurse" and visit.nurse_accepted:
         return _serialize_visit(db, visit)
@@ -2774,6 +2795,7 @@ def accept_visit(
 
     if visit.nurse_accepted and visit.patient_accepted:
         visit.status = "CONFIRMED"
+        visit.proposed_by_role = None
         try:
             _dt = datetime.strptime(visit.visit_date[:10], "%Y-%m-%d")
             _friendly_date = f"{_dt.strftime('%a')} {_dt.day} {_dt.strftime('%b')}"
@@ -2788,12 +2810,26 @@ def accept_visit(
             _notify(
                 db,
                 visit.nurse_id,
-                f"Patient {_pat_name} accepted the visit on {_friendly_date} · {visit.visit_time}",
+                f"Visit #{visit.id}: Patient {_pat_name} confirmed {_friendly_date} · {visit.visit_time}.",
             )
-            _notify(db, patient.patient_user_id, f"Visit on {_friendly_date} · {visit.visit_time} is CONFIRMED.")
+            send_push_to_user(
+                db,
+                visit.nurse_id,
+                "Visit Confirmed",
+                f"Patient {_pat_name} confirmed {_friendly_date} · {visit.visit_time}.",
+                data={"type": "visit_confirmed", "visit_id": visit.id},
+            )
+            _notify(db, patient.patient_user_id, f"Visit #{visit.id} on {_friendly_date} · {visit.visit_time} is Confirmed.")
         else:
-            _notify(db, visit.nurse_id, f"Visit on {_friendly_date} · {visit.visit_time} is CONFIRMED.")
-            _notify(db, patient.patient_user_id, f"Visit on {_friendly_date} · {visit.visit_time} is CONFIRMED.")
+            _notify(db, visit.nurse_id, f"Visit #{visit.id} on {_friendly_date} · {visit.visit_time} is Confirmed.")
+            _notify(db, patient.patient_user_id, f"Visit #{visit.id} on {_friendly_date} · {visit.visit_time} is Confirmed.")
+            send_push_to_user(
+                db,
+                patient.patient_user_id,
+                "Visit Confirmed",
+                f"Your visit on {_friendly_date} · {visit.visit_time} is Confirmed.",
+                data={"type": "visit_confirmed", "visit_id": visit.id},
+            )
     else:
         visit.status = "NURSE_ACCEPTED" if user.role.name == "nurse" else "PATIENT_ACCEPTED"
         _notify(db, other_user_id, f"{user.role.name.title()} accepted visit on {visit.visit_date} at {visit.visit_time}.")
@@ -2898,22 +2934,46 @@ def propose_visit_time(
 
     if new_date != visit.visit_date and not getattr(visit, "original_visit_date", None):
         visit.original_visit_date = visit.visit_date
+    visit.previous_visit_date = visit.visit_date
+    visit.previous_visit_time = visit.visit_time
     visit.visit_date = new_date
     visit.visit_time = new_time
     visit.scheduled_start_utc = s_utc
     visit.scheduled_end_utc = e_buf_utc
     visit.change_reason = new_reason
-    visit.nurse_accepted = False
-    visit.patient_accepted = False
+    visit.proposed_by_role = user.role.name
+    visit.proposal_version = int(getattr(visit, "proposal_version", 0) or 0) + 1
+    visit.nurse_accepted = user.role.name == "nurse"
+    visit.patient_accepted = user.role.name == "patient"
     visit.status = "PROPOSED"
     visit.updated_at = datetime.now(timezone.utc)
 
     other_user_id = patient.patient_user_id if user.role.name == "nurse" else visit.nurse_id
-    _notify(
-        db,
-        other_user_id,
-        f"{user.role.name.title()} proposed new time {visit.visit_date} {visit.visit_time} ({visit.change_reason}).",
-    )
+    try:
+        _pdt = datetime.strptime(visit.visit_date[:10], "%Y-%m-%d")
+        _p_friendly = f"{_pdt.strftime('%a')} {_pdt.day} {_pdt.strftime('%b')}"
+    except ValueError:
+        _p_friendly = visit.visit_date
+    if user.role.name == "nurse":
+        _n_msg = f"Visit #{visit.id}: {user.full_name} proposed a new time {_p_friendly} · {visit.visit_time} ({visit.change_reason}). Please confirm."
+        _notify(db, other_user_id, _n_msg)
+        send_push_to_user(
+            db,
+            other_user_id,
+            "New visit time proposed",
+            _n_msg,
+            data={"type": "visit_reschedule", "visit_id": visit.id},
+        )
+    else:
+        _p_msg = f"Visit #{visit.id}: Patient proposed a new time {_p_friendly} · {visit.visit_time} ({visit.change_reason}). Please confirm."
+        _notify(db, other_user_id, _p_msg)
+        send_push_to_user(
+            db,
+            other_user_id,
+            "Patient proposed a new visit time",
+            _p_msg,
+            data={"type": "visit_reschedule", "visit_id": visit.id},
+        )
     if user.role.name == "nurse":
         notify_admins(
             db,
@@ -4424,13 +4484,33 @@ def get_visit_report_pdf(
     if user.role.name in ("patient", "family") and report.patient_hidden_at is not None:
         raise HTTPException(status_code=404, detail="Visit report not found")
 
+    snap = {}
+    try:
+        snap = json.loads(report.report_json or "{}")
+    except json.JSONDecodeError:
+        snap = {}
     try:
         payload = _build_report_from_care(db, visit, patient, report)
     except httpx.HTTPError:
-        raise HTTPException(
-            status_code=502,
-            detail="The medical report PDF could not be generated because clinical records are temporarily unavailable. Please try again.",
-        )
+        if not snap:
+            raise HTTPException(
+                status_code=502,
+                detail="The medical report PDF could not be generated because clinical records are temporarily unavailable. Please try again.",
+            )
+        nurse = db.query(User).filter(User.id == visit.nurse_id).first() if visit.nurse_id else None
+        photo_ids = json.loads(report.care_photo_ids or "[]")
+        payload = {
+            "visit_id": visit.id,
+            "patient_id": patient.id,
+            "visit_date": visit.visit_date,
+            "visit_time": visit.visit_time,
+            "nurse_name": nurse.full_name if nurse else "",
+            "vitals": snap.get("vitals", []),
+            "answers": snap.get("answers", []),
+            "notes": snap.get("notes", ""),
+            "internal_notes": snap.get("internal_notes", ""),
+            "photo_urls": [f"/visits/{visit.id}/report/photos/{pid}" for pid in photo_ids],
+        }
 
     try:
         care_pat = care_client.get_patient(patient.care_patient_id)
@@ -7499,32 +7579,11 @@ def nurse_create_cover_request(
     area = ((getattr(patient, "service_zone", "") or getattr(patient, "city", "Mumbai")) if patient else "Mumbai") or "Mumbai"
     skills = sorted(get_required_skills(db, patient)) if patient else ["general"]
 
-    # Create or reuse NurseThread so both nurses see it in Messages > Nurses
-    a_id, b_id = min(user.id, body.candidate_nurse_id), max(user.id, body.candidate_nurse_id)
-    th = (
-        db.query(NurseThread)
-        .filter(
-            NurseThread.nurse_a == a_id,
-            NurseThread.nurse_b == b_id,
-            NurseThread.visit_id == visit.id,
-        )
-        .order_by(NurseThread.id.desc())
-        .first()
+    # Create or reuse single canonical NurseThread per nurse pair
+    th, _ = _get_or_create_pair_nurse_thread(
+        db, user.id, body.candidate_nurse_id, visit_id=visit.id, cover_request_id=req.id
     )
-    if th:
-        th.cover_request_id = req.id
-        th.closed_at = None
-        th.deleted_by_nurse_a = False
-        th.deleted_by_nurse_b = False
-    else:
-        th = NurseThread(
-            nurse_a=a_id,
-            nurse_b=b_id,
-            cover_request_id=req.id,
-            visit_id=visit.id,
-        )
-        db.add(th)
-        db.flush()
+    db.flush()
     friendly_d = _friendly_visit_date(visit.visit_date)
     req_msg = f"Cover request sent: {friendly_d} · {visit.visit_time} · {area} ({', '.join(skills)})."
     if note_clean:
@@ -7741,23 +7800,10 @@ def nurse_accept_cover_request(
             f"Your nurse for {visit.visit_date} is now {cover_first}. {cover_first} will visit you on {visit.visit_date}.",
         )
         _sync_patient_nurse_conversations_for_patient(db, patient)
-    a_id, b_id = min(req.from_nurse, req.to_nurse), max(req.from_nurse, req.to_nurse)
-    th = (
-        db.query(NurseThread)
-        .filter(
-            NurseThread.nurse_a == a_id,
-            NurseThread.nurse_b == b_id,
-            NurseThread.visit_id == visit.id,
-        )
-        .order_by(NurseThread.id.desc())
-        .first()
-    ) or (
-        db.query(NurseThread)
-        .filter(NurseThread.cover_request_id == req.id)
-        .first()
+    th, _ = _get_or_create_pair_nurse_thread(
+        db, req.from_nurse, req.to_nurse, visit_id=visit.id, cover_request_id=req.id
     )
     if th:
-        th.cover_request_id = req.id
         db.add(
             NurseMessage(
                 thread_id=th.id,
@@ -7819,7 +7865,9 @@ def nurse_decline_cover_request(
         db,
         f"FYI: {user.full_name} declined cover request for Visit #{req.visit_id} ({v_label}).",
     )
-    th = db.query(NurseThread).filter(NurseThread.cover_request_id == req.id).first()
+    th, _ = _get_or_create_pair_nurse_thread(
+        db, req.from_nurse, req.to_nurse, visit_id=req.visit_id, cover_request_id=req.id
+    )
     if th:
         db.add(
             NurseMessage(
@@ -7871,7 +7919,9 @@ def nurse_cancel_cover_request(
         db,
         f"FYI: {user.full_name} cancelled cover request for Visit #{req.visit_id} ({v_label}).",
     )
-    th = db.query(NurseThread).filter(NurseThread.cover_request_id == req.id).first()
+    th, _ = _get_or_create_pair_nurse_thread(
+        db, req.from_nurse, req.to_nurse, visit_id=req.visit_id, cover_request_id=req.id
+    )
     if th:
         db.add(
             NurseMessage(
@@ -10046,13 +10096,30 @@ def get_patient_latest_visit_summary(
             "disclaimer": "VivoQuest does not diagnose conditions.",
         }
 
+    snap = {}
+    try:
+        snap = json.loads(report.report_json or "{}")
+    except json.JSONDecodeError:
+        snap = {}
     try:
         payload = _build_report_from_care(db, visit, patient, report)
     except httpx.HTTPError:
-        raise HTTPException(
-            status_code=502,
-            detail="The visit summary could not be retrieved right now. Please try again shortly.",
-        )
+        if not snap:
+            raise HTTPException(
+                status_code=502,
+                detail="The visit summary could not be retrieved right now. Please try again shortly.",
+            )
+        nurse = db.query(User).filter(User.id == visit.nurse_id).first() if visit.nurse_id else None
+        payload = {
+            "visit_id": visit.id,
+            "patient_id": patient.id,
+            "visit_date": visit.visit_date,
+            "visit_time": visit.visit_time,
+            "nurse_name": nurse.full_name if nurse else "",
+            "vitals": snap.get("vitals", []),
+            "answers": snap.get("answers", []),
+            "notes": snap.get("notes", ""),
+        }
 
     from app.metrics_service import build_visit_metrics
     prev_payload = _get_previous_report_for_visit(db, visit, patient)
@@ -13815,8 +13882,10 @@ def _create_provider_upi_order(care_req: CareRequest, amount_paise: int) -> dict
                 if not order_id:
                     raise HTTPException(status_code=502, detail="Razorpay did not return an order id")
 
-                upi_qr_payload = ""
+                qr_id = ""
+                qr_image_url = ""
                 try:
+                    close_by_ts = int(datetime.now(timezone.utc).timestamp()) + max(2, settings.payment_expiry_minutes) * 60
                     qr_res = hc.post(
                         "https://api.razorpay.com/v1/payments/qr_codes",
                         auth=(settings.razorpay_key_id, settings.razorpay_key_secret),
@@ -13827,24 +13896,29 @@ def _create_provider_upi_order(care_req: CareRequest, amount_paise: int) -> dict
                             "fixed_amount": True,
                             "payment_amount": amount_paise,
                             "description": f"Extra Care #{care_req.id}",
+                            "close_by": close_by_ts,
+                            "notes": {"care_request_id": str(care_req.id), "order_id": order_id},
                         },
                     )
                     if qr_res.status_code in (200, 201):
                         qdata = qr_res.json()
-                        upi_qr_payload = str(qdata.get("image_url") or qdata.get("id") or "")
+                        qr_id = str(qdata.get("id") or "")
+                        qr_image_url = str(qdata.get("image_url") or "")
                 except httpx.HTTPError:
-                    upi_qr_payload = ""
+                    qr_id = ""
+                    qr_image_url = ""
         except HTTPException:
             raise
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail=f"Razorpay unreachable: {exc}")
 
-        upi_intent = f"upi://pay?pa=vivoquest@upi&pn=VivoQuest&tr={order_id}&am={rupees_str}&cu=INR"
         return {
             "provider": "razorpay",
             "gateway_order_id": order_id,
-            "upi_qr_payload": upi_qr_payload or upi_intent,
-            "upi_intent_url": upi_intent,
+            "qr_id": qr_id,
+            "qr_image_url": qr_image_url,
+            "upi_qr_payload": qr_image_url,
+            "upi_intent_url": "",
         }
 
     if settings.env.lower() == "production" or not settings.payment_test_mode:
@@ -13854,6 +13928,8 @@ def _create_provider_upi_order(care_req: CareRequest, amount_paise: int) -> dict
     return {
         "provider": "mock",
         "gateway_order_id": order_id,
+        "qr_id": "",
+        "qr_image_url": "",
         "upi_qr_payload": upi_intent,
         "upi_intent_url": upi_intent,
     }
@@ -13966,24 +14042,77 @@ def _apply_payment_transition(
 
 
 def _serialize_payment(p: ExtraCarePayment) -> dict:
+    is_rzp = p.provider == "razorpay"
+    test_flag = (
+        bool((settings.razorpay_key_id or "").startswith("rzp_test_"))
+        if is_rzp
+        else bool(p.test_mode and settings.payment_test_mode and settings.env.lower() != "production")
+    )
     return {
         "id": p.id,
         "care_request_id": p.care_request_id,
         "patient_id": p.patient_id,
         "provider": p.provider,
+        "key_id": settings.razorpay_key_id if is_rzp else "",
+        "order_id": p.gateway_order_id,
         "gateway_order_id": p.gateway_order_id,
         "gateway_payment_id": p.gateway_payment_id,
+        "qr_id": getattr(p, "qr_id", "") or "",
+        "qr_image_url": getattr(p, "qr_image_url", "") or "",
         "upi_qr_payload": p.upi_qr_payload,
         "upi_intent_url": p.upi_intent_url,
         "amount_paise": p.amount_paise,
         "currency": p.currency,
         "status": p.status,
+        "payment_status": p.status,
         "expires_at": p.expires_at.isoformat() if p.expires_at else None,
         "paid_at": p.paid_at.isoformat() if p.paid_at else None,
         "failure_reason": p.failure_reason,
-        "test_mode": bool(p.test_mode and settings.payment_test_mode and settings.env.lower() != "production"),
+        "test_mode": test_flag,
         "receipt_number": p.receipt_number,
     }
+
+
+def _auto_refund_duplicate_payment(
+    db: Session,
+    payment: ExtraCarePayment,
+    duplicate_payment_id: str,
+    amount_paise: int,
+    ip_address: str = "",
+) -> None:
+    """Automatically refund a second successful payment on an already-paid CareRequest and log it."""
+    refund_id = ""
+    if payment.provider == "razorpay" and duplicate_payment_id and settings.razorpay_key_id and settings.razorpay_key_secret:
+        try:
+            with httpx.Client(timeout=10.0) as hc:
+                r = hc.post(
+                    f"https://api.razorpay.com/v1/payments/{duplicate_payment_id}/refund",
+                    auth=(settings.razorpay_key_id, settings.razorpay_key_secret),
+                    json={
+                        "amount": amount_paise,
+                        "notes": {
+                            "care_request_id": str(payment.care_request_id),
+                            "reason": "Duplicate payment for already-paid request",
+                        },
+                    },
+                )
+                if r.status_code in (200, 201):
+                    refund_id = str(r.json().get("id") or "")
+        except httpx.HTTPError:
+            pass
+    log_audit(
+        db,
+        action="extra_care_duplicate_payment_refunded",
+        user_id=None,
+        resource=f"care_request:{payment.care_request_id}",
+        details=f"duplicate_payment_id={duplicate_payment_id}, amount_paise={amount_paise}, refund_id={refund_id}",
+        ip_address=ip_address,
+    )
+    _notify_admins(
+        db,
+        f"Duplicate payment {duplicate_payment_id} (Rs {amount_paise / 100:.2f}) for Care Request #{payment.care_request_id} was auto-refunded.",
+    )
+    db.commit()
 
 
 @app.post("/patient/care-requests/{request_id}/pay")
@@ -13997,7 +14126,7 @@ def initiate_care_request_payment(
     if not cr:
         raise HTTPException(status_code=404, detail="Care request not found")
     _authorize_care_request_payer(db, user, cr.patient_id)
-    if cr.status == "paid":
+    if cr.status in ("paid", "matching", "confirmed"):
         existing_paid = (
             db.query(ExtraCarePayment)
             .filter(ExtraCarePayment.care_request_id == cr.id, ExtraCarePayment.status == "paid")
@@ -14037,8 +14166,28 @@ def initiate_care_request_payment(
         .order_by(ExtraCarePayment.id.desc())
         .first()
     )
+    desired_provider = (settings.payment_provider or "mock").strip().lower()
     if active_pending:
-        return _serialize_payment(active_pending)
+        if active_pending.amount_paise == amount_paise and active_pending.provider == desired_provider:
+            return _serialize_payment(active_pending)
+        # Amount or provider changed: close old pending order/QR before creating a new one
+        if active_pending.provider == "razorpay" and getattr(active_pending, "qr_id", ""):
+            try:
+                httpx.post(
+                    f"https://api.razorpay.com/v1/payments/qr_codes/{active_pending.qr_id}/close",
+                    auth=(settings.razorpay_key_id, settings.razorpay_key_secret),
+                    timeout=5.0,
+                )
+            except httpx.HTTPError:
+                pass
+        _apply_payment_transition(
+            db,
+            active_pending,
+            new_status="expired",
+            failure_reason="Superseded by updated amount or provider",
+            actor_user_id=user.id,
+            ip_address=request.client.host if request.client else "",
+        )
 
     order_info = _create_provider_upi_order(cr, amount_paise)
     p = ExtraCarePayment(
@@ -14047,6 +14196,8 @@ def initiate_care_request_payment(
         initiated_by=user.id,
         provider=order_info["provider"],
         gateway_order_id=order_info["gateway_order_id"],
+        qr_id=order_info.get("qr_id", ""),
+        qr_image_url=order_info.get("qr_image_url", ""),
         upi_qr_payload=order_info["upi_qr_payload"],
         upi_intent_url=order_info["upi_intent_url"],
         amount_paise=amount_paise,
@@ -14106,7 +14257,11 @@ def mock_pay_care_request(
     user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    if settings.env.lower() == "production" or not settings.payment_test_mode:
+    if (
+        (settings.payment_provider or "mock").strip().lower() != "mock"
+        or settings.env.lower() == "production"
+        or not settings.payment_test_mode
+    ):
         raise HTTPException(status_code=403, detail="Mock payment is disabled")
     cr = db.query(CareRequest).filter(CareRequest.id == request_id).first()
     if not cr:
@@ -14135,6 +14290,82 @@ def mock_pay_care_request(
     return _serialize_payment(updated)
 
 
+class VerifyRazorpayPaymentBody(BaseModel):
+    razorpay_payment_id: str = Field(..., min_length=4, max_length=128)
+    razorpay_order_id: str = Field(..., min_length=4, max_length=128)
+    razorpay_signature: str = Field(..., min_length=8, max_length=256)
+
+
+@app.post("/patient/care-requests/{request_id}/payment/verify")
+def verify_care_request_razorpay_payment(
+    request_id: int,
+    body: VerifyRazorpayPaymentBody,
+    request: Request,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    cr = db.query(CareRequest).filter(CareRequest.id == request_id).first()
+    if not cr:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    _authorize_care_request_payer(db, user, cr.patient_id)
+
+    secret = (settings.razorpay_key_secret or "").strip()
+    if not secret:
+        raise HTTPException(status_code=503, detail="Razorpay secret is not configured")
+    msg = f"{body.razorpay_order_id.strip()}|{body.razorpay_payment_id.strip()}".encode("utf-8")
+    expected_sig = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(body.razorpay_signature.strip(), expected_sig):
+        log_audit(
+            db,
+            action="extra_care_verify_invalid_signature",
+            user_id=user.id,
+            resource=f"care_request:{cr.id}",
+            details=f"order_id={body.razorpay_order_id}",
+            ip_address=request.client.host if request.client else "",
+        )
+        raise HTTPException(status_code=403, detail="Invalid Razorpay payment signature")
+
+    p = (
+        db.query(ExtraCarePayment)
+        .filter(
+            ExtraCarePayment.care_request_id == cr.id,
+            ExtraCarePayment.gateway_order_id == body.razorpay_order_id.strip(),
+        )
+        .first()
+    )
+    if not p:
+        raise HTTPException(status_code=404, detail="Payment order not found for this request")
+
+    already_paid = (
+        db.query(ExtraCarePayment)
+        .filter(ExtraCarePayment.care_request_id == cr.id, ExtraCarePayment.status == "paid")
+        .order_by(ExtraCarePayment.id.desc())
+        .first()
+    )
+    if already_paid:
+        if already_paid.gateway_payment_id == body.razorpay_payment_id.strip():
+            return _serialize_payment(already_paid)
+        _auto_refund_duplicate_payment(
+            db,
+            already_paid,
+            body.razorpay_payment_id.strip(),
+            already_paid.amount_paise,
+            ip_address=request.client.host if request.client else "",
+        )
+        return _serialize_payment(already_paid)
+
+    updated = _apply_payment_transition(
+        db,
+        p,
+        new_status="paid",
+        gateway_payment_id=body.razorpay_payment_id.strip(),
+        actor_user_id=user.id,
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_payment(updated)
+
+
+@app.post("/api/payments/webhook/razorpay")
 @app.post("/payments/webhook")
 async def payment_gateway_webhook(
     request: Request,
@@ -14156,21 +14387,93 @@ async def payment_gateway_webhook(
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
-    # Support both flat test payloads and Razorpay nested webhook payloads
-    rzp_entity = (
-        (payload.get("payload") or {}).get("payment", {}).get("entity")
-        if isinstance(payload.get("payload"), dict)
-        else None
-    )
-    if isinstance(rzp_entity, dict):
-        order_id = str(rzp_entity.get("order_id") or "")
-        payment_id = str(rzp_entity.get("id") or "")
-        paid_amount_raw = rzp_entity.get("amount")
-        rzp_event = str(payload.get("event") or "").lower()
-        event_status = "paid" if rzp_event == "payment.captured" or str(rzp_entity.get("status") or "").lower() == "captured" else (
-            "failed" if rzp_event == "payment.failed" or str(rzp_entity.get("status") or "").lower() == "failed" else ""
+    rzp_event = str(payload.get("event") or "").lower()
+    pl = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
+    pay_entity = (pl.get("payment") or {}).get("entity") if isinstance(pl, dict) else None
+    ord_entity = (pl.get("order") or {}).get("entity") if isinstance(pl, dict) else None
+    qr_entity = (pl.get("qr_code") or {}).get("entity") if isinstance(pl, dict) else None
+    ref_entity = (pl.get("refund") or {}).get("entity") if isinstance(pl, dict) else None
+
+    # Handle refund webhooks
+    if rzp_event in ("refund.processed", "refund.failed") and isinstance(ref_entity, dict):
+        ref_id = str(ref_entity.get("id") or "")
+        pay_id = str(ref_entity.get("payment_id") or "")
+        p_ref = (
+            db.query(ExtraCarePayment)
+            .filter(ExtraCarePayment.gateway_payment_id == pay_id)
+            .first()
+            if pay_id
+            else None
         )
-        fail_reason = str(rzp_entity.get("error_description") or "")
+        if p_ref and rzp_event == "refund.processed":
+            p_ref.gateway_refund_id = ref_id or p_ref.gateway_refund_id
+            if not p_ref.refunded_at:
+                p_ref.refunded_at = datetime.now(timezone.utc)
+            db.commit()
+        log_audit(
+            db,
+            action=f"extra_care_webhook_{rzp_event.replace('.', '_')}",
+            user_id=None,
+            resource=f"payment:{pay_id or ref_id}",
+            details=f"refund_id={ref_id}, status={ref_entity.get('status')}",
+            ip_address=request.client.host if request.client else "",
+        )
+        return {"ok": True, "event": rzp_event}
+
+    # Handle qr_code.closed
+    if rzp_event == "qr_code.closed" and isinstance(qr_entity, dict):
+        q_id = str(qr_entity.get("id") or "")
+        p_qr = db.query(ExtraCarePayment).filter(ExtraCarePayment.qr_id == q_id).first() if q_id else None
+        if p_qr and p_qr.status == "pending":
+            _apply_payment_transition(
+                db,
+                p_qr,
+                new_status="expired",
+                failure_reason="QR code closed",
+                ip_address=request.client.host if request.client else "",
+            )
+        return {"ok": True, "event": rzp_event}
+
+    # Handle qr_code.credited
+    if rzp_event == "qr_code.credited" and isinstance(qr_entity, dict):
+        q_id = str(qr_entity.get("id") or "")
+        payment_id = str((pay_entity or {}).get("id") or "")
+        paid_amount_raw = (pay_entity or {}).get("amount") or qr_entity.get("payments_amount_received")
+        p = db.query(ExtraCarePayment).filter(ExtraCarePayment.qr_id == q_id).first() if q_id else None
+        if not p:
+            raise HTTPException(status_code=404, detail="QR payment order not found")
+        if paid_amount_raw is None or int(paid_amount_raw) != p.amount_paise:
+            raise HTTPException(status_code=400, detail="Paid amount does not match order amount")
+        already_paid = (
+            db.query(ExtraCarePayment)
+            .filter(ExtraCarePayment.care_request_id == p.care_request_id, ExtraCarePayment.status == "paid")
+            .first()
+        )
+        if already_paid:
+            if payment_id and already_paid.gateway_payment_id != payment_id:
+                _auto_refund_duplicate_payment(db, already_paid, payment_id, int(paid_amount_raw), ip_address=request.client.host if request.client else "")
+                return {"ok": True, "duplicate_refunded": True, "status": already_paid.status}
+            return {"ok": True, "duplicate": True, "status": already_paid.status}
+        _apply_payment_transition(
+            db,
+            p,
+            new_status="paid",
+            gateway_payment_id=payment_id,
+            ip_address=request.client.host if request.client else "",
+        )
+        return {"ok": True, "status": p.status}
+
+    # Handle payment.captured / payment.failed / order.paid / flat test payload
+    if isinstance(pay_entity, dict) or isinstance(ord_entity, dict):
+        order_id = str((pay_entity or {}).get("order_id") or (ord_entity or {}).get("id") or "")
+        payment_id = str((pay_entity or {}).get("id") or "")
+        paid_amount_raw = (pay_entity or {}).get("amount") if isinstance(pay_entity, dict) else (ord_entity or {}).get("amount_paid")
+        event_status = (
+            "paid"
+            if rzp_event in ("payment.captured", "order.paid") or str((pay_entity or {}).get("status") or "").lower() == "captured"
+            else ("failed" if rzp_event == "payment.failed" or str((pay_entity or {}).get("status") or "").lower() == "failed" else "")
+        )
+        fail_reason = str((pay_entity or {}).get("error_description") or "")
     else:
         order_id = str(payload.get("gateway_order_id") or payload.get("order_id") or "")
         payment_id = str(payload.get("gateway_payment_id") or payload.get("payment_id") or "")
@@ -14187,8 +14490,22 @@ async def payment_gateway_webhook(
     if not p:
         raise HTTPException(status_code=404, detail="Payment order not found")
 
-    if p.status == "paid":
-        return {"ok": True, "duplicate": True, "status": p.status}
+    already_paid = (
+        db.query(ExtraCarePayment)
+        .filter(ExtraCarePayment.care_request_id == p.care_request_id, ExtraCarePayment.status == "paid")
+        .first()
+    )
+    if already_paid:
+        if event_status == "paid" and payment_id and already_paid.gateway_payment_id != payment_id:
+            _auto_refund_duplicate_payment(
+                db,
+                already_paid,
+                payment_id,
+                int(paid_amount_raw or already_paid.amount_paise),
+                ip_address=request.client.host if request.client else "",
+            )
+            return {"ok": True, "duplicate_refunded": True, "status": already_paid.status}
+        return {"ok": True, "duplicate": True, "status": already_paid.status}
 
     if event_status == "paid":
         if paid_amount_raw is None or int(paid_amount_raw) != p.amount_paise:
@@ -14346,6 +14663,84 @@ class CreateNurseMessageBody(BaseModel):
     text: str
 
 
+def _merge_duplicate_nurse_threads(db: Session) -> None:
+    """Merge any duplicate NurseThread rows for the same (nurse_a, nurse_b) pair without deleting messages."""
+    all_threads = db.query(NurseThread).order_by(NurseThread.id.asc()).all()
+    by_pair: dict[tuple[int, int], list[NurseThread]] = {}
+    for th in all_threads:
+        pair = (min(th.nurse_a, th.nurse_b), max(th.nurse_a, th.nurse_b))
+        by_pair.setdefault(pair, []).append(th)
+    changed = False
+    for (a, b), group in by_pair.items():
+        if len(group) == 1:
+            th = group[0]
+            if th.nurse_a != a or th.nurse_b != b:
+                th.nurse_a, th.nurse_b = a, b
+                changed = True
+            continue
+        canonical = group[-1]
+        canonical.nurse_a, canonical.nurse_b = a, b
+        if any(g.closed_at is None for g in group):
+            canonical.closed_at = None
+        if any(not g.deleted_by_nurse_a for g in group):
+            canonical.deleted_by_nurse_a = False
+        if any(not g.deleted_by_nurse_b for g in group):
+            canonical.deleted_by_nurse_b = False
+        if not canonical.visit_id:
+            canonical.visit_id = next((g.visit_id for g in reversed(group) if g.visit_id), None)
+        if not canonical.cover_request_id:
+            canonical.cover_request_id = next((g.cover_request_id for g in reversed(group) if g.cover_request_id), None)
+        dup_ids = [g.id for g in group if g.id != canonical.id]
+        if dup_ids:
+            db.query(NurseMessage).filter(NurseMessage.thread_id.in_(dup_ids)).update(
+                {"thread_id": canonical.id}, synchronize_session=False
+            )
+            db.query(NurseThread).filter(NurseThread.id.in_(dup_ids)).delete(synchronize_session=False)
+            changed = True
+    if changed:
+        db.commit()
+
+
+def _get_or_create_pair_nurse_thread(
+    db: Session,
+    u1_id: int,
+    u2_id: int,
+    visit_id: int | None = None,
+    cover_request_id: int | None = None,
+) -> tuple[NurseThread, bool]:
+    """Always return the single canonical NurseThread for (min(u1, u2), max(u1, u2))."""
+    a, b = min(u1_id, u2_id), max(u1_id, u2_id)
+    candidates = (
+        db.query(NurseThread)
+        .filter(NurseThread.nurse_a == a, NurseThread.nurse_b == b)
+        .order_by(NurseThread.id.desc())
+        .all()
+    )
+    if candidates:
+        canonical = candidates[0]
+        if len(candidates) > 1:
+            dup_ids = [c.id for c in candidates[1:]]
+            db.query(NurseMessage).filter(NurseMessage.thread_id.in_(dup_ids)).update(
+                {"thread_id": canonical.id}, synchronize_session=False
+            )
+            db.query(NurseThread).filter(NurseThread.id.in_(dup_ids)).delete(synchronize_session=False)
+        canonical.closed_at = None
+        if visit_id is not None:
+            canonical.visit_id = visit_id
+        if cover_request_id is not None:
+            canonical.cover_request_id = cover_request_id
+        return canonical, True
+    th = NurseThread(
+        nurse_a=a,
+        nurse_b=b,
+        visit_id=visit_id,
+        cover_request_id=cover_request_id,
+    )
+    db.add(th)
+    db.flush()
+    return th, False
+
+
 @app.post("/nurse/threads")
 def nurse_create_or_get_thread(
     body: CreateNurseThreadBody,
@@ -14373,71 +14768,37 @@ def nurse_create_or_get_thread(
         if visit_id is None:
             visit_id = cr.visit_id
 
-    a, b = min(user.id, other.id), max(user.id, other.id)
-    q = db.query(NurseThread).filter(
-        NurseThread.nurse_a == a,
-        NurseThread.nurse_b == b,
-    )
-    if body.cover_request_id is not None:
-        q = q.filter(NurseThread.cover_request_id == body.cover_request_id, NurseThread.closed_at.is_(None))
-    elif visit_id is not None:
-        q = q.filter(NurseThread.visit_id == visit_id)
-    else:
-        q = q.filter(NurseThread.cover_request_id.is_(None), NurseThread.visit_id.is_(None), NurseThread.closed_at.is_(None))
-    candidates = q.order_by(NurseThread.id.desc()).all()
-    _auto_close_nurse_threads(db, candidates)
-    existing = next((c for c in candidates if c.closed_at is None), None) or (candidates[0] if (visit_id is not None and candidates) else None)
-    if existing:
-        changed_existing = False
-        if existing.closed_at is not None and visit_id is not None:
-            existing.closed_at = None
-            changed_existing = True
-        if user.id == existing.nurse_a and existing.deleted_by_nurse_a:
-            existing.deleted_by_nurse_a = False
-            changed_existing = True
-        elif user.id == existing.nurse_b and existing.deleted_by_nurse_b:
-            existing.deleted_by_nurse_b = False
-            changed_existing = True
-        if changed_existing:
-            db.commit()
-            db.refresh(existing)
-        return {
-            "id": existing.id,
-            "nurse_a": existing.nurse_a,
-            "nurse_b": existing.nurse_b,
-            "cover_request_id": existing.cover_request_id,
-            "visit_id": existing.visit_id,
-            "created_at": existing.created_at.isoformat(),
-            "closed_at": existing.closed_at.isoformat() if existing.closed_at else None,
-            "reused": True,
-        }
-
-    th = NurseThread(
-        nurse_a=a,
-        nurse_b=b,
-        cover_request_id=body.cover_request_id,
-        visit_id=visit_id,
-    )
-    db.add(th)
-    db.commit()
-    db.refresh(th)
-    log_audit(
+    existing, reused = _get_or_create_pair_nurse_thread(
         db,
-        action="nurse_thread_created",
-        user_id=user.id,
-        resource=f"nurse_thread:{th.id}",
-        details=f"other_nurse_id={other.id}, cover_request_id={th.cover_request_id}",
-        ip_address=request.client.host if request.client else "",
+        user.id,
+        other.id,
+        visit_id=visit_id,
+        cover_request_id=body.cover_request_id,
     )
+    if user.id == existing.nurse_a and existing.deleted_by_nurse_a:
+        existing.deleted_by_nurse_a = False
+    elif user.id == existing.nurse_b and existing.deleted_by_nurse_b:
+        existing.deleted_by_nurse_b = False
+    db.commit()
+    db.refresh(existing)
+    if not reused:
+        log_audit(
+            db,
+            action="nurse_thread_created",
+            user_id=user.id,
+            resource=f"nurse_thread:{existing.id}",
+            details=f"other_nurse_id={other.id}, cover_request_id={existing.cover_request_id}",
+            ip_address=request.client.host if request.client else "",
+        )
     return {
-        "id": th.id,
-        "nurse_a": th.nurse_a,
-        "nurse_b": th.nurse_b,
-        "cover_request_id": th.cover_request_id,
-        "visit_id": th.visit_id,
-        "created_at": th.created_at.isoformat(),
-        "closed_at": None,
-        "reused": False,
+        "id": existing.id,
+        "nurse_a": existing.nurse_a,
+        "nurse_b": existing.nurse_b,
+        "cover_request_id": existing.cover_request_id,
+        "visit_id": existing.visit_id,
+        "created_at": existing.created_at.isoformat(),
+        "closed_at": existing.closed_at.isoformat() if existing.closed_at else None,
+        "reused": reused,
     }
 
 
@@ -14618,8 +14979,56 @@ def nurse_get_thread_messages(
         .order_by(NurseMessage.id.asc())
         .all()
     )
+    pair_reqs = (
+        db.query(CoverRequest)
+        .filter(
+            or_(
+                and_(CoverRequest.from_nurse == th.nurse_a, CoverRequest.to_nurse == th.nurse_b),
+                and_(CoverRequest.from_nurse == th.nurse_b, CoverRequest.to_nurse == th.nurse_a),
+            )
+        )
+        .order_by(CoverRequest.id.asc())
+        .all()
+    )
+    cov_reqs_out = []
+    for cr in pair_reqs:
+        cv = db.query(Visit).filter(Visit.id == cr.visit_id).first()
+        cp = db.query(Patient).filter(Patient.id == cv.patient_id).first() if cv else None
+        c_area = (getattr(cp, "city", "") or getattr(cp, "service_zone", "") or "Mumbai") if cp else ""
+        c_types: list[str] = []
+        if cp:
+            try:
+                tpls, _ = get_combined_fields_for_patient(db, cp)
+                c_types = [t.name for t in tpls if getattr(t, "name", None)]
+            except Exception:
+                c_types = sorted(get_required_skills(db, cp))
+        main_id = (cv.main_nurse_id or (cp.assigned_nurse_id if cp else None) or cv.nurse_id) if cv else None
+        cur_id = cv.nurse_id if cv else None
+        cur_user = db.query(User).filter(User.id == cur_id).first() if cur_id else None
+        cov_reqs_out.append(
+            {
+                "id": cr.id,
+                "visit_id": cr.visit_id,
+                "from_nurse": cr.from_nurse,
+                "to_nurse": cr.to_nurse,
+                "status": cr.status,
+                "created_at": cr.created_at.isoformat() if cr.created_at else None,
+                "expires_at": cr.expires_at.isoformat() if cr.expires_at else None,
+                "decided_at": cr.decided_at.isoformat() if cr.decided_at else None,
+                "visit_date": cv.visit_date if cv else None,
+                "visit_time": cv.visit_time if cv else None,
+                "duration_minutes": getattr(cv, "duration_minutes", 60) if cv else None,
+                "area": c_area,
+                "care_type": c_types,
+                "is_incoming": bool(cr.to_nurse == user.id and cr.status == "PENDING"),
+                "is_transferred_back": bool(cr.status == "ACCEPTED" and main_id and cr.to_nurse == main_id),
+                "current_nurse_name": cur_user.full_name if cur_user else None,
+            }
+        )
+
     return {
         "thread": _nurse_thread_meta(db, th, user),
+        "cover_requests": cov_reqs_out,
         "messages": [
             {
                 "id": m.id,
@@ -15861,10 +16270,11 @@ class PushTokenRemoveBody(BaseModel):
     device_id: str | None = None
 
 
+@app.post("/auth/push-token")
 @app.post("/staff/push-token")
 def register_staff_push_token(
     body: PushTokenRegisterBody,
-    user: User = Depends(require_roles("nurse")),
+    user: User = Depends(require_roles("nurse", "patient", "family")),
     db: Session = Depends(get_db),
 ):
     tok = body.token.strip()
@@ -15890,10 +16300,11 @@ def register_staff_push_token(
     return {"ok": True}
 
 
+@app.delete("/auth/push-token")
 @app.delete("/staff/push-token")
 def remove_staff_push_token(
     body: PushTokenRemoveBody | None = None,
-    user: User = Depends(require_roles("nurse")),
+    user: User = Depends(require_roles("nurse", "patient", "family")),
     db: Session = Depends(get_db),
 ):
     q = db.query(DeviceToken).filter(DeviceToken.user_id == user.id)

@@ -7,6 +7,7 @@ import { getFriendlyStatusLabel, StatusBadge } from "../../components/StatusBadg
 import { AppLang, getStr } from "../../i18n";
 import { theme } from "../../theme";
 import { formatFriendlyDate } from "../../utils/dateFormat";
+import { getRescheduleStatusText } from "../../utils/visitStatus";
 
 const PREP_ITEMS = [
   "Keep your recent medicine strips and prescriptions nearby.",
@@ -54,7 +55,7 @@ export default function PatientVisitDetailScreen({
     setError("");
     setSuccess("");
     try {
-      const updated = await acceptVisit(token, visit.id);
+      const updated = await acceptVisit(token, visit.id, visit.proposal_version);
       onUpdated(updated);
       setSuccess(`${visitTitle} is now ${getFriendlyStatusLabel(updated.status)}.`);
     } catch (e: unknown) {
@@ -101,7 +102,34 @@ export default function PatientVisitDetailScreen({
                 Home Care Visit
               </Text>
             </View>
-            <StatusBadge status={visit.status} />
+            <View
+              style={{
+                backgroundColor:
+                  getRescheduleStatusText(visit, "patient") === "Confirmed"
+                    ? "#E6F6EC"
+                    : getRescheduleStatusText(visit, "patient") === "Cancelled"
+                    ? "#FDE8E6"
+                    : "#FEF3C7",
+                borderRadius: 999,
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: "700",
+                  color:
+                    getRescheduleStatusText(visit, "patient") === "Confirmed"
+                      ? "#14693A"
+                      : getRescheduleStatusText(visit, "patient") === "Cancelled"
+                      ? "#B3261E"
+                      : "#92400E",
+                }}
+              >
+                {getRescheduleStatusText(visit, "patient")}
+              </Text>
+            </View>
           </View>
 
           <Text style={{ fontSize: 22, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 10 }}>
@@ -137,11 +165,28 @@ export default function PatientVisitDetailScreen({
                   ? getStr(lang, "yourNurseForVisit").replace("{name}", visit.nurse_name)
                   : "Assigned soon"}
               </Text>
-              <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>Assigned Home Nurse</Text>
-              {visit.status === "PROPOSED" && visit.nurse_accepted && !visit.patient_accepted ? (
-                <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.colors.primaryDark, marginTop: 4 }}>
-                  {getStr(lang, "nurseAskedToMove")}
-                </Text>
+              <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                Assigned Home Nurse
+              </Text>
+              {visit.status === "PROPOSED" && (visit.proposed_by_role === "nurse" || (visit.nurse_accepted && !visit.patient_accepted)) ? (
+                <View style={{ marginTop: 8, backgroundColor: "#FEF3C7", borderRadius: 12, padding: 10, gap: 3 }}>
+                  <Text style={{ fontSize: 13, fontWeight: "800", color: "#92400E" }}>
+                    New time, please confirm
+                  </Text>
+                  {visit.previous_visit_date || visit.previous_visit_time ? (
+                    <Text style={{ fontSize: 12.5, color: "#78350F" }}>
+                      Old time: {formatFriendlyDate(visit.previous_visit_date || visit.visit_date, lang)} · {visit.previous_visit_time || ""}
+                    </Text>
+                  ) : null}
+                  <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.textPrimary }}>
+                    New time: {formatFriendlyDate(visit.visit_date, lang)} · {visit.visit_time}
+                  </Text>
+                  {visit.change_reason ? (
+                    <Text style={{ fontSize: 12.5, color: "#78350F" }}>
+                      Reason: {visit.change_reason}
+                    </Text>
+                  ) : null}
+                </View>
               ) : null}
               {visit.arrived_at ? (
                 <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.colors.primaryDark, marginTop: 4 }}>
@@ -234,7 +279,7 @@ export default function PatientVisitDetailScreen({
 
         {!isLocked ? (
           <View style={{ flexDirection: "row", gap: 10 }}>
-            {!visit.patient_accepted ? (
+            {!visit.patient_accepted && visit.proposed_by_role !== "patient" ? (
               <TouchableOpacity
                 disabled={busy}
                 onPress={handleAccept}
@@ -248,7 +293,7 @@ export default function PatientVisitDetailScreen({
                 }}
               >
                 <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "700" }}>
-                  {busy ? "Please wait..." : "Accept Visit"}
+                  {busy ? "Please wait..." : "Accept"}
                 </Text>
               </TouchableOpacity>
             ) : null}
@@ -266,7 +311,7 @@ export default function PatientVisitDetailScreen({
                 }}
               >
                 <Text style={{ color: theme.colors.textPrimary, fontSize: 15, fontWeight: "700" }}>
-                  Propose New Time
+                  Choose another time
                 </Text>
               </TouchableOpacity>
             ) : null}

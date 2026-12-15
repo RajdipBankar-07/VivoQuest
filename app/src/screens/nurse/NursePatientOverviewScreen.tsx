@@ -32,6 +32,7 @@ import {
   PatientCheckinItem,
   VisitPatientLocation,
 } from "../../api";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { ErrorState, LoadingState } from "../../components/States";
 import { AddExtraTestModal } from "../../components/nurse/AddExtraTestModal";
 import { NurseSubScreenHeader } from "../../components/nurse/NurseSubScreenHeader";
@@ -40,6 +41,7 @@ import { AppLang } from "../../i18n";
 import { useNurseConnectivity } from "../../storage/nurseOffline";
 import { getNurseFont, nurseTheme } from "../../theme";
 import { formatFriendlyDate, formatFriendlyDateTime } from "../../utils/dateFormat";
+import { getRescheduleStatusText } from "../../utils/visitStatus";
 
 const DAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -135,23 +137,54 @@ function buildComparisonRows(
     const bVital = findVitalInReport(beforeReport, t.label, t.key);
     const lVital = findVitalInReport(latestReport, t.label, t.key);
 
-    const beforeVal = bVital?.value ? String(bVital.value) : "—";
-    const latestVal = lVital?.value ? String(lVital.value) : "Not done";
-    const latestHighlight = Boolean(lVital?.highlight);
+    const kLower = (t.key || "").toLowerCase();
+    const lLower = (t.label || "").toLowerCase();
+    const isSystolic = kLower.includes("systolic") || lLower.includes("systolic");
+    const isDiastolic = kLower.includes("diastolic") || lLower.includes("diastolic");
+
+    const splitBpValue = (raw: unknown): string | null => {
+      if (raw == null || raw === "") return null;
+      const str = String(raw).trim();
+      if ((isSystolic || isDiastolic) && str.includes("/")) {
+        const parts = str.split("/");
+        if (parts.length >= 2) {
+          return (isSystolic ? parts[0] : parts[1]).trim();
+        }
+      }
+      return str;
+    };
+
+    const beforeRawVal = splitBpValue(bVital?.value);
+    const latestRawVal = splitBpValue(lVital?.value);
+
+    const beforeVal = beforeRawVal ?? "—";
+    const latestVal = latestRawVal ?? "Not done";
+
+    const effMin =
+      t.normal_min != null ? t.normal_min : isSystolic ? 90 : isDiastolic ? 60 : null;
+    const effMax =
+      t.normal_max != null ? t.normal_max : isSystolic ? 139 : isDiastolic ? 89 : null;
+
+    const lNum = parseNumeric(latestRawVal ?? undefined);
+    const bNum = parseNumeric(beforeRawVal ?? undefined);
+
+    let latestHighlight = Boolean(lVital?.highlight);
+    if ((isSystolic || isDiastolic) && lNum != null && (effMin != null || effMax != null)) {
+      latestHighlight =
+        (effMin != null && lNum < effMin) || (effMax != null && lNum > effMax);
+    }
 
     let changeText = "—";
     let changeTone: "bad" | "neutral" | "ok" | "muted" = "muted";
 
-    if (!lVital?.value) {
+    if (!latestRawVal) {
       changeText = "—";
       changeTone = "muted";
     } else if (latestHighlight) {
-      const lNum = parseNumeric(lVital.value);
-      const bNum = parseNumeric(bVital?.value);
       let isLower = false;
-      if (t.normal_min != null && lNum != null && lNum < t.normal_min) {
+      if (effMin != null && lNum != null && lNum < effMin) {
         isLower = true;
-      } else if (t.normal_max != null && lNum != null && lNum > t.normal_max) {
+      } else if (effMax != null && lNum != null && lNum > effMax) {
         isLower = false;
       } else if (lNum != null && bNum != null) {
         isLower = lNum < bNum;
@@ -159,10 +192,8 @@ function buildComparisonRows(
       changeText = isLower ? "▼ Lower" : "▲ Higher";
       changeTone = "bad";
     } else {
-      const lNum = parseNumeric(lVital.value);
-      const bNum = parseNumeric(bVital?.value);
       const hasRange =
-        t.normal_min != null || t.normal_max != null || t.label.toLowerCase().includes("blood pressure");
+        effMin != null || effMax != null || lLower.includes("blood pressure");
       if (!hasRange && lNum != null && bNum != null) {
         const diff = Number((lNum - bNum).toFixed(1));
         if (diff > 0) {
@@ -175,7 +206,7 @@ function buildComparisonRows(
           changeText = "0";
           changeTone = "muted";
         }
-      } else if (bVital?.value) {
+      } else if (beforeRawVal) {
         changeText = "Normal";
         changeTone = "ok";
       }
@@ -221,6 +252,7 @@ export default function NursePatientOverviewScreen({
   const [plans, setPlans] = useState<ApprovedPlanItem[]>([]);
   const [patientLocation, setPatientLocation] = useState<VisitPatientLocation | null>(null);
   const [showExtraTestModal, setShowExtraTestModal] = useState(false);
+  const [confirmUnconfirmedStart, setConfirmUnconfirmedStart] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -523,14 +555,33 @@ export default function NursePatientOverviewScreen({
                     <Text style={{ fontSize: 13, color: nurseTheme.colors.muted }}>{patient.address}</Text>
                   </View>
                 ) : null}
+                {!overview.covered_visit.patient_accepted ? (
+                  <View
+                    style={{
+                      backgroundColor: "#FEF3C7",
+                      borderRadius: 10,
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      marginTop: 10,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#92400E" }}>
+                      Patient has not confirmed yet
+                    </Text>
+                  </View>
+                ) : null}
                 <TouchableOpacity
                   onPress={() => {
                     const v = overview.covered_visit!;
+                    if (!v.patient_accepted) {
+                      setConfirmUnconfirmedStart(true);
+                      return;
+                    }
                     if (onStartVisit) onStartVisit(v);
                     else if (onSelectVisit) onSelectVisit(v);
                   }}
                   style={{
-                    marginTop: 14,
+                    marginTop: 12,
                     minHeight: 46,
                     borderRadius: 23,
                     backgroundColor: "#5B33D6",
@@ -975,9 +1026,7 @@ export default function NursePatientOverviewScreen({
                       ? `Covered by ${uv.covered_by_nurse_name || "another nurse"}`
                       : isNext
                       ? "Next"
-                      : isWaiting
-                      ? "Waiting for patient"
-                      : "Confirmed";
+                      : getRescheduleStatusText(uv, "nurse");
 
                     return (
                       <TouchableOpacity
@@ -1105,6 +1154,20 @@ export default function NursePatientOverviewScreen({
         onSaved={() => {
           setShowExtraTestModal(false);
           load(true);
+        }}
+      />
+      <ConfirmDialog
+        visible={confirmUnconfirmedStart}
+        title="Patient has not confirmed yet"
+        message="The patient has not confirmed this visit time yet. Are you sure you want to start?"
+        confirmLabel="Start anyway"
+        onCancel={() => setConfirmUnconfirmedStart(false)}
+        onConfirm={() => {
+          setConfirmUnconfirmedStart(false);
+          const v = overview?.covered_visit;
+          if (!v) return;
+          if (onStartVisit) onStartVisit(v);
+          else if (onSelectVisit) onSelectVisit(v);
         }}
       />
     </View>

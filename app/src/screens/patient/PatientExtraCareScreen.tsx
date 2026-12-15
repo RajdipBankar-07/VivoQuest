@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Image,
   Linking,
   Modal,
   RefreshControl,
@@ -23,7 +24,6 @@ import {
   Mic,
   MicOff,
   MoreHorizontal,
-  QrCode,
   ShieldCheck,
   Stethoscope,
   Sun,
@@ -49,7 +49,9 @@ import {
   getLocalIsoDate,
   initiateCareRequestPayment,
   mockPayCareRequest,
+  verifyCareRequestRazorpayPayment,
 } from "../../api";
+import { RazorpayCheckoutModal } from "../../components/RazorpayCheckoutModal";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { AppLang } from "../../i18n";
@@ -250,6 +252,8 @@ export default function PatientExtraCareScreen({
   const [paymentInfo, setPaymentInfo] = useState<ExtraCarePaymentInfo | null>(null);
   const [payBusy, setPayBusy] = useState(false);
   const [payError, setPayError] = useState("");
+  const [checkoutVisible, setCheckoutVisible] = useState(false);
+  const [payNowTick, setPayNowTick] = useState(() => Date.now());
 
   const [pickerVisible, setPickerVisible] = useState(false);
   const tmrDate = new Date();
@@ -381,16 +385,36 @@ export default function PatientExtraCareScreen({
   async function openPayForRequest(req: CareRequestItem) {
     setPayModalReq(req);
     setPayError("");
+    setCheckoutVisible(false);
     setPayBusy(true);
     try {
       const info = await initiateCareRequestPayment(token, req.id);
       setPaymentInfo(info);
     } catch (e: unknown) {
-      setPayError(e instanceof Error ? e.message : "Could not start UPI payment.");
+      setPayError(e instanceof Error ? e.message : "Could not start payment.");
     } finally {
       setPayBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (!payModalReq || paymentInfo?.status !== "pending") return;
+    const pollId = setInterval(() => {
+      fetchCareRequestPaymentStatus(token, payModalReq.id)
+        .then((info) => {
+          setPaymentInfo(info);
+          if (info.status === "paid") {
+            load(true).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }, 3000);
+    const tickId = setInterval(() => setPayNowTick(Date.now()), 1000);
+    return () => {
+      clearInterval(pollId);
+      clearInterval(tickId);
+    };
+  }, [payModalReq, paymentInfo?.status, token]);
 
   async function refreshPaymentStatus() {
     if (!payModalReq) return;
@@ -1831,93 +1855,261 @@ export default function PatientExtraCareScreen({
         visible={payModalReq !== null}
         transparent
         animationType="slide"
-        onRequestClose={() => setPayModalReq(null)}
+        onRequestClose={() => {
+          setCheckoutVisible(false);
+          setPayModalReq(null);
+        }}
       >
         <View style={{ flex: 1, backgroundColor: "rgba(15, 23, 42, 0.5)", justifyContent: "flex-end" }}>
           <View style={{ backgroundColor: "#FFFFFF", borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, gap: 12 }}>
-            <Text style={{ fontSize: 18, fontWeight: "800", color: "#1E1540" }}>
-              {paymentInfo?.status === "paid" ? "Payment Successful" : "Pay with UPI"}
-            </Text>
-            {payError ? <Text style={{ fontSize: 13, color: "#B3261E", fontWeight: "700" }}>{payError}</Text> : null}
-            {payBusy && !paymentInfo ? (
-              <ActivityIndicator color="#5B33D6" />
-            ) : paymentInfo ? (
-              <>
-                <Text style={{ fontSize: 26, fontWeight: "800", color: "#3F1FA8" }}>
-                  {formatInr(paymentInfo.amount_paise / 100)}
-                </Text>
-                {paymentInfo.status === "paid" ? (
-                  <View style={{ backgroundColor: "#E6F6EC", borderRadius: 14, padding: 14, gap: 6 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <ShieldCheck size={20} color="#14693A" />
-                      <Text style={{ fontSize: 15, fontWeight: "800", color: "#14693A" }}>
-                        Paid · Receipt {paymentInfo.receipt_number}
-                      </Text>
-                    </View>
-                    <Text style={{ fontSize: 12.5, color: "#14693A" }}>
-                      Ref: {paymentInfo.gateway_payment_id}
+            {(() => {
+              const copy =
+                lang === "mr"
+                  ? {
+                      title: "पेमेंट करा",
+                      paidTitle: "पेमेंट यशस्वी",
+                      testMode: "टेस्ट मोड",
+                      payBtn: "UPI / कार्ड / नेट बँकिंगने पैसे भरा",
+                      scanQr: "कोणत्याही UPI ॲपने स्कॅन करा",
+                      expiresIn: "कालबाह्य होण्याची वेळ",
+                      expiredMsg: "QR किंवा पेमेंट सत्र कालबाह्य झाले.",
+                      getNewQr: "नवीन QR मिळवा",
+                      failedMsg: "पेमेंट अयशस्वी झाले. कृपया पुन्हा प्रयत्न करा.",
+                      retry: "पुन्हा प्रयत्न करा",
+                      paidFinding: "पेमेंट मिळाले, तुमच्यासाठी स्टाफ शोधत आहोत…",
+                      viewStatus: "स्थिती पहा",
+                      close: "बंद करा",
+                    }
+                  : lang === "hi"
+                  ? {
+                      title: "भुगतान करें",
+                      paidTitle: "भुगतान सफल",
+                      testMode: "टेस्ट मोड",
+                      payBtn: "UPI / कार्ड / नेट बैंकिंग से भुगतान करें",
+                      scanQr: "किसी भी UPI ऐप से स्कैन करें",
+                      expiresIn: "समाप्ति समय",
+                      expiredMsg: "QR या भुगतान सत्र समाप्त हो गया।",
+                      getNewQr: "नया QR प्राप्त करें",
+                      failedMsg: "भुगतान विफल रहा। कृपया पुनः प्रयास करें।",
+                      retry: "पुनः प्रयास करें",
+                      paidFinding: "भुगतान प्राप्त हुआ, आपके लिए स्टाफ खोज रहे हैं…",
+                      viewStatus: "स्थिति देखें",
+                      close: "बंद करें",
+                    }
+                  : {
+                      title: "Complete Payment",
+                      paidTitle: "Payment Successful",
+                      testMode: "Test mode",
+                      payBtn: "Pay with UPI / Card / Net banking",
+                      scanQr: "Scan with any UPI app",
+                      expiresIn: "Expires in",
+                      expiredMsg: "QR or payment session expired.",
+                      getNewQr: "Get new QR",
+                      failedMsg: "Payment failed. Please try again.",
+                      retry: "Retry",
+                      paidFinding: "Payment received, finding your staff…",
+                      viewStatus: "View status",
+                      close: "Close",
+                    };
+              const secsLeft = paymentInfo?.expires_at
+                ? Math.max(0, Math.floor((Date.parse(paymentInfo.expires_at) - payNowTick) / 1000))
+                : 0;
+              const mm = String(Math.floor(secsLeft / 60)).padStart(2, "0");
+              const ss = String(secsLeft % 60).padStart(2, "0");
+              const isExpired = paymentInfo?.status === "expired" || (paymentInfo?.status === "pending" && Boolean(paymentInfo?.expires_at) && secsLeft <= 0);
+              const isFailed = paymentInfo?.status === "failed";
+              return (
+                <>
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                    <Text style={{ fontSize: 18, fontWeight: "800", color: "#1E1540" }}>
+                      {paymentInfo?.status === "paid" ? copy.paidTitle : copy.title}
                     </Text>
-                    <TouchableOpacity
-                      onPress={() => payModalReq && Linking.openURL(careRequestReceiptUrl(payModalReq.id)).catch(() => {})}
-                      style={{ minHeight: 42, borderRadius: 10, backgroundColor: "#14693A", alignItems: "center", justifyContent: "center", marginTop: 4 }}
-                    >
-                      <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Download Receipt (PDF)</Text>
-                    </TouchableOpacity>
-                  </View>
-                ) : (
-                  <>
-                    <View style={{ backgroundColor: "#F8F6FF", borderRadius: 14, padding: 14, alignItems: "center", gap: 8 }}>
-                      <QrCode size={48} color="#3F1FA8" />
-                      <Text style={{ fontSize: 12, color: "#5B5478", textAlign: "center" }}>
-                        Status: {paymentInfo.status.toUpperCase()} · Order {paymentInfo.gateway_order_id}
-                      </Text>
-                    </View>
-                    {paymentInfo.upi_intent_url ? (
-                      <TouchableOpacity
-                        onPress={() => Linking.openURL(paymentInfo.upi_intent_url).catch(() => {})}
-                        style={{ minHeight: 46, borderRadius: 12, backgroundColor: "#5B33D6", alignItems: "center", justifyContent: "center" }}
-                      >
-                        <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Pay with UPI app</Text>
-                      </TouchableOpacity>
-                    ) : null}
-                    <TouchableOpacity
-                      disabled={payBusy}
-                      onPress={refreshPaymentStatus}
-                      style={{ minHeight: 42, borderRadius: 12, borderWidth: 1, borderColor: "#D1D5DB", alignItems: "center", justifyContent: "center" }}
-                    >
-                      <Text style={{ fontWeight: "700", color: "#1E1540" }}>Check payment status</Text>
-                    </TouchableOpacity>
-                    {paymentInfo.test_mode ? (
-                      <View style={{ flexDirection: "row", gap: 8 }}>
-                        <TouchableOpacity
-                          disabled={payBusy}
-                          onPress={() => handleMockPay("paid")}
-                          style={{ flex: 1, minHeight: 40, borderRadius: 10, backgroundColor: "#E6F6EC", alignItems: "center", justifyContent: "center" }}
-                        >
-                          <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#14693A" }}>Test: Mark Paid</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          disabled={payBusy}
-                          onPress={() => handleMockPay("failed")}
-                          style={{ flex: 1, minHeight: 40, borderRadius: 10, backgroundColor: "#FDE8E6", alignItems: "center", justifyContent: "center" }}
-                        >
-                          <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#B3261E" }}>Test: Fail</Text>
-                        </TouchableOpacity>
+                    {paymentInfo?.test_mode ? (
+                      <View style={{ backgroundColor: "#FEF3C7", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }}>
+                        <Text style={{ fontSize: 11.5, fontWeight: "800", color: "#92400E" }}>{copy.testMode}</Text>
                       </View>
                     ) : null}
-                  </>
-                )}
-              </>
-            ) : null}
-            <TouchableOpacity
-              onPress={() => setPayModalReq(null)}
-              style={{ minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: "#E5E7EB", alignItems: "center", justifyContent: "center" }}
-            >
-              <Text style={{ fontWeight: "700", color: "#1E1540" }}>Close</Text>
-            </TouchableOpacity>
+                  </View>
+                  {payError ? <Text style={{ fontSize: 13, color: "#B3261E", fontWeight: "700" }}>{payError}</Text> : null}
+                  {payBusy && !paymentInfo ? (
+                    <ActivityIndicator color="#5B33D6" />
+                  ) : paymentInfo ? (
+                    <>
+                      <Text style={{ fontSize: 26, fontWeight: "800", color: "#3F1FA8" }}>
+                        {formatInr(paymentInfo.amount_paise / 100)}
+                      </Text>
+                      {paymentInfo.status === "paid" ? (
+                        <View style={{ backgroundColor: "#E6F6EC", borderRadius: 14, padding: 14, gap: 8 }}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                            <ShieldCheck size={20} color="#14693A" />
+                            <Text style={{ fontSize: 15, fontWeight: "800", color: "#14693A", flex: 1 }}>
+                              {copy.paidFinding}
+                            </Text>
+                          </View>
+                          <Text style={{ fontSize: 12.5, color: "#14693A" }}>
+                            Receipt {paymentInfo.receipt_number} · Ref {paymentInfo.gateway_payment_id}
+                          </Text>
+                          <TouchableOpacity
+                            onPress={() => payModalReq && Linking.openURL(careRequestReceiptUrl(payModalReq.id)).catch(() => {})}
+                            style={{ minHeight: 42, borderRadius: 10, backgroundColor: "#14693A", alignItems: "center", justifyContent: "center", marginTop: 2 }}
+                          >
+                            <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Download Receipt (PDF)</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => {
+                              setPayModalReq(null);
+                              setViewMode("requests");
+                            }}
+                            style={{ minHeight: 42, borderRadius: 10, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#14693A", alignItems: "center", justifyContent: "center" }}
+                          >
+                            <Text style={{ color: "#14693A", fontWeight: "700" }}>{copy.viewStatus}</Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : isExpired ? (
+                        <View style={{ backgroundColor: "#FEF3C7", borderRadius: 14, padding: 14, gap: 10 }}>
+                          <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#92400E" }}>
+                            {copy.expiredMsg}
+                          </Text>
+                          <TouchableOpacity
+                            disabled={payBusy}
+                            onPress={() => payModalReq && openPayForRequest(payModalReq)}
+                            style={{ minHeight: 44, borderRadius: 12, backgroundColor: "#5B33D6", alignItems: "center", justifyContent: "center", opacity: payBusy ? 0.6 : 1 }}
+                          >
+                            <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>{copy.getNewQr}</Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : isFailed ? (
+                        <View style={{ backgroundColor: "#FDE8E6", borderRadius: 14, padding: 14, gap: 10 }}>
+                          <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#B3261E" }}>
+                            {paymentInfo.failure_reason || copy.failedMsg}
+                          </Text>
+                          <TouchableOpacity
+                            disabled={payBusy}
+                            onPress={() => payModalReq && openPayForRequest(payModalReq)}
+                            style={{ minHeight: 44, borderRadius: 12, backgroundColor: "#5B33D6", alignItems: "center", justifyContent: "center", opacity: payBusy ? 0.6 : 1 }}
+                          >
+                            <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>{copy.retry}</Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <>
+                          {paymentInfo.provider === "razorpay" ? (
+                            <>
+                              <TouchableOpacity
+                                disabled={payBusy || checkoutVisible || !paymentInfo.key_id}
+                                onPress={() => {
+                                  setPayError("");
+                                  setCheckoutVisible(true);
+                                }}
+                                style={{
+                                  minHeight: 50,
+                                  borderRadius: 14,
+                                  backgroundColor: "#5B33D6",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  opacity: payBusy || checkoutVisible ? 0.55 : 1,
+                                }}
+                              >
+                                <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "800" }}>
+                                  {copy.payBtn}
+                                </Text>
+                              </TouchableOpacity>
+                              {paymentInfo.qr_image_url ? (
+                                <View style={{ backgroundColor: "#F8F6FF", borderRadius: 14, padding: 14, alignItems: "center", gap: 8 }}>
+                                  <Text style={{ fontSize: 13, fontWeight: "700", color: "#1E1540" }}>
+                                    {copy.scanQr}
+                                  </Text>
+                                  <Image
+                                    source={{ uri: paymentInfo.qr_image_url }}
+                                    style={{ width: 180, height: 180, borderRadius: 12, backgroundColor: "#FFFFFF" }}
+                                    resizeMode="contain"
+                                  />
+                                  {paymentInfo.expires_at ? (
+                                    <Text style={{ fontSize: 12, fontWeight: "700", color: "#5B5478" }}>
+                                      {copy.expiresIn}: {mm}:{ss}
+                                    </Text>
+                                  ) : null}
+                                </View>
+                              ) : null}
+                            </>
+                          ) : null}
+                          <TouchableOpacity
+                            disabled={payBusy}
+                            onPress={refreshPaymentStatus}
+                            style={{ minHeight: 42, borderRadius: 12, borderWidth: 1, borderColor: "#D1D5DB", alignItems: "center", justifyContent: "center" }}
+                          >
+                            <Text style={{ fontWeight: "700", color: "#1E1540" }}>Check payment status</Text>
+                          </TouchableOpacity>
+                          {paymentInfo.provider === "mock" && paymentInfo.test_mode ? (
+                            <View style={{ flexDirection: "row", gap: 8 }}>
+                              <TouchableOpacity
+                                disabled={payBusy}
+                                onPress={() => handleMockPay("paid")}
+                                style={{ flex: 1, minHeight: 40, borderRadius: 10, backgroundColor: "#E6F6EC", alignItems: "center", justifyContent: "center" }}
+                              >
+                                <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#14693A" }}>Test: Mark Paid</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                disabled={payBusy}
+                                onPress={() => handleMockPay("failed")}
+                                style={{ flex: 1, minHeight: 40, borderRadius: 10, backgroundColor: "#FDE8E6", alignItems: "center", justifyContent: "center" }}
+                              >
+                                <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#B3261E" }}>Test: Fail</Text>
+                              </TouchableOpacity>
+                            </View>
+                          ) : null}
+                        </>
+                      )}
+                    </>
+                  ) : null}
+                  <TouchableOpacity
+                    onPress={() => {
+                      setCheckoutVisible(false);
+                      setPayModalReq(null);
+                    }}
+                    style={{ minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: "#E5E7EB", alignItems: "center", justifyContent: "center" }}
+                  >
+                    <Text style={{ fontWeight: "700", color: "#1E1540" }}>{copy.close}</Text>
+                  </TouchableOpacity>
+                </>
+              );
+            })()}
           </View>
         </View>
       </Modal>
+      {payModalReq && paymentInfo?.provider === "razorpay" && paymentInfo.key_id ? (
+        <RazorpayCheckoutModal
+          visible={checkoutVisible}
+          keyId={paymentInfo.key_id}
+          orderId={paymentInfo.gateway_order_id}
+          amountPaise={paymentInfo.amount_paise}
+          currency={paymentInfo.currency}
+          description={`VivoQuest Extra Care #${payModalReq.id}`}
+          onSuccess={async (res) => {
+            setCheckoutVisible(false);
+            setPayBusy(true);
+            setPayError("");
+            try {
+              const verified = await verifyCareRequestRazorpayPayment(token, payModalReq.id, res);
+              setPaymentInfo(verified);
+              await load(true);
+            } catch (e: unknown) {
+              setPayError(e instanceof Error ? e.message : "Could not verify payment.");
+            } finally {
+              setPayBusy(false);
+            }
+          }}
+          onFailed={(reason) => {
+            setCheckoutVisible(false);
+            setPayError(reason || "Payment failed. Please try again.");
+            refreshPaymentStatus();
+          }}
+          onDismiss={() => {
+            setCheckoutVisible(false);
+            setPayError("Checkout cancelled. You can retry anytime.");
+          }}
+        />
+      ) : null}
     </View>
   );
 }

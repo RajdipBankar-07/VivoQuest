@@ -32,6 +32,10 @@ export interface Visit {
   patient_accepted: boolean;
   completed_at?: string | null;
   change_reason: string;
+  proposed_by_role?: "nurse" | "patient" | string | null;
+  previous_visit_date?: string | null;
+  previous_visit_time?: string | null;
+  proposal_version?: number;
   needs_nurse?: boolean;
   cover_needed?: boolean;
   arrived_at?: string | null;
@@ -305,8 +309,11 @@ export function fetchVisits(token: string): Promise<Visit[]> {
   return apiFetch("/visits", token);
 }
 
-export function acceptVisit(token: string, visitId: number): Promise<Visit> {
-  return apiFetch(`/visits/${visitId}/accept`, token, { method: "POST" });
+export function acceptVisit(token: string, visitId: number, proposalVersion?: number): Promise<Visit> {
+  return apiFetch(`/visits/${visitId}/accept`, token, {
+    method: "POST",
+    body: proposalVersion !== undefined ? JSON.stringify({ proposal_version: proposalVersion }) : undefined,
+  });
 }
 
 export function proposeVisitTime(
@@ -917,8 +924,12 @@ export interface ExtraCarePaymentInfo {
   care_request_id: number;
   patient_id: number;
   provider: string;
+  key_id?: string;
+  order_id?: string;
   gateway_order_id: string;
   gateway_payment_id: string;
+  qr_id?: string;
+  qr_image_url?: string;
   upi_qr_payload: string;
   upi_intent_url: string;
   amount_paise: number;
@@ -975,6 +986,21 @@ export function mockPayCareRequest(
   return apiFetch(`/patient/care-requests/${requestId}/mock-pay`, token, {
     method: "POST",
     body: JSON.stringify({ outcome }),
+  });
+}
+
+export function verifyCareRequestRazorpayPayment(
+  token: string,
+  requestId: number,
+  payload: {
+    razorpay_payment_id: string;
+    razorpay_order_id: string;
+    razorpay_signature: string;
+  }
+): Promise<ExtraCarePaymentInfo> {
+  return apiFetch(`/patient/care-requests/${requestId}/payment/verify`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 
@@ -1869,11 +1895,31 @@ export function deleteNurseThreads(
   });
 }
 
+export interface NurseThreadCoverRequest {
+  id: number;
+  visit_id: number;
+  from_nurse: number;
+  to_nurse: number;
+  status: string;
+  created_at: string | null;
+  expires_at: string | null;
+  decided_at: string | null;
+  visit_date: string | null;
+  visit_time: string | null;
+  duration_minutes: number | null;
+  area: string;
+  care_type: string[];
+  is_incoming: boolean;
+  is_transferred_back: boolean;
+  current_nurse_name: string | null;
+}
+
 export function fetchNurseThreadMessages(
   token: string,
   threadId: number
 ): Promise<{
   thread: NurseThreadItem;
+  cover_requests?: NurseThreadCoverRequest[];
   messages: NurseMessageItem[];
 }> {
   return apiFetch(`/nurse/threads/${threadId}/messages`, token);

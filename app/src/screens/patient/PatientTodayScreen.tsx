@@ -62,6 +62,7 @@ import {
 import { downloadAndShareVisitReportPdf } from "../../pdfReport";
 import { CircularProgressRing } from "../../components/CircularProgressRing";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
+import { ProposeTimeSheet } from "../../components/nurse/ProposeTimeSheet";
 import { ErrorState, LoadingState } from "../../components/States";
 import { getFriendlyStatusLabel } from "../../components/StatusBadge";
 import { CareChecklistItem, useTodaysCare } from "../../hooks/useTodaysCare";
@@ -70,7 +71,7 @@ import { getSlotScheduleInfo, syncMedicineNotifications } from "../../notificati
 import { getAcknowledgedAlertIds, getLocalTicksForDate, saveLocalTicksForDate } from "../../storage/localState";
 import { theme, useTextScale } from "../../theme";
 import { formatFriendlyDate } from "../../utils/dateFormat";
-import { getCanonicalVisitStatus, getPatientStatusLabel, isVisitNeedingNurseArrangement } from "../../utils/visitStatus";
+import { getCanonicalVisitStatus, getRescheduleStatusText, isVisitNeedingNurseArrangement } from "../../utils/visitStatus";
 
 const MENU_TIP_STORAGE_KEY = "vq_patient_menu_tip_seen_v1";
 
@@ -269,6 +270,7 @@ export default function PatientTodayScreen({
   const [refreshing, setRefreshing] = useState(false);
   const [busyDoseId, setBusyDoseId] = useState<number | null>(null);
   const [busyVisitId, setBusyVisitId] = useState<number | null>(null);
+  const [proposeHeroVisit, setProposeHeroVisit] = useState<Visit | null>(null);
   const [savingMood, setSavingMood] = useState<CheckinMood | null>(null);
   const [error, setError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -397,7 +399,7 @@ export default function PatientTodayScreen({
     setBusyVisitId(visitId);
     setError("");
     try {
-      const updated = await acceptVisit(token, visitId);
+      const updated = await acceptVisit(token, visitId, heroVisit?.id === visitId ? heroVisit.proposal_version : undefined);
       setVisits((prev) => prev.map((v) => (v.id === visitId ? updated : v)));
     } catch (e: unknown) {
       if (e instanceof ApiError && e.status === 409 && e.code === "NURSE_TIME_CONFLICT") {
@@ -486,15 +488,25 @@ export default function PatientTodayScreen({
   const feelingDoneToday = Boolean(todayCheckin);
   const openCareReq = careRequests.find((cr) => cr.status === "REQUESTED" || cr.status === "ASSIGNED") || null;
 
-  const visitsNeedingNurse = visits.filter((v) => isVisitNeedingNurseArrangement(getCanonicalVisitStatus(v)));
+  const visitsNeedingNurse = visits.filter(
+    (v) =>
+      isVisitNeedingNurseArrangement(getCanonicalVisitStatus(v)) &&
+      (v.status || "").toUpperCase() !== "PROPOSED" &&
+      !v.nurse_name
+  );
   const arrangingNurseDates = Array.from(
     new Set(visitsNeedingNurse.map((v) => formatFriendlyDate(v.visit_date, lang)).filter(Boolean))
   ).join(", ");
   const heroCanonicalStatus = heroVisit ? getCanonicalVisitStatus(heroVisit) : null;
-  const heroWaitingPatientConfirm = heroCanonicalStatus === "patient_pending";
-  const heroStatusLabel = heroCanonicalStatus ? getPatientStatusLabel(heroCanonicalStatus) : "";
+  const heroIsNurseProposal = Boolean(
+    heroVisit &&
+      (heroVisit.status || "").toUpperCase() === "PROPOSED" &&
+      (heroVisit.proposed_by_role === "nurse" || (heroVisit.nurse_accepted && !heroVisit.patient_accepted))
+  );
+  const heroWaitingPatientConfirm = heroCanonicalStatus === "patient_pending" || heroIsNurseProposal;
+  const heroStatusLabel = heroVisit ? getRescheduleStatusText(heroVisit, "patient") : "";
   const heroStatusColors = heroCanonicalStatus
-    ? getStatusTagColors(heroStatusLabel)
+    ? getStatusTagColors(heroCanonicalStatus === "confirmed" ? "Confirmed" : heroStatusLabel)
     : { bg: COLORS.pendingBg, text: COLORS.pendingText };
 
   // Today's Care: first 2 items that are due or missed (fall back to first 2 items if none due/missed)
@@ -646,15 +658,87 @@ export default function PatientTodayScreen({
                       : "Assigned soon"}
                   </Text>
                   <Text style={{ fontFamily: FONT_FAMILY, fontSize: 12.5, color: COLORS.textSecondary, marginTop: 2 }}>
-                    {heroVisit.status === "PROPOSED" && heroVisit.nurse_accepted && !heroVisit.patient_accepted
-                      ? getStr(lang, "nurseAskedToMove")
+                    {heroIsNurseProposal
+                      ? "New time, please confirm"
+                      : heroVisit.status === "PROPOSED" && heroVisit.proposed_by_role === "patient"
+                      ? "Waiting for nurse"
                       : "Home Care Visit"}
                   </Text>
                 </View>
               </View>
             ) : null}
 
+            {heroIsNurseProposal && heroVisit ? (
+              <View
+                style={{
+                  marginTop: 12,
+                  backgroundColor: COLORS.pendingBg,
+                  borderRadius: 14,
+                  padding: 12,
+                  gap: 4,
+                }}
+              >
+                <Text style={{ fontFamily: FONT_FAMILY, fontSize: 13, fontWeight: "800", color: COLORS.pendingText }}>
+                  New time, please confirm
+                </Text>
+                {heroVisit.previous_visit_date || heroVisit.previous_visit_time ? (
+                  <Text style={{ fontFamily: FONT_FAMILY, fontSize: 12.5, color: COLORS.textSecondary }}>
+                    Old time: {formatFriendlyDate(heroVisit.previous_visit_date || heroVisit.visit_date, lang)} · {heroVisit.previous_visit_time || ""}
+                  </Text>
+                ) : null}
+                <Text style={{ fontFamily: FONT_FAMILY, fontSize: 13, fontWeight: "700", color: COLORS.text }}>
+                  New time: {formatFriendlyDate(heroVisit.visit_date, lang)} · {heroVisit.visit_time}
+                </Text>
+                {heroVisit.change_reason ? (
+                  <Text style={{ fontFamily: FONT_FAMILY, fontSize: 12.5, color: COLORS.textSecondary }}>
+                    Reason: {heroVisit.change_reason}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
             {/* Primary Gradient Button(s) */}
+            {heroIsNurseProposal && heroVisit ? (
+              <View style={{ flexDirection: "row", gap: 10, marginTop: 14 }}>
+                <TouchableOpacity
+                  disabled={busyVisitId === heroVisit.id}
+                  onPress={() => handleAcceptVisit(heroVisit.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Accept"
+                  style={{
+                    flex: 1,
+                    minHeight: 48,
+                    borderRadius: 24,
+                    backgroundColor: COLORS.btnEnd,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    opacity: busyVisitId === heroVisit.id ? 0.6 : 1,
+                  }}
+                >
+                  <Text style={{ fontFamily: FONT_FAMILY, color: "#FFFFFF", fontSize: 14.5, fontWeight: "700" }}>
+                    {busyVisitId === heroVisit.id ? "Please wait..." : "Accept"}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setProposeHeroVisit(heroVisit)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Choose another time"
+                  style={{
+                    flex: 1.2,
+                    minHeight: 48,
+                    borderRadius: 24,
+                    backgroundColor: COLORS.lightPurple,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    paddingHorizontal: 10,
+                  }}
+                >
+                  <Text style={{ fontFamily: FONT_FAMILY, color: COLORS.btnEnd, fontSize: 13.5, fontWeight: "700" }}>
+                    Choose another time
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
             <View style={{ flexDirection: "row", gap: 10, marginTop: 16 }}>
               <TouchableOpacity
                 onLayout={(e) => {
@@ -725,8 +809,9 @@ export default function PatientTodayScreen({
                 </TouchableOpacity>
               ) : null}
             </View>
+            )}
 
-            {heroWaitingPatientConfirm ? (
+            {heroWaitingPatientConfirm && !heroIsNurseProposal ? (
               <View
                 style={{
                   marginTop: 12,
@@ -1711,6 +1796,19 @@ export default function PatientTodayScreen({
           </View>
         </Pressable>
       </Modal>
+      {proposeHeroVisit ? (
+        <ProposeTimeSheet
+          visible
+          token={token}
+          visit={proposeHeroVisit}
+          lang={lang}
+          onClose={() => setProposeHeroVisit(null)}
+          onProposed={(updated) => {
+            setProposeHeroVisit(null);
+            setVisits((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+          }}
+        />
+      ) : null}
     </View>
   );
 }

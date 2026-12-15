@@ -60,7 +60,14 @@ function inferTarget(
   }
   if (low.includes("report") || low.includes("completed")) return { target: "reports", label: "Open Reports" };
   if (low.includes("plan") || low.includes("medicine")) return { target: "plan", label: "Open My Plan" };
-  if (low.includes("visit") || low.includes("nurse") || low.includes("time")) return { target: "visits", label: "Open Visits" };
+  if (low.includes("visit") || low.includes("nurse") || low.includes("time")) {
+    const idMatch = text.match(/visit\s*#?(\d+)/i);
+    return {
+      target: "visits",
+      label: "Open Visits",
+      visitId: idMatch ? Number(idMatch[1]) : undefined,
+    };
+  }
   return null;
 }
 

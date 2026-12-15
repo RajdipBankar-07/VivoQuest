@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -156,6 +157,17 @@ export default function PatientMessagesScreen({
       if (m.live_expires_at && new Date(m.live_expires_at).getTime() <= Date.now()) return false;
       return true;
     }) || null;
+
+  const scrollRef = useRef<React.ElementRef<typeof ScrollView> | null>(null);
+
+  useEffect(() => {
+    const sub = Keyboard.addListener("keyboardDidShow", () => {
+      setTimeout(() => {
+        scrollRef.current?.scrollToEnd({ animated: true });
+      }, 80);
+    });
+    return () => sub.remove();
+  }, []);
 
   // Foreground 12s updates while live share is active
   useEffect(() => {
@@ -485,7 +497,7 @@ export default function PatientMessagesScreen({
   return (
     <KeyboardAvoidingView
       style={{ flex: 1, backgroundColor: "#F4F1FF" }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior={Platform.OS === "ios" ? "padding" : "height"}
     >
       {/* Clean Header matching mockup */}
       <View
@@ -627,6 +639,10 @@ export default function PatientMessagesScreen({
       )}
 
       <ScrollView
+        ref={scrollRef}
+        onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
+        keyboardShouldPersistTaps="handled"
+        style={{ flex: 1 }}
         contentContainerStyle={{ padding: 16, paddingBottom: 20, flexGrow: 1 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
       >

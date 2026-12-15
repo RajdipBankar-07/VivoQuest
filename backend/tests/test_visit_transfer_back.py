@@ -202,7 +202,7 @@ def test_transfer_back_third_nurse_and_separate_visit_threads():
         assert asha_th1_after["current_nurse_id"] == priya_id
         assert asha_th1_after["can_assign"] is False
 
-        # 3. Separate thread for Visit 2 between Priya and Asha (never mixed with Visit 1)
+        # 3. Same thread for Visit 2 between Priya and Asha (one chat per nurse pair)
         th2_r = client.post(
             "/nurse/threads",
             headers=priya_h,
@@ -210,10 +210,11 @@ def test_transfer_back_third_nurse_and_separate_visit_threads():
         )
         assert th2_r.status_code in (200, 201), th2_r.text
         th2_id = th2_r.json()["id"]
-        assert th2_id != th1_id
+        assert th2_id == th1_id
         th2_msgs = client.get(f"/nurse/threads/{th2_id}/messages", headers=priya_h).json()
         assert th2_msgs["thread"]["visit_id"] == v2_id
-        assert th2_msgs["thread"]["cover_request_id"] is None
+        assert len(th2_msgs["cover_requests"]) >= 2
+        assert any(cr["is_transferred_back"] is True for cr in th2_msgs["cover_requests"])
 
         # 4. Third nurse transfer: Priya transfers Visit 1 to Meera
         cov_meera = client.post(

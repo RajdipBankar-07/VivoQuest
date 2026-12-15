@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   Platform,
@@ -30,6 +31,7 @@ import {
   NurseAdminMessageItem,
   NurseMessageItem,
   NursePatient,
+  NurseThreadCoverRequest,
   NurseThreadItem,
   NurseVisit,
   PatientMessageItem,
@@ -168,6 +170,9 @@ export default function NurseMessagesScreen({
   const [toastBanner, setToastBanner] = useState("");
   const nurseScrollRef = useRef<React.ElementRef<typeof ScrollView> | null>(null);
   const adminScrollRef = useRef<React.ElementRef<typeof ScrollView> | null>(null);
+  const patientScrollRef = useRef<React.ElementRef<typeof ScrollView> | null>(null);
+  const [nurseCoverRequests, setNurseCoverRequests] = useState<NurseThreadCoverRequest[]>([]);
+  const [launchFromCoverSearch, setLaunchFromCoverSearch] = useState(false);
   const [adminChatOpen, setAdminChatOpen] = useState(false);
   const [adminMessages, setAdminMessages] = useState<NurseAdminMessageItem[]>([]);
   const [adminDraftText, setAdminDraftText] = useState("");
@@ -276,9 +281,6 @@ export default function NurseMessagesScreen({
         setVisitDateById(vMap);
         setVisitTodayPatientIds(todayPids);
         setNurseThreads(nThreads);
-        onUnreadNurseCountChange?.(
-          nThreads.reduce((acc, t) => acc + (t.unread_count || 0), 0)
-        );
         const activePatients = filterActiveNursePatients(visits, patients);
         const list = await Promise.all(
           activePatients.map(async (p) => {
@@ -308,14 +310,28 @@ export default function NurseMessagesScreen({
     loadList(false);
   }, [loadList]);
 
+  useEffect(() => {
+    onUnreadNurseCountChange?.(
+      nurseThreads.reduce((acc, t) => acc + (t.unread_count || 0), 0)
+    );
+  }, [nurseThreads, onUnreadNurseCountChange]);
+
   const openNurseThread = useCallback(
     async (
       threadId: number,
       otherNurseName: string,
       topic: string,
       closedAt: string | null = null,
-      coverMeta?: { coverRequestId?: number | null; coverStatus?: string | null; isIncoming?: boolean }
+      coverMeta?: {
+        coverRequestId?: number | null;
+        coverStatus?: string | null;
+        isIncoming?: boolean;
+        fromCoverSearch?: boolean;
+      }
     ) => {
+      if (coverMeta?.fromCoverSearch !== undefined) {
+        setLaunchFromCoverSearch(coverMeta.fromCoverSearch);
+      }
       setSelectedNurseThread({
         id: threadId,
         otherNurseName,
@@ -337,6 +353,7 @@ export default function NurseMessagesScreen({
         }
         setNowTick(Date.now());
         setNurseMessages(res.messages || []);
+        setNurseCoverRequests(res.cover_requests || []);
         setSelectedNurseThread((prev) =>
           prev
             ? {
@@ -365,13 +382,9 @@ export default function NurseMessagesScreen({
               }
             : prev
         );
-        setNurseThreads((prev) => {
-          const next = prev.map((t) => (t.id === threadId ? { ...t, unread_count: 0 } : t));
-          onUnreadNurseCountChange?.(
-            next.reduce((acc, t) => acc + (t.unread_count || 0), 0)
-          );
-          return next;
-        });
+        setNurseThreads((prev) =>
+          prev.map((t) => (t.id === threadId ? { ...t, unread_count: 0 } : t))
+        );
       } catch (e: unknown) {
         setError(e instanceof Error ? e.message : "Could not load conversation");
       } finally {
@@ -401,7 +414,9 @@ export default function NurseMessagesScreen({
       openNurseThread(
         initialNurseThread.threadId,
         initialNurseThread.otherNurseName || getNurseStr(lang, "nursesSegment"),
-        topic
+        topic,
+        null,
+        { fromCoverSearch: true }
       );
       onClearInitialNurseThread?.();
     }
@@ -424,12 +439,26 @@ export default function NurseMessagesScreen({
   }, [initialAdminChatPrefill, token, onClearInitialAdminChatPrefill]);
 
   useEffect(() => {
-    if (!selectedNurseThread || (selectedNurseThread.coverStatus || "").toUpperCase() !== "PENDING") {
+    const hasPendingReq =
+      (selectedNurseThread?.coverStatus || "").toUpperCase() === "PENDING" ||
+      nurseCoverRequests.some((r) => (r.status || "").toUpperCase() === "PENDING");
+    if (!selectedNurseThread || !hasPendingReq) {
       return;
     }
     const id = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [selectedNurseThread?.id, selectedNurseThread?.coverStatus]);
+  }, [selectedNurseThread?.id, selectedNurseThread?.coverStatus, nurseCoverRequests]);
+
+  useEffect(() => {
+    const sub = Keyboard.addListener("keyboardDidShow", () => {
+      setTimeout(() => {
+        nurseScrollRef.current?.scrollToEnd({ animated: true });
+        adminScrollRef.current?.scrollToEnd({ animated: true });
+        patientScrollRef.current?.scrollToEnd({ animated: true });
+      }, 80);
+    });
+    return () => sub.remove();
+  }, []);
 
   function toggleThreadSelection(threadId: number) {
     setSelectedThreadIds((prev) => {
@@ -445,11 +474,7 @@ export default function NurseMessagesScreen({
     try {
       const res = await deleteNurseThreads(token, selectedThreadIds);
       const removed = new Set(res.deleted_ids || selectedThreadIds);
-      setNurseThreads((prev) => {
-        const next = prev.filter((t) => !removed.has(t.id));
-        onUnreadNurseCountChange?.(next.reduce((acc, t) => acc + (t.unread_count || 0), 0));
-        return next;
-      });
+      setNurseThreads((prev) => prev.filter((t) => !removed.has(t.id)));
       setConfirmThreadDeleteOpen(false);
       setThreadSelectMode(false);
       setSelectedThreadIds([]);
@@ -511,12 +536,13 @@ export default function NurseMessagesScreen({
     }
   }
 
-  async function handleCancelCoverRequest() {
-    if (!selectedNurseThread?.coverRequestId || assignBusy) return;
+  async function handleCancelCoverRequest(requestId?: number) {
+    const targetId = requestId ?? selectedNurseThread?.coverRequestId;
+    if (!selectedNurseThread || !targetId || assignBusy) return;
     setAssignBusy(true);
     setError("");
     try {
-      await cancelCoverRequest(token, selectedNurseThread.coverRequestId);
+      await cancelCoverRequest(token, targetId);
       await openNurseThread(
         selectedNurseThread.id,
         selectedNurseThread.otherNurseName,
@@ -603,7 +629,7 @@ export default function NurseMessagesScreen({
     return (
       <KeyboardAvoidingView
         style={{ flex: 1, backgroundColor: "#F5F3FF" }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
         <NurseSubScreenHeader
           title="Message the admin"
@@ -772,7 +798,7 @@ export default function NurseMessagesScreen({
     return (
       <KeyboardAvoidingView
         style={{ flex: 1, backgroundColor: "#F5F3FF" }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
         {/* Purple Header */}
         <NurseSubScreenHeader
@@ -887,58 +913,363 @@ export default function NurseMessagesScreen({
         >
           {threadLoading ? (
             <LoadingState count={3} />
-          ) : nurseMessages.length === 0 ? (
+          ) : nurseMessages.length === 0 && nurseCoverRequests.length === 0 ? (
             <View style={{ paddingVertical: 16, alignItems: "center" }}>
               <Text style={{ fontSize: 13.5, color: nurseTheme.colors.muted, textAlign: "center" }}>
                 Say hi to check if she is free, then assign the visit below.
               </Text>
             </View>
           ) : (
-            nurseMessages.map((m) => {
-              const isMine = currentUserId !== undefined && m.sender_id === currentUserId;
-              return (
-                <View
-                  key={m.id}
-                  style={{
-                    alignSelf: isMine ? "flex-end" : "flex-start",
-                    maxWidth: "82%",
-                    backgroundColor: isMine ? "#5B33D6" : "#FFFFFF",
-                    borderWidth: isMine ? 0 : 1,
-                    borderColor: nurseTheme.colors.line,
-                    borderRadius: 18,
-                    paddingHorizontal: 14,
-                    paddingVertical: 11,
-                  }}
-                >
-                  <Text
+            (() => {
+              type TimelineItem =
+                | { kind: "msg"; sortMs: number; key: string; msg: NurseMessageItem }
+                | { kind: "req"; sortMs: number; key: string; req: NurseThreadCoverRequest };
+              const timeline: TimelineItem[] = [
+                ...nurseMessages.map((m) => ({
+                  kind: "msg" as const,
+                  sortMs: Date.parse(m.created_at) || 0,
+                  key: `msg-${m.id}`,
+                  msg: m,
+                })),
+                ...nurseCoverRequests.map((r) => ({
+                  kind: "req" as const,
+                  sortMs: (r.created_at ? Date.parse(r.created_at) : 0) || 0,
+                  key: `req-${r.id}`,
+                  req: r,
+                })),
+              ].sort((a, b) => a.sortMs - b.sortMs);
+
+              return timeline.map((item) => {
+                if (item.kind === "msg") {
+                  const m = item.msg;
+                  const isMine = currentUserId !== undefined && m.sender_id === currentUserId;
+                  return (
+                    <View
+                      key={item.key}
+                      style={{
+                        alignSelf: isMine ? "flex-end" : "flex-start",
+                        maxWidth: "82%",
+                        backgroundColor: isMine ? "#5B33D6" : "#FFFFFF",
+                        borderWidth: isMine ? 0 : 1,
+                        borderColor: nurseTheme.colors.line,
+                        borderRadius: 18,
+                        paddingHorizontal: 14,
+                        paddingVertical: 11,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 15,
+                          color: isMine ? "#FFFFFF" : nurseTheme.colors.ink,
+                          lineHeight: 21,
+                        }}
+                      >
+                        {m.text}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 11.5,
+                          color: isMine ? "#E0E7FF" : nurseTheme.colors.muted,
+                          marginTop: 4,
+                          alignSelf: "flex-end",
+                        }}
+                      >
+                        {new Date(m.created_at).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </Text>
+                    </View>
+                  );
+                }
+
+                const req = item.req;
+                const rSt = (req.status || "").toUpperCase();
+                const rCreatedMs = req.created_at ? Date.parse(req.created_at) : NaN;
+                const rExpiresMs = req.expires_at
+                  ? Date.parse(req.expires_at)
+                  : !Number.isNaN(rCreatedMs)
+                  ? rCreatedMs + 60 * 60 * 1000
+                  : NaN;
+                const rRemainingMs = !Number.isNaN(rExpiresMs)
+                  ? Math.max(0, rExpiresMs - adjustedNow)
+                  : 0;
+                const rExpired =
+                  rSt === "EXPIRED" ||
+                  (rSt === "PENDING" && !Number.isNaN(rExpiresMs) && rRemainingMs <= 0);
+                const rSentLabel = formatShortDateTime(req.created_at);
+                const rExpLabel = !Number.isNaN(rExpiresMs)
+                  ? formatShortDateTime(new Date(rExpiresMs).toISOString())
+                  : "";
+                const rHms = formatHMS(rRemainingMs);
+                const rDateFriendly = req.visit_date
+                  ? formatFriendlyDate(req.visit_date, lang)
+                  : "";
+                const rTimeLabel = req.visit_time || "";
+                const rDur = req.duration_minutes || 60;
+                const rEndLabel = (() => {
+                  const m = String(rTimeLabel)
+                    .trim()
+                    .toUpperCase()
+                    .match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/);
+                  if (!m) return "";
+                  let hr = parseInt(m[1], 10);
+                  const min = parseInt(m[2], 10);
+                  const ap = m[3];
+                  if (ap === "PM" && hr < 12) hr += 12;
+                  if (ap === "AM" && hr === 12) hr = 0;
+                  const endTotal = hr * 60 + min + rDur;
+                  const eH24 = Math.floor((endTotal % 1440) / 60);
+                  const eM = endTotal % 60;
+                  const eAp = eH24 >= 12 ? "PM" : "AM";
+                  const eH12 = eH24 % 12 || 12;
+                  return `${eH12}:${String(eM).padStart(2, "0")} ${eAp}`;
+                })();
+                const rCareStr =
+                  req.care_type && req.care_type.length > 0
+                    ? req.care_type.join(" · ")
+                    : "General · Care visit";
+                const rAreaStr = req.area || "Mumbai";
+
+                return (
+                  <View
+                    key={item.key}
                     style={{
-                      fontSize: 15,
-                      color: isMine ? "#FFFFFF" : nurseTheme.colors.ink,
-                      lineHeight: 21,
+                      backgroundColor: "#FFFFFF",
+                      borderRadius: 22,
+                      padding: 16,
+                      borderWidth: 1,
+                      borderColor: nurseTheme.colors.line,
+                      marginVertical: 4,
+                      gap: 8,
+                      ...nurseTheme.shadow.card,
                     }}
                   >
-                    {m.text}
-                  </Text>
-                  <Text
-                    style={{
-                      fontSize: 11.5,
-                      color: isMine ? "#E0E7FF" : nurseTheme.colors.muted,
-                      marginTop: 4,
-                      alignSelf: "flex-end",
-                    }}
-                  >
-                    {new Date(m.created_at).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </Text>
-                </View>
-              );
-            })
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: "800",
+                        color: "#5B33D6",
+                        letterSpacing: 0.8,
+                      }}
+                    >
+                      VISIT TO ASSIGN
+                    </Text>
+                    <Text style={{ fontSize: 17, fontWeight: "800", color: nurseTheme.colors.ink }}>
+                      {rDateFriendly}
+                      {rTimeLabel ? ` · ${rTimeLabel}${rEndLabel ? ` – ${rEndLabel}` : ""}` : ""}
+                    </Text>
+                    <Text style={{ fontSize: 13, color: nurseTheme.colors.muted }}>
+                      {rAreaStr} · {rCareStr}
+                    </Text>
+
+                    <View style={{ marginTop: 2, gap: 2 }}>
+                      {rSentLabel ? (
+                        <Text style={{ fontSize: 12.5, color: nurseTheme.colors.muted }}>
+                          Request Sent:{" "}
+                          <Text style={{ fontWeight: "700", color: nurseTheme.colors.ink }}>
+                            {rSentLabel}
+                          </Text>
+                        </Text>
+                      ) : null}
+                      {rExpLabel ? (
+                        <Text style={{ fontSize: 12.5, color: nurseTheme.colors.muted }}>
+                          Expires At:{" "}
+                          <Text style={{ fontWeight: "700", color: nurseTheme.colors.ink }}>
+                            {rExpLabel}
+                          </Text>
+                        </Text>
+                      ) : null}
+                    </View>
+
+                    {req.is_incoming && rSt === "PENDING" && !rExpired ? (
+                      <View style={{ flexDirection: "row", gap: 10, marginTop: 4 }}>
+                        <TouchableOpacity
+                          onPress={async () => {
+                            try {
+                              await acceptCoverRequest(token, req.id);
+                              await openNurseThread(
+                                selectedNurseThread.id,
+                                selectedNurseThread.otherNurseName,
+                                selectedNurseThread.topic,
+                                selectedNurseThread.closedAt
+                              );
+                              loadList(true);
+                            } catch (e: unknown) {
+                              setError(
+                                e instanceof Error
+                                  ? e.message
+                                  : "This request is no longer available"
+                              );
+                            }
+                          }}
+                          style={{
+                            flex: 1,
+                            minHeight: 46,
+                            borderRadius: 14,
+                            backgroundColor: "#5B33D6",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          <Text style={{ fontSize: 14.5, fontWeight: "700", color: "#FFFFFF" }}>
+                            Accept
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={async () => {
+                            try {
+                              await declineCoverRequest(token, req.id);
+                              await openNurseThread(
+                                selectedNurseThread.id,
+                                selectedNurseThread.otherNurseName,
+                                selectedNurseThread.topic,
+                                selectedNurseThread.closedAt
+                              );
+                              loadList(true);
+                            } catch {}
+                          }}
+                          style={{
+                            flex: 1,
+                            minHeight: 46,
+                            borderRadius: 14,
+                            backgroundColor: "#FDE8E6",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          <Text style={{ fontSize: 14.5, fontWeight: "700", color: "#A31F18" }}>
+                            Decline
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : rSt === "PENDING" && !rExpired && !req.is_incoming ? (
+                      <>
+                        <View
+                          style={{
+                            backgroundColor: "#FEF3C7",
+                            borderRadius: 14,
+                            padding: 12,
+                            marginTop: 2,
+                          }}
+                        >
+                          <Text style={{ fontSize: 14, fontWeight: "800", color: "#78350F" }}>
+                            Time Remaining: {rHms}
+                          </Text>
+                          <Text style={{ fontSize: 12.5, color: "#92400E", marginTop: 2 }}>
+                            If she does not reply in 1 hour, call or message her.
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: "row", gap: 10, marginTop: 4 }}>
+                          <TouchableOpacity
+                            disabled={!selectedNurseThread.otherNursePhone}
+                            onPress={() => {
+                              if (selectedNurseThread.otherNursePhone) {
+                                Linking.openURL(`tel:${selectedNurseThread.otherNursePhone}`).catch(
+                                  () => {}
+                                );
+                              }
+                            }}
+                            style={{
+                              flex: 1,
+                              minHeight: 42,
+                              borderRadius: 14,
+                              backgroundColor: "#FFFFFF",
+                              borderWidth: 1.5,
+                              borderColor: "#D6CEF0",
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: 6,
+                              opacity: selectedNurseThread.otherNursePhone ? 1 : 0.45,
+                            }}
+                          >
+                            <Phone size={15} color="#5B33D6" strokeWidth={2.2} />
+                            <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#5B33D6" }}>
+                              Call
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            disabled={assignBusy}
+                            onPress={() => handleCancelCoverRequest(req.id)}
+                            style={{
+                              flex: 1,
+                              minHeight: 42,
+                              borderRadius: 14,
+                              backgroundColor: "#FDE8E6",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              opacity: assignBusy ? 0.6 : 1,
+                            }}
+                          >
+                            <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#A31F18" }}>
+                              Cancel request
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      </>
+                    ) : rSt === "ACCEPTED" ? (
+                      <View
+                        style={{
+                          backgroundColor: "#E6F6EC",
+                          borderRadius: 12,
+                          padding: 10,
+                          marginTop: 2,
+                        }}
+                      >
+                        <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#14693A" }}>
+                          {req.is_transferred_back
+                            ? `Transferred back${
+                                req.decided_at ? ` · ${formatShortDateTime(req.decided_at)}` : ""
+                              }`
+                            : `${req.current_nurse_name || selectedNurseThread.otherNurseName} accepted${
+                                req.decided_at ? ` · ${formatShortDateTime(req.decided_at)}` : ""
+                              }`}
+                        </Text>
+                      </View>
+                    ) : rExpired ? (
+                      <View
+                        style={{
+                          backgroundColor: "#FDE8E6",
+                          borderRadius: 12,
+                          padding: 10,
+                          marginTop: 2,
+                        }}
+                      >
+                        <Text style={{ fontSize: 13.5, fontWeight: "800", color: "#A31F18" }}>
+                          Request Expired
+                        </Text>
+                      </View>
+                    ) : (
+                      <View
+                        style={{
+                          backgroundColor: "#F1F5F9",
+                          borderRadius: 12,
+                          padding: 10,
+                          marginTop: 2,
+                        }}
+                      >
+                        <Text style={{ fontSize: 13, fontWeight: "700", color: "#475569" }}>
+                          Request {rSt.toLowerCase()}
+                          {req.decided_at ? ` · ${formatShortDateTime(req.decided_at)}` : ""}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                );
+              });
+            })()
           )}
 
-          {/* VISIT TO ASSIGN card below messages */}
-          {selectedNurseThread.visitId ? (
+          {/* NEW transfer card: shown ONLY when opened from Find a cover nurse and no pending request for this visit */}
+          {launchFromCoverSearch &&
+          selectedNurseThread.visitId &&
+          selectedNurseThread.canAssign &&
+          !nurseCoverRequests.some(
+            (r) =>
+              r.visit_id === selectedNurseThread.visitId &&
+              (r.status || "").toUpperCase() === "PENDING"
+          ) ? (
             <View
               style={{
                 backgroundColor: "#FFFFFF",
@@ -961,219 +1292,28 @@ export default function NurseMessagesScreen({
               <Text style={{ fontSize: 13, color: nurseTheme.colors.muted }}>
                 {areaStr} · {careTypesStr}
               </Text>
-
-              {selectedNurseThread.coverRequestId &&
-              requestSentLabel &&
-              !(selectedNurseThread.canAssign && coverSt === "ACCEPTED") ? (
-                <View style={{ marginTop: 4, gap: 2 }}>
-                  <Text style={{ fontSize: 12.5, color: nurseTheme.colors.muted }}>
-                    Request Sent: <Text style={{ fontWeight: "700", color: nurseTheme.colors.ink }}>{requestSentLabel}</Text>
-                  </Text>
-                  {expiresAtLabel ? (
-                    <Text style={{ fontSize: 12.5, color: nurseTheme.colors.muted }}>
-                      Expires At: <Text style={{ fontWeight: "700", color: nurseTheme.colors.ink }}>{expiresAtLabel}</Text>
-                    </Text>
-                  ) : null}
-                  {coverSt === "PENDING" && !isTimerExpired ? (
-                    <Text style={{ fontSize: 13, color: "#78350F", marginTop: 2 }}>
-                      Time Remaining: <Text style={{ fontWeight: "800" }}>{timeRemainingHMS}</Text>
-                    </Text>
-                  ) : null}
-                </View>
-              ) : null}
-
-              {selectedNurseThread.isIncoming && coverSt === "PENDING" && !isTimerExpired && selectedNurseThread.coverRequestId ? (
-                <View style={{ flexDirection: "row", gap: 10, marginTop: 4 }}>
-                  <TouchableOpacity
-                    onPress={async () => {
-                      try {
-                        await acceptCoverRequest(token, selectedNurseThread.coverRequestId!);
-                        await openNurseThread(
-                          selectedNurseThread.id,
-                          selectedNurseThread.otherNurseName,
-                          selectedNurseThread.topic,
-                          selectedNurseThread.closedAt,
-                          { coverRequestId: selectedNurseThread.coverRequestId, coverStatus: "ACCEPTED", isIncoming: true }
-                        );
-                        loadList(true);
-                      } catch (e: unknown) {
-                        setError(e instanceof Error ? e.message : "This request is no longer available");
-                      }
-                    }}
-                    style={{
-                      flex: 1,
-                      minHeight: 46,
-                      borderRadius: 14,
-                      backgroundColor: "#5B33D6",
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Text style={{ fontSize: 14.5, fontWeight: "700", color: "#FFFFFF" }}>Accept</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={async () => {
-                      try {
-                        await declineCoverRequest(token, selectedNurseThread.coverRequestId!);
-                        await openNurseThread(
-                          selectedNurseThread.id,
-                          selectedNurseThread.otherNurseName,
-                          selectedNurseThread.topic,
-                          selectedNurseThread.closedAt,
-                          { coverRequestId: selectedNurseThread.coverRequestId, coverStatus: "DECLINED", isIncoming: true }
-                        );
-                        loadList(true);
-                      } catch {}
-                    }}
-                    style={{
-                      flex: 1,
-                      minHeight: 46,
-                      borderRadius: 14,
-                      backgroundColor: "#FDE8E6",
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Text style={{ fontSize: 14.5, fontWeight: "700", color: "#A31F18" }}>Decline</Text>
-                  </TouchableOpacity>
-                </View>
-              ) : coverSt === "PENDING" && !isTimerExpired && !selectedNurseThread.isIncoming ? (
-                <>
-                  <View
-                    style={{
-                      backgroundColor: "#FEF3C7",
-                      borderRadius: 14,
-                      padding: 12,
-                      marginTop: 4,
-                    }}
-                  >
-                    <Text style={{ fontSize: 14, fontWeight: "800", color: "#78350F" }}>
-                      Time Remaining: {timeRemainingHMS}
-                    </Text>
-                    <Text style={{ fontSize: 12.5, color: "#92400E", marginTop: 2 }}>
-                      If she does not reply in 1 hour, call or message her.
-                    </Text>
-                  </View>
-                  <View style={{ flexDirection: "row", gap: 10, marginTop: 4 }}>
-                    <TouchableOpacity
-                      disabled={!selectedNurseThread.otherNursePhone}
-                      onPress={() => {
-                        if (selectedNurseThread.otherNursePhone) {
-                          Linking.openURL(`tel:${selectedNurseThread.otherNursePhone}`).catch(() => {});
-                        }
-                      }}
-                      style={{
-                        flex: 1,
-                        minHeight: 42,
-                        borderRadius: 14,
-                        backgroundColor: "#FFFFFF",
-                        borderWidth: 1.5,
-                        borderColor: "#D6CEF0",
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 6,
-                        opacity: selectedNurseThread.otherNursePhone ? 1 : 0.45,
-                      }}
-                    >
-                      <Phone size={15} color="#5B33D6" strokeWidth={2.2} />
-                      <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#5B33D6" }}>Call</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      disabled={assignBusy}
-                      onPress={handleCancelCoverRequest}
-                      style={{
-                        flex: 1,
-                        minHeight: 42,
-                        borderRadius: 14,
-                        backgroundColor: "#FDE8E6",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        opacity: assignBusy ? 0.6 : 1,
-                      }}
-                    >
-                      <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#A31F18" }}>
-                        Cancel request
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </>
-              ) : coverSt === "ACCEPTED" && !selectedNurseThread.canAssign ? (
-                <View style={{ backgroundColor: "#E6F6EC", borderRadius: 12, padding: 10, marginTop: 4 }}>
-                  <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#14693A" }}>
-                    {selectedNurseThread.isBackWithMain
-                      ? `Back with ${selectedNurseThread.currentNurseName || selectedNurseThread.otherNurseName}`
-                      : `${selectedNurseThread.currentNurseName || selectedNurseThread.otherNurseName} is now covering this visit.`}
-                  </Text>
-                </View>
-              ) : isTimerExpired ? (
-                <>
-                  <View style={{ backgroundColor: "#FDE8E6", borderRadius: 12, padding: 10, marginTop: 4 }}>
-                    <Text style={{ fontSize: 13.5, fontWeight: "800", color: "#A31F18" }}>
-                      Request Expired
-                    </Text>
-                  </View>
-                  {selectedNurseThread.canAssign ? (
-                    <TouchableOpacity
-                      disabled={assignBusy}
-                      onPress={() => setConfirmAssignOpen(true)}
-                      style={{
-                        minHeight: 46,
-                        borderRadius: 23,
-                        backgroundColor: "#5B33D6",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        marginTop: 4,
-                        opacity: assignBusy ? 0.6 : 1,
-                      }}
-                    >
-                      <Text style={{ fontSize: 14.5, fontWeight: "700", color: "#FFFFFF" }}>
-                        {selectedNurseThread.isOtherMainNurse
-                          ? `Transfer back to ${selectedNurseThread.otherNurseName}`
-                          : `Transfer this visit to ${selectedNurseThread.otherNurseName}`}
-                      </Text>
-                    </TouchableOpacity>
-                  ) : null}
-                </>
-              ) : selectedNurseThread.canAssign ? (
-                <>
-                  {coverSt === "DECLINED" ? (
-                    <View style={{ backgroundColor: "#F1F5F9", borderRadius: 12, padding: 10, marginTop: 4 }}>
-                      <Text style={{ fontSize: 13, fontWeight: "700", color: "#475569" }}>
-                        Request declined.
-                      </Text>
-                    </View>
-                  ) : null}
-                  <TouchableOpacity
-                    disabled={assignBusy}
-                    onPress={() => setConfirmAssignOpen(true)}
-                    style={{
-                      minHeight: 48,
-                      borderRadius: 24,
-                      backgroundColor: "#5B33D6",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      marginTop: 4,
-                      opacity: assignBusy ? 0.6 : 1,
-                    }}
-                  >
-                    <Text style={{ fontSize: 15, fontWeight: "700", color: "#FFFFFF" }}>
-                      {selectedNurseThread.isOtherMainNurse
-                        ? `Transfer back to ${selectedNurseThread.otherNurseName}`
-                        : `Transfer this visit to ${selectedNurseThread.otherNurseName}`}
-                    </Text>
-                  </TouchableOpacity>
-                  <Text style={{ fontSize: 12, color: nurseTheme.colors.muted, textAlign: "center" }}>
-                    She has 1 hour to accept. The admin is told.
-                  </Text>
-                </>
-              ) : coverSt ? (
-                <View style={{ backgroundColor: "#F1F5F9", borderRadius: 12, padding: 10, marginTop: 4 }}>
-                  <Text style={{ fontSize: 13, fontWeight: "700", color: "#475569" }}>
-                    Request {coverSt.toLowerCase()}.
-                  </Text>
-                </View>
-              ) : null}
+              <TouchableOpacity
+                disabled={assignBusy}
+                onPress={() => setConfirmAssignOpen(true)}
+                style={{
+                  minHeight: 48,
+                  borderRadius: 24,
+                  backgroundColor: "#5B33D6",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  marginTop: 4,
+                  opacity: assignBusy ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ fontSize: 15, fontWeight: "700", color: "#FFFFFF" }}>
+                  {selectedNurseThread.isOtherMainNurse
+                    ? `Transfer back to ${selectedNurseThread.otherNurseName}`
+                    : `Transfer this visit to ${selectedNurseThread.otherNurseName}`}
+                </Text>
+              </TouchableOpacity>
+              <Text style={{ fontSize: 12, color: nurseTheme.colors.muted, textAlign: "center" }}>
+                She has 1 hour to accept. The admin is told.
+              </Text>
             </View>
           ) : null}
         </ScrollView>
@@ -1272,7 +1412,7 @@ export default function NurseMessagesScreen({
     return (
       <KeyboardAvoidingView
         style={{ flex: 1, backgroundColor: nurseTheme.colors.background }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
         <NurseSubScreenHeader
           title={selectedPatient.name}
@@ -1318,6 +1458,8 @@ export default function NurseMessagesScreen({
         ) : null}
 
         <ScrollView
+          ref={patientScrollRef}
+          onContentSizeChange={() => patientScrollRef.current?.scrollToEnd({ animated: true })}
           style={{ flex: 1 }}
           contentContainerStyle={{ padding: 16, paddingBottom: 20 }}
         >
@@ -1858,9 +2000,9 @@ export default function NurseMessagesScreen({
                     : "#92400E";
                 const statusLabel =
                   reqSt === "ACCEPTED"
-                    ? `Accepted${vDate ? ` · ${formatFriendlyDate(vDate, lang)}` : ""}${
-                        th.cover_visit_time ? ` · ${th.cover_visit_time}` : ""
-                      }`
+                    ? `${th.is_back_with_main ? "Transferred back" : "Accepted"}${
+                        vDate ? ` · ${formatFriendlyDate(vDate, lang)}` : ""
+                      }${th.cover_visit_time ? ` · ${th.cover_visit_time}` : ""}`
                     : reqSt === "DECLINED"
                     ? "Declined"
                     : reqSt === "CANCELLED"
@@ -1898,6 +2040,7 @@ export default function NurseMessagesScreen({
                           coverRequestId: th.cover_request_id,
                           coverStatus: th.cover_request_status,
                           isIncoming: th.is_incoming,
+                          fromCoverSearch: false,
                         });
                       }}
                       style={{ flexDirection: "row", alignItems: "center", gap: 12 }}

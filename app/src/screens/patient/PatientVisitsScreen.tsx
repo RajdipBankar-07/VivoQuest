@@ -31,7 +31,7 @@ import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { getFriendlyStatusLabel } from "../../components/StatusBadge";
 import { theme } from "../../theme";
 import { formatFriendlyDate } from "../../utils/dateFormat";
-import { getCanonicalVisitStatus, getPatientStatusLabel, isVisitNeedingNurseArrangement } from "../../utils/visitStatus";
+import { getCanonicalVisitStatus, getPatientStatusLabel, getRescheduleStatusText, isVisitNeedingNurseArrangement } from "../../utils/visitStatus";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = [
@@ -356,7 +356,7 @@ export default function PatientVisitsScreen({
     const isPastIncomplete = v.visit_date < todayIso && !isCompleted && !isCancelled;
     const isHighlighted = v.id === highlightedVisitId;
     const badge = getDateBadgeParts(v.visit_date);
-    const statusLabel = isPastIncomplete ? "Overdue" : getPatientStatusLabel(cs);
+    const statusLabel = isPastIncomplete ? "Overdue" : getRescheduleStatusText(v, "patient");
     const statusColors = isPastIncomplete
       ? { bg: COLORS.pendingBg, text: COLORS.pendingText }
       : getStatusTagColors(statusLabel);

@@ -99,12 +99,12 @@ def test_patient_family_consent_reminders_and_reports():
 
         fam1_h = _login_headers(client, "rohan_fam@vivoquest.com", temp_pw)
 
-        # 3. Family CANNOT see plan, files, reminders, or accept/propose visits
+        # 3. Family CANNOT see plan, files, reminders; completed visit cannot be accepted/proposed (409)
         assert client.get(f"/patients/{p1_id}/plans", headers=fam1_h).status_code == 403
         assert client.get(f"/patients/{p1_id}/files", headers=fam1_h).status_code == 403
         assert client.get("/reminders", headers=fam1_h).status_code == 403
-        assert client.post(f"/visits/{visit_id}/accept", headers=fam1_h).status_code == 403
-        assert client.post(f"/visits/{visit_id}/propose-time", headers=fam1_h, json={"visit_date": "2026-12-10", "visit_time": "11:00 AM", "reason": "x"}).status_code == 403
+        assert client.post(f"/visits/{visit_id}/accept", headers=fam1_h).status_code == 409
+        assert client.post(f"/visits/{visit_id}/propose-time", headers=fam1_h, json={"visit_date": "2026-12-10", "visit_time": "11:00 AM", "reason": "x"}).status_code == 409
 
         # 4. Family CAN see visits and completed report
         assert len(client.get("/visits", headers=fam1_h).json()) == 6

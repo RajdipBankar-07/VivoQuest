@@ -75,14 +75,19 @@ interface CareTemplateItem {
 }
 
 interface FamilyRow {
-  consent_id: number;
+  id?: number;
+  consent_id?: number;
   family_user_id: number;
   full_name: string;
   email: string;
+  relation?: string;
+  is_legal_guardian?: boolean;
+  guardian_document_ref?: string;
+  guardian_verified_at?: string | null;
   can_view_plan: boolean;
   can_tick_reminders: boolean;
   can_view_charges?: boolean;
-  consented_at: string;
+  consented_at?: string;
 }
 
 export default function AdminPatientDetailPage() {
@@ -120,12 +125,27 @@ export default function AdminPatientDetailPage() {
   const [famTempPw, setFamTempPw] = useState("");
   const [revokeTarget, setRevokeTarget] = useState<FamilyRow | null>(null);
 
+  const [guardName, setGuardName] = useState("");
+  const [guardEmail, setGuardEmail] = useState("");
+  const [guardRelation, setGuardRelation] = useState("Son");
+  const [guardDocRef, setGuardDocRef] = useState("");
+  const [guardDocsChecked, setGuardDocsChecked] = useState(false);
+  const [editingGuardian, setEditingGuardian] = useState<FamilyRow | null>(null);
+  const [editGuardDocRef, setEditGuardDocRef] = useState("");
+  const [editGuardRelation, setEditGuardRelation] = useState("Other");
+
+  const [emgName, setEmgName] = useState("");
+  const [emgPhone, setEmgPhone] = useState("");
+  const [emgEmail, setEmgEmail] = useState("");
+  const [emgRelation, setEmgRelation] = useState("");
+  const [emgConsent, setEmgConsent] = useState(false);
+
   const loadAll = useCallback(async (token: string) => {
     setLoading(true);
     setError("");
     try {
       const headers = { Authorization: `Bearer ${token}` };
-      const [pRes, fRes, plRes, puRes, tRes, vRes, famRes] = await Promise.all([
+      const [pRes, fRes, plRes, puRes, tRes, vRes, famRes, emgRes] = await Promise.all([
         fetch(`${API_URL}/admin/patients/${patientId}`, { headers }),
         fetch(`${API_URL}/patients/${patientId}/files`, { headers }),
         fetch(`${API_URL}/patients/${patientId}/plans`, { headers }),
@@ -133,6 +153,7 @@ export default function AdminPatientDetailPage() {
         fetch(`${API_URL}/care-templates`, { headers }),
         fetch(`${API_URL}/visits?patient_id=${patientId}`, { headers }),
         fetch(`${API_URL}/patients/${patientId}/family`, { headers }),
+        fetch(`${API_URL}/admin/patients/${patientId}/emergency-contact`, { headers }),
       ]);
       if (pRes.status === 401 || pRes.status === 403) {
         clearSessionAndRedirect(router);
@@ -154,6 +175,14 @@ export default function AdminPatientDetailPage() {
       if (tRes.ok) setTemplates(await tRes.json());
       if (vRes.ok) setVisits(await vRes.json());
       if (famRes.ok) setFamily(await famRes.json());
+      if (emgRes.ok) {
+        const emg = await emgRes.json();
+        setEmgName(emg.emergency_contact_name || "");
+        setEmgPhone(emg.emergency_contact_phone || "");
+        setEmgEmail(emg.emergency_contact_email || "");
+        setEmgRelation(emg.emergency_contact_relation || "");
+        setEmgConsent(Boolean(emg.emergency_contact_consent));
+      }
     } catch {
       setError("Could not load patient details.");
     } finally {
@@ -341,13 +370,107 @@ export default function AdminPatientDetailPage() {
     if (!sess) return;
     setBusyKey("revoke-fam");
     try {
-      const res = await fetch(`${API_URL}/patients/${patientId}/family/${revokeTarget.consent_id}`, {
+      const targetId = revokeTarget.id ?? revokeTarget.consent_id;
+      const endpoint = revokeTarget.is_legal_guardian
+        ? `${API_URL}/admin/patients/${patientId}/legal-guardian/${targetId}`
+        : `${API_URL}/patients/${patientId}/family/${targetId}`;
+      const res = await fetch(endpoint, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${sess.token}` },
       });
       if (!res.ok) throw new Error("Could not revoke access");
       setRevokeTarget(null);
-      showToast("Family access revoked.");
+      showToast(revokeTarget.is_legal_guardian ? "Legal guardian removed." : "Family access revoked.");
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Failed", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleAddGuardian(e: FormEvent) {
+    e.preventDefault();
+    if (busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("add-guard");
+    try {
+      const res = await fetch(`${API_URL}/admin/patients/${patientId}/legal-guardian`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+        body: JSON.stringify({
+          full_name: guardName.trim(),
+          email: guardEmail.trim(),
+          relation: guardRelation,
+          document_ref: guardDocRef.trim(),
+          documents_checked: guardDocsChecked,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not add legal guardian");
+      setGuardName("");
+      setGuardEmail("");
+      setGuardDocRef("");
+      setGuardDocsChecked(false);
+      showToast("Legal guardian verified and added.");
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Failed", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleUpdateGuardian(e: FormEvent) {
+    e.preventDefault();
+    if (!editingGuardian || busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("edit-guard");
+    try {
+      const targetId = editingGuardian.id ?? editingGuardian.consent_id;
+      const res = await fetch(`${API_URL}/admin/patients/${patientId}/legal-guardian/${targetId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+        body: JSON.stringify({
+          relation: editGuardRelation,
+          document_ref: editGuardDocRef.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not update legal guardian");
+      setEditingGuardian(null);
+      showToast("Legal guardian updated.");
+      await loadAll(sess.token);
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : "Failed", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleSaveEmergencyContact(e: FormEvent) {
+    e.preventDefault();
+    if (busyKey) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyKey("save-emg");
+    try {
+      const res = await fetch(`${API_URL}/admin/patients/${patientId}/emergency-contact`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+        body: JSON.stringify({
+          emergency_contact_name: emgName.trim(),
+          emergency_contact_phone: emgPhone.trim(),
+          emergency_contact_email: emgEmail.trim() || null,
+          emergency_contact_relation: emgRelation.trim(),
+          emergency_contact_consent: emgConsent,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not save emergency contact");
+      showToast("Emergency contact saved.");
       await loadAll(sess.token);
     } catch (e: unknown) {
       showToast(e instanceof Error ? e.message : "Failed", "error");
@@ -717,25 +840,146 @@ export default function AdminPatientDetailPage() {
                       <EmptyState title="No family members" description="Add up to 6 family members with read-only access." />
                     ) : (
                       <ul className="divide-y divide-slate-200">
-                        {family.map((f) => (
-                          <li key={f.consent_id} className="flex items-center justify-between gap-3 py-2.5">
-                            <div>
-                              <div className="font-semibold text-slate-900">{f.full_name}</div>
-                              <div className="text-xs text-slate-500">{f.email}</div>
-                              <div className="mt-1 flex flex-wrap gap-1.5">
-                                <Badge tone={f.can_view_charges ? "success" : "neutral"}>
-                                  Can view charges: {f.can_view_charges ? "Yes" : "No"}
-                                </Badge>
+                        {family.map((f) => {
+                          const cid = f.id ?? f.consent_id;
+                          return (
+                            <li key={cid} className="flex items-center justify-between gap-3 py-2.5">
+                              <div>
+                                <div className="font-semibold text-slate-900">
+                                  {f.full_name} {f.relation ? `(${f.relation})` : ""}
+                                </div>
+                                <div className="text-xs text-slate-500">{f.email}</div>
+                                <div className="mt-1 flex flex-wrap gap-1.5">
+                                  {f.is_legal_guardian && (
+                                    <Badge tone="info">
+                                      Legal Guardian {f.guardian_document_ref ? `• Doc: ${f.guardian_document_ref}` : ""}
+                                    </Badge>
+                                  )}
+                                  <Badge tone={f.can_view_charges ? "success" : "neutral"}>
+                                    Can view charges: {f.can_view_charges ? "Yes" : "No"}
+                                  </Badge>
+                                </div>
                               </div>
-                            </div>
-                            <Button variant="danger" size="sm" onClick={() => setRevokeTarget(f)}>
-                              <ShieldAlert className="h-4 w-4" />
-                              Revoke
-                            </Button>
-                          </li>
-                        ))}
+                              <div className="flex items-center gap-2">
+                                {f.is_legal_guardian && (
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => {
+                                      setEditingGuardian(f);
+                                      setEditGuardRelation(f.relation || "Other");
+                                      setEditGuardDocRef(f.guardian_document_ref || "");
+                                    }}
+                                  >
+                                    Edit
+                                  </Button>
+                                )}
+                                <Button variant="danger" size="sm" onClick={() => setRevokeTarget(f)}>
+                                  <ShieldAlert className="h-4 w-4" />
+                                  {f.is_legal_guardian ? "Remove Guardian" : "Revoke"}
+                                </Button>
+                              </div>
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
+                  </Card>
+
+                  <Card
+                    title="Legal Guardian / Authorised Representative"
+                    subtitle="Set only by Admin after checking documents. Patient cannot remove this member."
+                  >
+                    {editingGuardian ? (
+                      <form onSubmit={handleUpdateGuardian} className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                        <div className="text-sm font-semibold text-slate-800">
+                          Editing Guardian: {editingGuardian.full_name}
+                        </div>
+                        <Select
+                          label="Relation"
+                          value={editGuardRelation}
+                          onChange={(e) => setEditGuardRelation(e.target.value)}
+                          options={["Son", "Daughter", "Spouse", "Parent", "Sibling", "Other"].map((r) => ({
+                            value: r,
+                            label: r,
+                          }))}
+                        />
+                        <Input
+                          label="Document Reference"
+                          value={editGuardDocRef}
+                          onChange={(e) => setEditGuardDocRef(e.target.value)}
+                          required
+                        />
+                        <div className="flex gap-2">
+                          <Button type="submit" variant="primary" size="sm" loading={busyKey === "edit-guard"}>
+                            Save Guardian
+                          </Button>
+                          <Button type="button" variant="secondary" size="sm" onClick={() => setEditingGuardian(null)}>
+                            Cancel
+                          </Button>
+                        </div>
+                      </form>
+                    ) : (
+                      <form onSubmit={handleAddGuardian} className="space-y-3">
+                        <Input label="Full Name" value={guardName} onChange={(e) => setGuardName(e.target.value)} required />
+                        <Input label="Email" type="email" value={guardEmail} onChange={(e) => setGuardEmail(e.target.value)} required />
+                        <Select
+                          label="Relation"
+                          value={guardRelation}
+                          onChange={(e) => setGuardRelation(e.target.value)}
+                          options={["Son", "Daughter", "Spouse", "Parent", "Sibling", "Other"].map((r) => ({
+                            value: r,
+                            label: r,
+                          }))}
+                        />
+                        <Input
+                          label="Verified Document Reference (e.g. Power of Attorney / ID #)"
+                          value={guardDocRef}
+                          onChange={(e) => setGuardDocRef(e.target.value)}
+                          required
+                        />
+                        <label className="flex items-center gap-2 text-sm text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={guardDocsChecked}
+                            onChange={(e) => setGuardDocsChecked(e.target.checked)}
+                          />
+                          I have checked and verified the legal authorisation documents.
+                        </label>
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          disabled={!guardDocsChecked || !guardDocRef.trim()}
+                          loading={busyKey === "add-guard"}
+                          loadingText="Saving..."
+                        >
+                          Add Legal Guardian
+                        </Button>
+                      </form>
+                    )}
+                  </Card>
+
+                  <Card
+                    title="Separate Emergency Contact"
+                    subtitle="Collected with patient consent. Receives ONLY short alerts for serious events (no chat, no reports)."
+                  >
+                    <form onSubmit={handleSaveEmergencyContact} className="space-y-3">
+                      <Input label="Emergency Contact Name" value={emgName} onChange={(e) => setEmgName(e.target.value)} />
+                      <Input label="Phone Number" value={emgPhone} onChange={(e) => setEmgPhone(e.target.value)} />
+                      <Input label="Email (optional)" type="email" value={emgEmail} onChange={(e) => setEmgEmail(e.target.value)} />
+                      <Input label="Relation" value={emgRelation} onChange={(e) => setEmgRelation(e.target.value)} />
+                      <label className="flex items-center gap-2 text-sm text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={emgConsent}
+                          onChange={(e) => setEmgConsent(e.target.checked)}
+                        />
+                        Patient consented to sending serious urgent alerts to this contact.
+                      </label>
+                      <Button type="submit" variant="primary" loading={busyKey === "save-emg"} loadingText="Saving...">
+                        Save Emergency Contact
+                      </Button>
+                    </form>
                   </Card>
                 </div>
               </SectionErrorBoundary>

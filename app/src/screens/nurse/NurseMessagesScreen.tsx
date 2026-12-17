@@ -16,6 +16,7 @@ import { AlertTriangle, Check, ChevronLeft, MapPin, MessageSquare, MoreVertical,
 import {
   acceptCoverRequest,
   cancelCoverRequest,
+  CareCircleMember,
   CheckinInputMethod,
   clearChatMessages,
   createCoverRequest,
@@ -178,6 +179,7 @@ export default function NurseMessagesScreen({
   const [adminDraftText, setAdminDraftText] = useState("");
   const [adminLoading, setAdminLoading] = useState(false);
   const [messages, setMessages] = useState<PatientMessageItem[]>([]);
+  const [patientMembers, setPatientMembers] = useState<CareCircleMember[]>([]);
   const [nurseMessages, setNurseMessages] = useState<NurseMessageItem[]>([]);
   const [draftText, setDraftText] = useState("");
   const [nurseDraftText, setNurseDraftText] = useState("");
@@ -588,6 +590,7 @@ export default function NurseMessagesScreen({
       try {
         const res = await fetchMessages(token, selectedPatient.id);
         setMessages(res.messages || []);
+        setPatientMembers(res.members || []);
       } catch {
         // ignore transient poll error
       }
@@ -602,6 +605,7 @@ export default function NurseMessagesScreen({
     try {
       const res = await fetchMessages(token, patient.id);
       setMessages(res.messages || []);
+      setPatientMembers(res.members || []);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not load conversation");
     } finally {
@@ -1416,7 +1420,11 @@ export default function NurseMessagesScreen({
       >
         <NurseSubScreenHeader
           title={selectedPatient.name}
-          subtitle="Patient · Non-urgent messages"
+          subtitle={
+            patientMembers.length > 0
+              ? `Care Circle: ${patientMembers.map((m) => m.full_name).join(", ")}`
+              : "Patient · Non-urgent messages"
+          }
           onBack={() => {
             setSelectedPatient(null);
             loadList(true);
@@ -1537,6 +1545,19 @@ export default function NurseMessagesScreen({
                         paddingVertical: 11,
                       }}
                     >
+                      {!m.is_mine && m.sender_name ? (
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: "800",
+                            color: nurseTheme.colors.primary,
+                            marginBottom: 3,
+                          }}
+                        >
+                          {m.sender_name}
+                          {m.sender_role ? ` · ${m.sender_role.toUpperCase()}` : ""}
+                        </Text>
+                      ) : null}
                       <Text
                         style={{
                           fontSize: 16,

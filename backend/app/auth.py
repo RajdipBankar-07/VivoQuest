@@ -90,7 +90,7 @@ def get_current_user(
         if user.role.name == "family":
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Family access has been revoked",
+                detail="Your access was ended by the patient",
             )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -426,7 +426,11 @@ export default function PatientMessagesScreen({
     }
   }
 
-  const nurseName = thread?.assigned_nurse?.full_name || "Assigned Nurse";
+  const nurseName = thread?.assigned_nurse?.full_name || "Care Circle";
+  const membersSummary =
+    thread?.members && thread.members.length > 0
+      ? `Care Circle: ${thread.members.map((m) => m.full_name).join(", ")}`
+      : "Assigned Home Nurse";
   const selectedMessages = (thread?.messages || []).filter((m) => selectedIds.includes(m.id));
   const canDeleteSelectedForEveryone =
     selectedMessages.length > 0 && selectedMessages.every(isMessageDeletableForEveryone);
@@ -541,9 +545,9 @@ export default function PatientMessagesScreen({
         </View>
         <View style={{ flex: 1 }}>
           <Text numberOfLines={1} style={{ fontSize: 17, fontWeight: "800", color: "#FFFFFF" }}>
-            {thread?.assigned_nurse ? nurseName : "Care Team Messages"}
+            {thread?.members && thread.members.length > 0 ? "Care Circle Chat" : thread?.assigned_nurse ? nurseName : "Care Team Messages"}
           </Text>
-          <Text numberOfLines={1} style={{ fontSize: 12.5, color: "rgba(255,255,255,0.82)" }}>Assigned Home Nurse</Text>
+          <Text numberOfLines={1} style={{ fontSize: 12.5, color: "rgba(255,255,255,0.82)" }}>{membersSummary}</Text>
         </View>
         {thread?.assigned_nurse ? (
           <TouchableOpacity
@@ -648,6 +652,26 @@ export default function PatientMessagesScreen({
       >
         {error ? <ErrorState message={error} onRetry={() => load(false)} /> : null}
 
+        {thread?.join_notices && thread.join_notices.length > 0 ? (
+          <View
+            style={{
+              backgroundColor: "#EDE7FF",
+              borderColor: "#D1C4F9",
+              borderWidth: 1,
+              borderRadius: 12,
+              padding: 10,
+              marginBottom: 10,
+              gap: 4,
+            }}
+          >
+            {thread.join_notices.map((notice, idx) => (
+              <Text key={idx} style={{ fontSize: 12.5, fontWeight: "700", color: "#3F1FA8" }}>
+                {notice}
+              </Text>
+            ))}
+          </View>
+        ) : null}
+
         {loading ? (
           <LoadingState count={3} />
         ) : !thread?.assigned_nurse ? (
@@ -725,6 +749,12 @@ export default function PatientMessagesScreen({
                       paddingVertical: 10,
                     }}
                   >
+                    {!m.is_mine && m.sender_name ? (
+                      <Text style={{ fontSize: 11.5, fontWeight: "800", color: "#5B33D6", marginBottom: 3 }}>
+                        {m.sender_name}
+                        {m.sender_role ? ` · ${m.sender_role.toUpperCase()}` : ""}
+                      </Text>
+                    ) : null}
                     <Text style={{ fontSize: 14.5, color: m.is_mine ? "#FFFFFF" : "#1E1540", lineHeight: 20 }}>
                       {m.body}
                     </Text>

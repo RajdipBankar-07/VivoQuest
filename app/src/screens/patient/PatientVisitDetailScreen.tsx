@@ -204,6 +204,16 @@ export default function PatientVisitDetailScreen({
                   )}
                 </Text>
               ) : null}
+              {visit.finished_at && visit.status !== "COMPLETED" && visit.status !== "CANCELLED" ? (
+                <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#9A5B00", marginTop: 2 }}>
+                  Visit done, report pending
+                </Text>
+              ) : null}
+              {visit.accepted_by_name ? (
+                <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.colors.successText, marginTop: 2 }}>
+                  Accepted by {visit.accepted_by_name}
+                </Text>
+              ) : null}
               {((visit.extra_charges_total || 0) > 0 ||
                 visit.has_pending_extra_charges ||
                 (visit.extra_charges_pending_count || 0) > 0) &&

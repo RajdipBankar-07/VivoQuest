@@ -65,9 +65,14 @@ class Patient(Base):
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     patient_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     assigned_nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    assigned_nurse_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     price_per_visit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_price: Mapped[int | None] = mapped_column(Integer, nullable=True)
     emergency_contact_name: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    emergency_contact_phone: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    emergency_contact_email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    emergency_contact_relation: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    emergency_contact_consent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     template_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     service_zone: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     city: Mapped[str] = mapped_column(String(64), default="Mumbai", nullable=False)
@@ -128,6 +133,8 @@ class Visit(Base):
     status: Mapped[str] = mapped_column(String(24), default="UNASSIGNED", nullable=False, index=True)
     nurse_accepted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     patient_accepted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    accepted_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    accepted_by_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     change_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
     proposed_by_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
     previous_visit_date: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -227,6 +234,16 @@ class FamilyConsent(Base):
     can_view_reports: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     can_view_checkins: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     can_view_charges: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    relation: Mapped[str] = mapped_column(String(32), default="Other", nullable=False)
+    is_emergency_contact: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    emergency_contact_consent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_legal_guardian: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    guardian_document_ref: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    guardian_verified_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    guardian_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    invite_status: Mapped[str] = mapped_column(String(24), default="ACCEPTED", nullable=False)
+    chat_joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    join_notice_shown_to_patient: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -404,7 +421,7 @@ class PatientMessage(Base):
     conversation_id: Mapped[int | None] = mapped_column(ForeignKey("patient_nurse_conversations.id"), nullable=True, index=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
     sender_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
-    recipient_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    recipient_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     body: Mapped[str] = mapped_column(Text, nullable=False)
     message_type: Mapped[str] = mapped_column(String(24), default="TEXT", nullable=False)
     lat: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -420,6 +437,20 @@ class PatientMessage(Base):
     deleted_for_everyone: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     deleted_for_everyone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PatientMessageHidden(Base):
+    """Per-user hidden messages (delete for me / clear chat) in Care Circle group chat."""
+
+    __tablename__ = "patient_message_hidden"
+    __table_args__ = (
+        UniqueConstraint("message_id", "user_id", name="uq_patient_message_hidden_msg_user"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    message_id: Mapped[int] = mapped_column(ForeignKey("patient_messages.id"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -485,6 +516,7 @@ class CareRequest(Base):
     decline_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     confirmed_visit_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     assigned_nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    assigned_nurse_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     matching_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     matching_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reminder_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

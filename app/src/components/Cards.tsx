@@ -100,6 +100,7 @@ export function VisitCard({
   const isArrangingNurse =
     !isDone &&
     visit.status !== "CANCELLED" &&
+    !visit.nurse_name?.trim() &&
     (Boolean(visit.needs_nurse) || Boolean(visit.cover_needed));
   const isNurseReschedule =
     visit.status === "PROPOSED" && Boolean(visit.nurse_accepted) && !visit.patient_accepted;
@@ -147,8 +148,28 @@ export function VisitCard({
               )}
             </Text>
           ) : null}
+          {visit.accepted_by_name ? (
+            <Text style={{ fontSize: 12.5, color: theme.colors.successText, marginTop: 2, fontWeight: "700" }}>
+              Accepted by {visit.accepted_by_name}
+            </Text>
+          ) : null}
         </View>
-        <StatusBadge status={visit.status} />
+        {visit.finished_at && !isDone && visit.status !== "CANCELLED" ? (
+          <View
+            style={{
+              backgroundColor: "#FFF4E5",
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+            }}
+          >
+            <Text style={{ fontSize: 11.5, fontWeight: "700", color: "#9A5B00" }}>
+              Visit done, report pending
+            </Text>
+          </View>
+        ) : (
+          <StatusBadge status={visit.status} />
+        )}
       </View>
 
       {isNurseReschedule ? (

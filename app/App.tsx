@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Platform, SafeAreaView, StatusBar as RNStatusBar, Text, TouchableOpacity, View } from "react-native";
+import { AppState, Linking, Platform, SafeAreaView, StatusBar as RNStatusBar, Text, TouchableOpacity, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   Manrope_400Regular,
@@ -16,12 +16,17 @@ import {
 import { useFonts } from "expo-font";
 import * as LocalAuthentication from "expo-local-authentication";
 import { StatusBar } from "expo-status-bar";
-import { AuthUser, clearSession, createOrGetNurseThread, fetchHealthAlerts, fetchMessages, fetchNotifications, fetchNurseMe, fetchNurseThreads, fetchNurseVisits, fetchNurseWipeLocal, fetchPatientMe, fetchSupportThreads, fetchVisits, loadSession, NursePatient, NurseVisit, setUnauthorizedHandler, Visit } from "./src/api";
+import { AuthUser, clearSession, createOrGetNurseThread, fetchFamilyMe, fetchHealthAlerts, fetchMessages, fetchNotifications, fetchNurseMe, fetchNurseThreads, fetchNurseVisits, fetchNurseWipeLocal, fetchPatientMe, fetchSupportThreads, fetchVisits, loadSession, NursePatient, NurseVisit, setFamilyRevokedHandler, setUnauthorizedHandler, Visit } from "./src/api";
 import { BottomNavigation, PatientTabKey } from "./src/components/BottomNavigation";
+import { FamilyBottomNavigation, FamilyTabKey } from "./src/components/FamilyBottomNavigation";
 import { NurseBottomNavigation, NurseTabKey } from "./src/components/NurseBottomNavigation";
 import { StaffBottomNavigation, StaffTabKey } from "./src/components/StaffBottomNavigation";
 import { API_BASE_URL } from "./src/config";
-import { registerForStaffPushToken, unregisterStaffPushToken } from "./src/notifications";
+import {
+  registerForStaffPushToken,
+  subscribeToStaffPushNotifications,
+  unregisterStaffPushToken,
+} from "./src/notifications";
 import LoginScreen from "./src/screens/LoginScreen";
 import NotificationsScreen from "./src/screens/NotificationsScreen";
 import ReportDetailScreen from "./src/screens/ReportDetailScreen";
@@ -43,6 +48,9 @@ import StaffRequestsScreen from "./src/screens/staff/StaffRequestsScreen";
 import { ErrorState, LoadingState } from "./src/components/States";
 import { getNurseStr } from "./src/i18n";
 import { getActiveNursePatientIds, wipeInactivePatientCaches } from "./src/utils/nurseAccess";
+import FamilyChatScreen from "./src/screens/family/FamilyChatScreen";
+import FamilyHomeScreen from "./src/screens/family/FamilyHomeScreen";
+import FamilyMoreScreen from "./src/screens/family/FamilyMoreScreen";
 import FamilyVisitsScreen from "./src/screens/family/FamilyVisitsScreen";
 import PatientAlertsScreen from "./src/screens/patient/PatientAlertsScreen";
 import PatientChargesScreen from "./src/screens/patient/PatientChargesScreen";
@@ -85,7 +93,8 @@ type Screen =
   | "patient_family"
   | "plan"
   | "reports"
-  | "report_detail";
+  | "report_detail"
+  | "support";
 
 type PatientSubScreen =
   | null
@@ -144,6 +153,14 @@ export default function App() {
   const [selectedVisit, setSelectedVisit] = useState<Visit | null>(null);
   const [planPatientId, setPlanPatientId] = useState<number | null>(null);
   const [patientTab, setPatientTab] = useState<PatientTabKey>("home");
+  const [familyTab, setFamilyTab] = useState<FamilyTabKey>("home");
+  const [familyRefreshTick, setFamilyRefreshTick] = useState(0);
+  const [familyMeta, setFamilyMeta] = useState<{
+    patientId: number | null;
+    patientName: string;
+    canViewReports: boolean;
+    canViewCarePlan: boolean;
+  }>({ patientId: null, patientName: "", canViewReports: false, canViewCarePlan: false });
   const [patientSub, setPatientSub] = useState<PatientSubScreen>(null);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   const [unreadPatientMsgs, setUnreadPatientMsgs] = useState(0);
@@ -162,6 +179,8 @@ export default function App() {
   const [textSize, setTextSize] = useState<TextSizeSetting>("default");
   const [appLockEnabled, setAppLockEnabled] = useState(false);
   const [locked, setLocked] = useState(false);
+  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(null);
+  const [revokedInfo, setRevokedInfo] = useState<{ email?: string; token?: string; message?: string } | null>(null);
   const backgroundAtRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -197,8 +216,19 @@ export default function App() {
       fetchPatientMe(token)
         .then((me) => setPlanPatientId(me.id))
         .catch(() => {});
+    } else if (token && user?.role === "family") {
+      fetchFamilyMe(token)
+        .then((me) =>
+          setFamilyMeta({
+            patientId: me.patient_id,
+            patientName: me.patient_name,
+            canViewReports: Boolean(me.can_view_reports),
+            canViewCarePlan: Boolean(me.can_view_care_plan ?? me.can_view_plan),
+          })
+        )
+        .catch(() => {});
     }
-  }, [token, user?.role]);
+  }, [token, user?.role, familyTab]);
 
   const checkNurseProfileGate = useCallback(async () => {
     if (!token || user?.role !== "nurse") {
@@ -244,7 +274,7 @@ export default function App() {
       setNurseProfileComplete(null);
       setNurseGateError("");
       setStaffType("nursing");
-      if (token && user?.role === "patient") {
+      if (token && (user?.role === "patient" || user?.role === "family")) {
         registerForStaffPushToken(token).catch(() => {});
       }
     }
@@ -282,7 +312,19 @@ export default function App() {
         .then((list) => setUnreadNurseMsgs(list.reduce((acc, t) => acc + (t.unread_count || 0), 0)))
         .catch(() => {});
     }
-  }, [token, user?.role, patientSub, patientTab, nurseTab, screen]);
+    if (token && user?.role === "family") {
+      fetchNotifications(token)
+        .then((list) => setUnreadNotifs(list.filter((n) => !n.is_read).length))
+        .catch(() => {});
+    }
+  }, [token, user?.role, patientSub, patientTab, nurseTab, familyTab, screen, familyRefreshTick]);
+
+  useEffect(() => {
+    if (!token || user?.role !== "family") return;
+    return subscribeToStaffPushNotifications(() => {
+      setFamilyRefreshTick((n) => n + 1);
+    });
+  }, [token, user?.role]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -291,6 +333,37 @@ export default function App() {
       setSelectedVisit(null);
       setScreen("home");
     });
+
+    setFamilyRevokedHandler((message) => {
+      setUser((prevUser) => {
+        setToken((prevToken) => {
+          setRevokedInfo({
+            email: prevUser?.email,
+            token: prevToken || undefined,
+            message,
+          });
+          return null;
+        });
+        return null;
+      });
+      clearSession().catch(() => {});
+      setSelectedVisit(null);
+      setScreen("home");
+    });
+
+    const extractInviteToken = (url: string | null | undefined) => {
+      if (!url) return;
+      const match = url.match(/[?&]token=([^&]+)/);
+      if (match && match[1]) {
+        const decoded = decodeURIComponent(match[1]);
+        setPendingInviteToken(decoded);
+        clearSession().catch(() => {});
+        setToken(null);
+        setUser(null);
+      }
+    };
+    Linking.getInitialURL().then(extractInviteToken).catch(() => {});
+    const linkSub = Linking.addEventListener("url", (ev) => extractInviteToken(ev.url));
 
     (async () => {
       try {
@@ -307,6 +380,9 @@ export default function App() {
               setToken(sess.token);
               setUser(sess.user);
             } else {
+              if (res.status === 403 && sess.user?.role === "family") {
+                setRevokedInfo({ email: sess.user.email, token: sess.token });
+              }
               await clearSession();
             }
           } finally {
@@ -319,6 +395,10 @@ export default function App() {
         setReady(true);
       }
     })();
+
+    return () => {
+      linkSub.remove();
+    };
   }, []);
 
   useEffect(() => {
@@ -334,7 +414,7 @@ export default function App() {
   }, [token, user?.role]);
 
   async function handleLogout() {
-    if (token && (user?.role === "nurse" || user?.role === "patient")) {
+    if (token && (user?.role === "nurse" || user?.role === "patient" || user?.role === "family")) {
       await unregisterStaffPushToken(token).catch(() => {});
     }
     await clearSession();
@@ -365,7 +445,13 @@ export default function App() {
       <SafeAreaView style={[styles.screen, { paddingTop: safeTop }]}>
         <StatusBar style="dark" />
         <LoginScreen
+          pendingInviteToken={pendingInviteToken}
+          onClearInviteToken={() => setPendingInviteToken(null)}
+          revokedInfo={revokedInfo}
+          onClearRevokedInfo={() => setRevokedInfo(null)}
           onSuccess={(t, u) => {
+            setRevokedInfo(null);
+            setPendingInviteToken(null);
             setToken(t);
             setUser(u);
             setNurseTab("today");
@@ -776,43 +862,136 @@ export default function App() {
 
   if (user.role === "family") {
     return (
-      <SafeAreaView style={[styles.screen, { paddingTop: safeTop }]}>
-        <StatusBar style="dark" />
-        {screen === "home" && (
-          <FamilyVisitsScreen
-            token={token}
-            onOpenReports={() => setScreen("reports")}
-            onSelectReport={(v) => {
-              setSelectedVisit(v);
-              setScreen("report_detail");
+      <SafeAreaView style={styles.screen}>
+        <StatusBar style="light" />
+        <View style={{ flex: 1 }}>
+          {screen === "notifications" ? (
+            <NotificationsScreen
+              token={token}
+              patientName={familyMeta.patientName || "Family"}
+              onBack={() => {
+                setScreen("home");
+                setFamilyRefreshTick((n) => n + 1);
+              }}
+              onNavigateTab={(tab, visitId) => {
+                if (tab === "reports") {
+                  if (visitId) {
+                    setSelectedVisit({ id: visitId } as Visit);
+                    setScreen("report_detail");
+                  } else {
+                    setScreen("reports");
+                  }
+                } else if (tab === "visits") {
+                  setScreen("home");
+                  setFamilyTab("visits");
+                } else if (tab === "plan" && familyMeta.patientId) {
+                  setPlanPatientId(familyMeta.patientId);
+                  setScreen("plan");
+                } else {
+                  setScreen("home");
+                }
+              }}
+            />
+          ) : screen === "support" ? (
+            <PatientSupportScreen
+              token={token}
+              patientName={familyMeta.patientName || "Family"}
+              lang={lang}
+              onBack={() => setScreen("home")}
+              onOpenNotifications={() => setScreen("notifications")}
+            />
+          ) : screen === "plan" && planPatientId ? (
+            <PatientPlanScreen
+              token={token}
+              patientId={planPatientId}
+              patientName={familyMeta.patientName}
+              topInset={safeTop}
+              readOnlyChecklist
+              onBack={() => setScreen("home")}
+            />
+          ) : screen === "reports" ? (
+            <ReportsListScreen
+              token={token}
+              onSelectVisit={(v) => {
+                setSelectedVisit(v);
+                setScreen("report_detail");
+              }}
+              onBack={() => setScreen("home")}
+            />
+          ) : screen === "report_detail" && selectedVisit ? (
+            <ReportDetailScreen
+              token={token}
+              visitId={selectedVisit.id}
+              onBack={() => setScreen(familyTab === "visits" ? "home" : "home")}
+            />
+          ) : familyTab === "home" ? (
+            <FamilyHomeScreen
+              token={token}
+              topInset={safeTop}
+              unreadCount={unreadNotifs}
+              refreshTick={familyRefreshTick}
+              onUnreadCountChange={setUnreadNotifs}
+              onOpenVisits={() => setFamilyTab("visits")}
+              onOpenChat={() => setFamilyTab("chat")}
+              onOpenNotifications={() => setScreen("notifications")}
+              onOpenAdminChat={() => setScreen("support")}
+              onSelectReport={(visitId) => {
+                setSelectedVisit({ id: visitId } as Visit);
+                setScreen("report_detail");
+              }}
+              onLogout={handleLogout}
+            />
+          ) : familyTab === "visits" ? (
+            <FamilyVisitsScreen
+              token={token}
+              topInset={safeTop}
+              unreadCount={unreadNotifs}
+              onOpenNotifications={() => setScreen("notifications")}
+              onOpenAdminChat={() => setScreen("support")}
+              onLogout={handleLogout}
+              onSelectReport={(v) => {
+                setSelectedVisit(v);
+                setScreen("report_detail");
+              }}
+            />
+          ) : familyTab === "chat" ? (
+            <FamilyChatScreen
+              token={token}
+              patientName={familyMeta.patientName}
+              topInset={safeTop}
+              unreadCount={unreadNotifs}
+              onOpenNotifications={() => setScreen("notifications")}
+              onOpenAdminChat={() => setScreen("support")}
+              onLogout={handleLogout}
+            />
+          ) : (
+            <FamilyMoreScreen
+              patientId={familyMeta.patientId}
+              patientName={familyMeta.patientName}
+              canViewReports={familyMeta.canViewReports}
+              canViewCarePlan={familyMeta.canViewCarePlan}
+              topInset={safeTop}
+              unreadCount={unreadNotifs}
+              onOpenNotifications={() => setScreen("notifications")}
+              onOpenAdminChat={() => setScreen("support")}
+              onOpenReports={() => setScreen("reports")}
+              onOpenPlan={(pid) => {
+                setPlanPatientId(pid);
+                setScreen("plan");
+              }}
+              onLogout={handleLogout}
+            />
+          )}
+        </View>
+        {screen === "home" ? (
+          <FamilyBottomNavigation
+            activeTab={familyTab}
+            onSelectTab={(tab) => {
+              setScreen("home");
+              setFamilyTab(tab);
             }}
-            onOpenPlan={(pid) => {
-              setPlanPatientId(pid);
-              setScreen("plan");
-            }}
-            onLogout={handleLogout}
           />
-        )}
-        {screen === "plan" && planPatientId && (
-          <PatientPlanScreen token={token} patientId={planPatientId} onBack={() => setScreen("home")} />
-        )}
-        {screen === "reports" && (
-          <ReportsListScreen
-            token={token}
-            onSelectVisit={(v) => {
-              setSelectedVisit(v);
-              setScreen("report_detail");
-            }}
-            onBack={() => setScreen("home")}
-          />
-        )}
-        {screen === "report_detail" && selectedVisit && (
-          <ReportDetailScreen
-            token={token}
-            visitId={selectedVisit.id}
-            onBack={() => setScreen("reports")}
-          />
-        )}
+        ) : null}
       </SafeAreaView>
     );
   }

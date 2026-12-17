@@ -13,11 +13,14 @@ import {
 } from "react-native";
 import { Mail, User, UserPlus, Users } from "lucide-react-native";
 import {
+  cancelFamilyInvite,
   FamilyMemberItem,
+  FamilyRelation,
   fetchFamilyMembers,
   fetchPatientMe,
   inviteFamilyMemberV2,
   removeFamilyMember,
+  resendFamilyInvite,
   updateFamilyPermissions,
 } from "../../api";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -51,6 +54,8 @@ const CARD_SHADOW = {
   shadowRadius: 16,
   elevation: 3,
 } as const;
+
+const RELATIONS: FamilyRelation[] = ["Son", "Daughter", "Spouse", "Parent", "Sibling", "Other"];
 
 type FamilyPermKey =
   | "can_view_visits"
@@ -130,8 +135,10 @@ export default function PatientFamilyScreen({
   const [relationsById, setRelationsById] = useState<Record<number, string>>({});
 
   const [fullName, setFullName] = useState("");
-  const [contact, setContact] = useState("");
-  const [relation, setRelation] = useState("");
+  const [email, setEmail] = useState("");
+  const [relation, setRelation] = useState<FamilyRelation>("Son");
+  const [isEmergencyContact, setIsEmergencyContact] = useState(false);
+  const [emergencyConsent, setEmergencyConsent] = useState(false);
   const [inviteInfo, setInviteInfo] = useState("");
 
   const [loading, setLoading] = useState(true);
@@ -170,14 +177,13 @@ export default function PatientFamilyScreen({
   }
 
   const trimmedName = fullName.trim();
-  const trimmedContact = contact.trim();
-  const isEmailInput = trimmedContact.includes("@");
-  const isValidContact = isEmailInput
-    ? /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedContact)
-    : trimmedContact.replace(/\D/g, "").length >= 8;
+  const trimmedEmail = email.trim().toLowerCase();
+  const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail);
+  const emergencyOk = !isEmergencyContact || emergencyConsent;
   const canInvite =
     trimmedName.length > 0 &&
-    isValidContact &&
+    isValidEmail &&
+    emergencyOk &&
     members.length < 6 &&
     busyKey !== "invite";
 
@@ -189,20 +195,79 @@ export default function PatientFamilyScreen({
     try {
       const created = await inviteFamilyMemberV2(token, {
         full_name: trimmedName,
-        ...(isEmailInput ? { email: trimmedContact } : { phone: trimmedContact }),
+        email: trimmedEmail,
+        relation,
+        is_emergency_contact: isEmergencyContact,
+        emergency_contact_consent: isEmergencyContact ? emergencyConsent : false,
       });
-      if (relation.trim()) {
-        setRelationsById((prev) => ({ ...prev, [created.id]: relation.trim() }));
-      }
-      setInviteInfo(`Invite sent to ${created.full_name}. Code: ${created.otp_code}`);
+      setRelationsById((prev) => ({ ...prev, [created.id]: relation }));
+      setInviteInfo(
+        `Invite email sent to ${trimmedEmail} (valid 48 hours).`
+      );
       setFullName("");
-      setContact("");
-      setRelation("");
+      setEmail("");
+      setRelation("Son");
+      setIsEmergencyContact(false);
+      setEmergencyConsent(false);
       await load(true);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Could not invite family member");
     } finally {
       setBusyKey(null);
+    }
+  }
+
+  async function handleResend(m: FamilyMemberItem) {
+    if (busyKey) return;
+    setBusyKey(`resend-${m.id}`);
+    setError("");
+    try {
+      await resendFamilyInvite(token, m.id);
+      showToast(`Invite resent to ${m.email}`);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not resend invite");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleCancelInvite(m: FamilyMemberItem) {
+    if (busyKey) return;
+    setBusyKey(`cancel-${m.id}`);
+    setError("");
+    try {
+      await cancelFamilyInvite(token, m.id);
+      setMembers((prev) => prev.filter((item) => item.id !== m.id));
+      showToast(`Invite to ${m.full_name} cancelled`);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not cancel invite");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleToggleEmergency(m: FamilyMemberItem, val: boolean) {
+    if (!patientId) return;
+    setError("");
+    try {
+      const updated = await updateFamilyPermissions(token, patientId, m.id, {
+        is_emergency_contact: val,
+        emergency_contact_consent: val,
+      });
+      setMembers((prev) =>
+        prev.map((item) =>
+          item.id === m.id
+            ? {
+                ...item,
+                is_emergency_contact: Boolean(updated.is_emergency_contact),
+                emergency_contact_consent: Boolean(updated.emergency_contact_consent),
+              }
+            : item
+        )
+      );
+      showToast(val ? `${m.full_name} set as emergency contact` : "Emergency contact removed");
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not update emergency contact");
     }
   }
 
@@ -362,44 +427,126 @@ export default function PatientFamilyScreen({
           >
             <Mail size={18} color={COLORS.primary} />
             <TextInput
-              value={contact}
-              onChangeText={setContact}
-              placeholder="Email or phone number"
+              value={email}
+              onChangeText={setEmail}
+              placeholder="Family member's email address"
               placeholderTextColor="#948FB0"
               autoCapitalize="none"
               keyboardType="email-address"
               style={{ flex: 1, fontSize: s(15), color: COLORS.text, paddingVertical: 10 }}
-              accessibilityLabel="Email or phone number"
+              accessibilityLabel="Family member email"
             />
+          </View>
+
+          <View style={{ gap: 8 }}>
+            <Text style={{ fontSize: s(13), fontWeight: "700", color: COLORS.text }}>
+              Relation
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {RELATIONS.map((relOption) => {
+                const selected = relation === relOption;
+                return (
+                  <TouchableOpacity
+                    key={relOption}
+                    onPress={() => setRelation(relOption)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 8,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor: selected ? COLORS.primary : COLORS.border,
+                      backgroundColor: selected ? COLORS.primary : "#FAF9FE",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: s(13.5),
+                        fontWeight: "700",
+                        color: selected ? "#FFFFFF" : COLORS.text,
+                      }}
+                    >
+                      {relOption}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
 
           <View
             style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 10,
               borderWidth: 1,
               borderColor: COLORS.border,
               borderRadius: 16,
-              paddingHorizontal: 14,
-              minHeight: 50,
+              padding: 12,
               backgroundColor: "#FAF9FE",
+              gap: 8,
             }}
           >
-            <Users size={18} color={COLORS.primary} />
-            <TextInput
-              value={relation}
-              onChangeText={setRelation}
-              placeholder="Relation (e.g. Son, Daughter, Spouse)"
-              placeholderTextColor="#948FB0"
-              style={{ flex: 1, fontSize: s(15), color: COLORS.text, paddingVertical: 10 }}
-              accessibilityLabel="Relation"
-            />
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: s(14), fontWeight: "700", color: COLORS.text }}>
+                  Emergency contact
+                </Text>
+                <Text style={{ fontSize: s(12), color: COLORS.textSecondary, marginTop: 2 }}>
+                  Receives short urgent alerts (urgent reading or no response), even if later removed from Care Circle.
+                </Text>
+              </View>
+              <Switch
+                value={isEmergencyContact}
+                onValueChange={(val) => {
+                  setIsEmergencyContact(val);
+                  if (!val) setEmergencyConsent(false);
+                }}
+                trackColor={{ false: "#E2DCF5", true: COLORS.primary }}
+                thumbColor="#FFFFFF"
+                accessibilityLabel="Designate as emergency contact"
+              />
+            </View>
+
+            {isEmergencyContact ? (
+              <TouchableOpacity
+                onPress={() => setEmergencyConsent((v) => !v)}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: emergencyConsent }}
+                style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingTop: 4 }}
+              >
+                <View
+                  style={{
+                    width: 22,
+                    height: 22,
+                    borderRadius: 6,
+                    borderWidth: 2,
+                    borderColor: emergencyConsent ? COLORS.primary : COLORS.border,
+                    backgroundColor: emergencyConsent ? COLORS.primary : "#FFFFFF",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  {emergencyConsent ? <Text style={{ color: "#FFF", fontWeight: "800", fontSize: 13 }}>✓</Text> : null}
+                </View>
+                <Text style={{ flex: 1, fontSize: s(12.5), fontWeight: "600", color: COLORS.text }}>
+                  I consent to sending serious urgent alerts to this emergency contact.
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
 
-          <Text style={{ fontSize: s(12.5), color: COLORS.textSecondary, lineHeight: 18 }}>
-            They will get an invite and set their own password.
-          </Text>
+          <View
+            style={{
+              backgroundColor: "#F6F3FF",
+              borderRadius: 12,
+              padding: 11,
+              borderWidth: 1,
+              borderColor: COLORS.border,
+            }}
+          >
+            <Text style={{ fontSize: s(12.5), fontWeight: "600", color: COLORS.primaryDark, lineHeight: 18 }}>
+              Everyone in the care chat can see messages, visits and the readings you allow.
+            </Text>
+          </View>
 
           {inviteInfo ? (
             <View
@@ -466,7 +613,8 @@ export default function PatientFamilyScreen({
         ) : (
           members.map((m) => {
             const hasAccess = hasAnyReadOnlyAccess(m);
-            const rel = relationsById[m.id];
+            const rel = m.relation || relationsById[m.id];
+            const isPending = m.invite_status === "PENDING";
             const contactLine =
               m.phone && (!m.email || m.email.endsWith("@phone.vivoquest.local"))
                 ? m.phone
@@ -512,7 +660,11 @@ export default function PatientFamilyScreen({
                   </View>
                   <View
                     style={{
-                      backgroundColor: hasAccess ? COLORS.readOnlyBg : COLORS.noAccessBg,
+                      backgroundColor: isPending
+                        ? "#FFF4E5"
+                        : hasAccess
+                          ? COLORS.readOnlyBg
+                          : COLORS.noAccessBg,
                       paddingHorizontal: 10,
                       paddingVertical: 5,
                       borderRadius: 999,
@@ -523,12 +675,47 @@ export default function PatientFamilyScreen({
                       style={{
                         fontSize: s(11.5),
                         fontWeight: "700",
-                        color: hasAccess ? COLORS.readOnlyText : COLORS.noAccessText,
+                        color: isPending
+                          ? "#9A5B00"
+                          : hasAccess
+                            ? COLORS.readOnlyText
+                            : COLORS.noAccessText,
                       }}
                     >
-                      {hasAccess ? "Read-only access" : "No access"}
+                      {isPending ? "Invite pending" : hasAccess ? "Read-only access" : "No access"}
                     </Text>
                   </View>
+                </View>
+
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {m.is_legal_guardian ? (
+                    <View
+                      style={{
+                        backgroundColor: "#E8F0FE",
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                        borderRadius: 999,
+                      }}
+                    >
+                      <Text style={{ fontSize: s(11.5), fontWeight: "700", color: "#1A56DB" }}>
+                        Legal Guardian (Admin-verified)
+                      </Text>
+                    </View>
+                  ) : null}
+                  {m.is_emergency_contact ? (
+                    <View
+                      style={{
+                        backgroundColor: "#FDECEC",
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                        borderRadius: 999,
+                      }}
+                    >
+                      <Text style={{ fontSize: s(11.5), fontWeight: "700", color: COLORS.noAccessText }}>
+                        Emergency Contact
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
 
                 <Text style={{ fontSize: s(13), fontWeight: "700", color: COLORS.primary }}>
@@ -569,32 +756,118 @@ export default function PatientFamilyScreen({
                       </View>
                     );
                   })}
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      paddingVertical: 11,
+                      borderTopWidth: 1,
+                      borderTopColor: COLORS.divider,
+                    }}
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={{ fontSize: s(14.5), fontWeight: "700", color: COLORS.text }}>
+                        Emergency contact
+                      </Text>
+                      <Text style={{ fontSize: s(12.5), color: COLORS.textSecondary, marginTop: 1 }}>
+                        Short urgent alerts only (even if removed)
+                      </Text>
+                    </View>
+                    <Switch
+                      value={Boolean(m.is_emergency_contact)}
+                      onValueChange={(val) => handleToggleEmergency(m, val)}
+                      trackColor={{ false: "#E2DCF5", true: COLORS.primary }}
+                      thumbColor="#FFFFFF"
+                      accessibilityLabel={`Emergency contact for ${m.full_name}`}
+                    />
+                  </View>
                 </View>
 
                 <Text style={{ fontSize: s(12), color: COLORS.textSecondary, lineHeight: 17 }}>
                   Family members can only view. They cannot change anything. You can turn this off at any time.
                 </Text>
 
-                <TouchableOpacity
-                  onPress={() => setRevokeTarget(m)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove ${m.full_name}`}
-                  activeOpacity={0.75}
-                  style={{
-                    minHeight: 48,
-                    borderRadius: 16,
-                    borderWidth: 1,
-                    borderColor: COLORS.dangerBorder,
-                    backgroundColor: "#FFFFFF",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    paddingHorizontal: 16,
-                  }}
-                >
-                  <Text style={{ fontSize: s(14.5), fontWeight: "700", color: COLORS.dangerText }}>
-                    Remove {m.full_name}
-                  </Text>
-                </TouchableOpacity>
+                {m.is_legal_guardian ? (
+                  <View
+                    style={{
+                      backgroundColor: "#F3F6FA",
+                      borderRadius: 12,
+                      padding: 10,
+                    }}
+                  >
+                    <Text style={{ fontSize: s(12.5), fontWeight: "600", color: COLORS.textSecondary }}>
+                      Legal guardian / authorised representative — managed by VivoQuest Admin.
+                    </Text>
+                  </View>
+                ) : (
+                  <>
+                    {isPending ? (
+                      <View style={{ flexDirection: "row", gap: 10 }}>
+                        <TouchableOpacity
+                          onPress={() => handleResend(m)}
+                          disabled={busyKey === `resend-${m.id}`}
+                          accessibilityRole="button"
+                          style={{
+                            flex: 1,
+                            minHeight: 46,
+                            borderRadius: 14,
+                            backgroundColor: COLORS.lightPurple,
+                            alignItems: "center",
+                            justifyContent: "center",
+                            paddingHorizontal: 12,
+                          }}
+                        >
+                          <Text style={{ fontSize: s(14), fontWeight: "700", color: COLORS.primaryDark }}>
+                            {busyKey === `resend-${m.id}` ? "Sending..." : "Resend Invite"}
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => handleCancelInvite(m)}
+                          disabled={busyKey === `cancel-${m.id}`}
+                          accessibilityRole="button"
+                          style={{
+                            flex: 1,
+                            minHeight: 46,
+                            borderRadius: 14,
+                            borderWidth: 1,
+                            borderColor: COLORS.dangerBorder,
+                            backgroundColor: "#FFFFFF",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            paddingHorizontal: 12,
+                          }}
+                        >
+                          <Text style={{ fontSize: s(14), fontWeight: "700", color: COLORS.dangerText }}>
+                            {busyKey === `cancel-${m.id}` ? "Cancelling..." : "Cancel Invite"}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : null}
+
+                    <TouchableOpacity
+                      onPress={() => setRevokeTarget(m)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove ${m.full_name}`}
+                      activeOpacity={0.75}
+                      style={{
+                        minHeight: 48,
+                        borderRadius: 16,
+                        borderWidth: 1,
+                        borderColor: COLORS.dangerBorder,
+                        backgroundColor: "#FFFFFF",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        paddingHorizontal: 16,
+                      }}
+                    >
+                      <Text style={{ fontSize: s(14.5), fontWeight: "700", color: COLORS.dangerText }}>
+                        Remove {m.full_name}
+                      </Text>
+                    </TouchableOpacity>
+                  </>
+                )}
               </View>
             );
           })

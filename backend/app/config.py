@@ -51,6 +51,13 @@ class Settings(BaseSettings):
     payment_expiry_minutes: int = 15
     push_provider: str = "none"  # "expo" or "none"
     expo_access_token: str = ""
+    app_download_url: str = "https://vivoquest.com/download"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = "no-reply@vivoquest.com"
+    smtp_use_tls: bool = True
 
 
 settings = Settings()

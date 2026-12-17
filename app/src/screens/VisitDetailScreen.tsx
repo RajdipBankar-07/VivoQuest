@@ -982,6 +982,21 @@ export default function VisitDetailScreen({
           </TouchableOpacity>
         ) : null}
 
+        {visit.accepted_by_name ? (
+          <View
+            style={{
+              backgroundColor: nurseTheme.colors.okBg,
+              borderRadius: nurseTheme.radii.control,
+              padding: 12,
+              marginBottom: 10,
+            }}
+          >
+            <Text style={{ fontSize: 14, fontWeight: "700", color: nurseTheme.colors.okText }}>
+              Accepted by {visit.accepted_by_name}
+            </Text>
+          </View>
+        ) : null}
+
         {statusUpper === "NURSE_ACCEPTED" ? (
           <View
             style={{

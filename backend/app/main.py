@@ -40,6 +40,7 @@ from app.alerts_service import (
 )
 from app.config import settings
 from app.database import Base, SessionLocal, engine, get_db
+from app.email_service import send_family_invite_email
 from app.extractor import extract_plan
 from app.pdf_util import build_visit_report_pdf
 from app.matching_service import (
@@ -86,6 +87,7 @@ from app.models import (
     PatientFile,
     PatientLocation,
     PatientMessage,
+    PatientMessageHidden,
     PatientNurseConversation,
     PendingContactChange,
     PlatformFeeConfig,
@@ -176,6 +178,8 @@ def _ensure_patient_columns() -> None:
         ("patients", "total_price", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS total_price INTEGER"),
         ("visits", "care_encounter_id", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS care_encounter_id VARCHAR(64)"),
         ("visits", "completed_at", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ"),
+        ("visits", "accepted_by_user_id", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS accepted_by_user_id INTEGER REFERENCES users(id)"),
+        ("visits", "accepted_by_name", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS accepted_by_name VARCHAR(255)"),
         ("family_consents", "can_view_plan", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_plan BOOLEAN NOT NULL DEFAULT FALSE"),
         ("family_consents", "can_tick_reminders", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_tick_reminders BOOLEAN NOT NULL DEFAULT FALSE"),
         ("reminders", "time_of_day", "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS time_of_day VARCHAR(64) NOT NULL DEFAULT ''"),
@@ -197,6 +201,18 @@ def _ensure_patient_columns() -> None:
         ("users", "preferred_language", "ALTER TABLE users ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(8) NOT NULL DEFAULT 'en'"),
         ("users", "token_version", "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0"),
         ("patients", "emergency_contact_name", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS emergency_contact_name VARCHAR(128) NOT NULL DEFAULT ''"),
+        ("patients", "assigned_nurse_at", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS assigned_nurse_at TIMESTAMPTZ"),
+        ("family_consents", "chat_joined_at", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS chat_joined_at TIMESTAMPTZ"),
+        ("family_consents", "join_notice_shown_to_patient", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS join_notice_shown_to_patient BOOLEAN NOT NULL DEFAULT TRUE"),
+        ("patient_messages", "recipient_user_id", "ALTER TABLE patient_messages ALTER COLUMN recipient_user_id DROP NOT NULL"),
+        ("patients", "emergency_contact_phone", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS emergency_contact_phone VARCHAR(32) NOT NULL DEFAULT ''"),
+        ("patients", "emergency_contact_email", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS emergency_contact_email VARCHAR(255) NOT NULL DEFAULT ''"),
+        ("patients", "emergency_contact_relation", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS emergency_contact_relation VARCHAR(32) NOT NULL DEFAULT ''"),
+        ("patients", "emergency_contact_consent", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS emergency_contact_consent BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("family_consents", "is_legal_guardian", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS is_legal_guardian BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("family_consents", "guardian_document_ref", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS guardian_document_ref VARCHAR(255) NOT NULL DEFAULT ''"),
+        ("family_consents", "guardian_verified_by_user_id", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS guardian_verified_by_user_id INTEGER REFERENCES users(id)"),
+        ("family_consents", "guardian_verified_at", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS guardian_verified_at TIMESTAMPTZ"),
         ("family_consents", "can_view_visits", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_visits BOOLEAN NOT NULL DEFAULT FALSE"),
         ("family_consents", "can_view_care_plan", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_care_plan BOOLEAN NOT NULL DEFAULT FALSE"),
         ("family_consents", "can_view_medication_records", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_medication_records BOOLEAN NOT NULL DEFAULT FALSE"),
@@ -208,6 +224,10 @@ def _ensure_patient_columns() -> None:
         ("extra_tests", "price", "ALTER TABLE extra_tests ADD COLUMN IF NOT EXISTS price INTEGER"),
         ("family_consents", "can_view_reports", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_reports BOOLEAN NOT NULL DEFAULT FALSE"),
         ("family_consents", "can_view_checkins", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS can_view_checkins BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("family_consents", "relation", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS relation VARCHAR(32) NOT NULL DEFAULT 'Other'"),
+        ("family_consents", "is_emergency_contact", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS is_emergency_contact BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("family_consents", "emergency_contact_consent", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS emergency_contact_consent BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("family_consents", "invite_status", "ALTER TABLE family_consents ADD COLUMN IF NOT EXISTS invite_status VARCHAR(24) NOT NULL DEFAULT 'ACCEPTED'"),
         ("visits", "duration_minutes", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS duration_minutes INTEGER NOT NULL DEFAULT 60"),
         ("visits", "scheduled_start_utc", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS scheduled_start_utc TIMESTAMPTZ"),
         ("visits", "scheduled_end_utc", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS scheduled_end_utc TIMESTAMPTZ"),
@@ -710,6 +730,18 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
             detail="Invalid email or password",
         )
 
+    if user.role.name == "family":
+        has_active_consent = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .first()
+        )
+        if not has_active_consent:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your access was ended by the patient",
+            )
+
     db.add(LoginAttempt(email=email_key, success=True))
     db.commit()
     token = create_access_token(user.id, user.role.name, user.token_version)
@@ -840,6 +872,11 @@ class CreatePatientRequest(BaseModel):
     sex: str
     phone: str
     address: str = ""
+    emergency_contact_name: str = ""
+    emergency_contact_phone: str = ""
+    emergency_contact_email: EmailStr | None = None
+    emergency_contact_relation: str = ""
+    emergency_contact_consent: bool = False
 
 
 @app.post("/admin/patients", status_code=status.HTTP_201_CREATED)
@@ -875,7 +912,26 @@ def create_patient(
             detail=f"Could not reach CARE: {exc}",
         )
 
-    patient_row = Patient(care_patient_id=str(care_patient["id"]), created_by=admin.id)
+    has_emg_info = bool(
+        (body.emergency_contact_name or "").strip()
+        or (body.emergency_contact_phone or "").strip()
+        or body.emergency_contact_email
+    )
+    if has_emg_info and not body.emergency_contact_consent:
+        raise HTTPException(
+            status_code=422,
+            detail="Patient consent is required to store an emergency contact",
+        )
+
+    patient_row = Patient(
+        care_patient_id=str(care_patient["id"]),
+        created_by=admin.id,
+        emergency_contact_name=(body.emergency_contact_name or "").strip(),
+        emergency_contact_phone=(body.emergency_contact_phone or "").strip(),
+        emergency_contact_email=body.emergency_contact_email.lower() if body.emergency_contact_email else "",
+        emergency_contact_relation=(body.emergency_contact_relation or "").strip(),
+        emergency_contact_consent=bool(body.emergency_contact_consent),
+    )
     db.add(patient_row)
     db.commit()
     db.refresh(patient_row)
@@ -900,6 +956,11 @@ def create_patient(
         "year_of_birth": care_patient.get("year_of_birth"),
         "phone": care_patient.get("phone_number"),
         "address": care_patient.get("address", ""),
+        "emergency_contact_name": patient_row.emergency_contact_name,
+        "emergency_contact_phone": patient_row.emergency_contact_phone,
+        "emergency_contact_email": patient_row.emergency_contact_email,
+        "emergency_contact_relation": patient_row.emergency_contact_relation,
+        "emergency_contact_consent": patient_row.emergency_contact_consent,
     }
 
 
@@ -1905,6 +1966,8 @@ def _serialize_visit(db: Session, v: Visit, include_pricing: bool = True, includ
         "canonical_status": compute_canonical_visit_status(v),
         "nurse_accepted": v.nurse_accepted,
         "patient_accepted": v.patient_accepted,
+        "accepted_by_user_id": getattr(v, "accepted_by_user_id", None),
+        "accepted_by_name": getattr(v, "accepted_by_name", None),
         "change_reason": v.change_reason,
         "proposed_by_role": getattr(v, "proposed_by_role", None),
         "previous_visit_date": getattr(v, "previous_visit_date", None),
@@ -2482,6 +2545,8 @@ def assign_nurse(
     acquire_nurse_lock(db, nurse.id)
     acquire_patient_lock(db, patient.id)
 
+    if patient.assigned_nurse_id != nurse.id:
+        patient.assigned_nurse_at = datetime.now(timezone.utc)
     patient.assigned_nurse_id = nurse.id
     _sync_live_location_shares(db, patient)
     now = datetime.now(timezone.utc)
@@ -2718,8 +2783,20 @@ def _check_visit_actor(db: Session, visit: Visit, user: User) -> Patient:
     elif user.role.name == "patient":
         if not patient or patient.patient_user_id != user.id:
             raise HTTPException(status_code=403, detail="You can only act on your own visits")
+    elif user.role.name == "family":
+        consent = (
+            db.query(FamilyConsent)
+            .filter(
+                FamilyConsent.patient_id == visit.patient_id,
+                FamilyConsent.family_user_id == user.id,
+                FamilyConsent.is_active.is_(True),
+            )
+            .first()
+        )
+        if not consent or not consent.can_view_visits:
+            raise HTTPException(status_code=403, detail="Family member does not have permission for visits")
     else:
-        raise HTTPException(status_code=403, detail="Only nurse or patient can perform handshake actions")
+        raise HTTPException(status_code=403, detail="Only nurse, patient, or permitted family can perform handshake actions")
     return patient
 
 
@@ -2732,10 +2809,10 @@ def accept_visit(
     visit_id: int,
     request: Request,
     body: AcceptVisitBody | None = None,
-    user: User = Depends(require_roles("nurse", "patient")),
+    user: User = Depends(require_roles("nurse", "patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Nurse or patient accepts the proposed visit date/time (idempotent, latest proposal only)."""
+    """Nurse, patient, or permitted family accepts the proposed visit date/time (first accept wins, latest proposal only)."""
     visit = db.query(Visit).filter(Visit.id == visit_id).with_for_update().first()
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
@@ -2756,7 +2833,12 @@ def accept_visit(
 
     if user.role.name == "nurse" and visit.nurse_accepted:
         return _serialize_visit(db, visit)
-    if user.role.name == "patient" and visit.patient_accepted:
+    if user.role.name in ("patient", "family") and visit.patient_accepted:
+        if getattr(visit, "accepted_by_user_id", None) and visit.accepted_by_user_id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Already accepted by {visit.accepted_by_name or 'another Care Circle member'}",
+            )
         return _serialize_visit(db, visit)
 
     acquire_nurse_lock(db, visit.nurse_id)
@@ -2791,6 +2873,8 @@ def accept_visit(
         other_user_id = patient.patient_user_id
     else:
         visit.patient_accepted = True
+        visit.accepted_by_user_id = user.id
+        visit.accepted_by_name = user.full_name
         other_user_id = visit.nurse_id
 
     if visit.nurse_accepted and visit.patient_accepted:
@@ -2801,7 +2885,7 @@ def accept_visit(
             _friendly_date = f"{_dt.strftime('%a')} {_dt.day} {_dt.strftime('%b')}"
         except ValueError:
             _friendly_date = visit.visit_date
-        if user.role.name == "patient":
+        if user.role.name in ("patient", "family"):
             _pat_name = f"Patient #{patient.id}"
             try:
                 _pat_name = care_client.get_patient(patient.care_patient_id).get("name", _pat_name)
@@ -2861,7 +2945,7 @@ def propose_visit_time(
     visit_id: int,
     body: ProposeTimeRequest,
     request: Request,
-    user: User = Depends(require_roles("nurse", "patient")),
+    user: User = Depends(require_roles("nurse", "patient", "family")),
     db: Session = Depends(get_db),
 ):
     """Nurse or patient proposes a new date/time; clears both acceptances and resets to PROPOSED."""
@@ -2944,7 +3028,13 @@ def propose_visit_time(
     visit.proposed_by_role = user.role.name
     visit.proposal_version = int(getattr(visit, "proposal_version", 0) or 0) + 1
     visit.nurse_accepted = user.role.name == "nurse"
-    visit.patient_accepted = user.role.name == "patient"
+    visit.patient_accepted = user.role.name in ("patient", "family")
+    if user.role.name in ("patient", "family"):
+        visit.accepted_by_user_id = user.id
+        visit.accepted_by_name = user.full_name
+    else:
+        visit.accepted_by_user_id = None
+        visit.accepted_by_name = None
     visit.status = "PROPOSED"
     visit.updated_at = datetime.now(timezone.utc)
 
@@ -4608,6 +4698,23 @@ class UpdateFamilyPermissionsRequest(BaseModel):
     can_view_reports: bool | None = None
     can_view_checkins: bool | None = None
     can_view_charges: bool | None = None
+    relation: str | None = None
+    is_emergency_contact: bool | None = None
+    emergency_contact_consent: bool | None = None
+
+
+ALLOWED_FAMILY_RELATIONS = ("Son", "Daughter", "Spouse", "Parent", "Sibling", "Other")
+
+
+def _normalize_family_relation(raw: str | None) -> str:
+    val = (raw or "Other").strip()
+    for rel in ALLOWED_FAMILY_RELATIONS:
+        if rel.lower() == val.lower():
+            return rel
+    raise HTTPException(
+        status_code=422,
+        detail=f"Relation must be one of: {', '.join(ALLOWED_FAMILY_RELATIONS)}",
+    )
 
 
 def _require_patient_or_admin(db: Session, patient_id: int, user: User) -> Patient:
@@ -4834,23 +4941,118 @@ def get_patient_trends(
     }
 
 
-def _resolve_message_participants(db: Session, user: User, patient_id: int | None = None) -> tuple[Patient, User | None, User | None]:
+def _find_active_cover_for_nurse_patient(db: Session, nurse_id: int, patient_id: int) -> CoverRequest | None:
+    """Return active ACCEPTED CoverRequest for this nurse & patient whose covered visit is still open (not finished/completed/cancelled)."""
+    rows = (
+        db.query(CoverRequest, Visit)
+        .join(Visit, CoverRequest.visit_id == Visit.id)
+        .filter(
+            CoverRequest.to_nurse == nurse_id,
+            CoverRequest.status == "ACCEPTED",
+            Visit.patient_id == patient_id,
+            Visit.nurse_id == nurse_id,
+            Visit.status.notin_(("COMPLETED", "CANCELLED")),
+        )
+        .order_by(CoverRequest.decided_at.desc())
+        .all()
+    )
+    for cr, v in rows:
+        ev = db.query(VisitEvent).filter(VisitEvent.visit_id == v.id).first()
+        if ev and ev.finished_at is not None:
+            continue
+        return cr
+    return None
+
+
+def _resolve_care_circle_chat_access(
+    db: Session,
+    user: User,
+    patient_id: int | None = None,
+) -> tuple[Patient, User | None, User | None, datetime | None, User | None]:
+    """Return (patient, pat_user, assigned_nurse, visible_since_utc, active_cover_nurse) for Care Circle chat."""
     role = user.role.name
     if role == "patient":
         patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
         if not patient:
             raise HTTPException(status_code=403, detail="No linked patient record")
-        nurse = _resolve_active_visit_nurse(db, patient)
-        return patient, user, nurse
+        assigned_nurse = db.query(User).filter(User.id == patient.assigned_nurse_id).first() if patient.assigned_nurse_id else None
+        return patient, user, assigned_nurse, None, None
+
+    if role == "family":
+        consent = (
+            db.query(FamilyConsent)
+            .filter(
+                FamilyConsent.family_user_id == user.id,
+                FamilyConsent.is_active.is_(True),
+            )
+            .first()
+        )
+        if not consent:
+            raise HTTPException(status_code=403, detail="Your access was ended by the patient")
+        if patient_id is not None and consent.patient_id != patient_id:
+            raise HTTPException(status_code=403, detail="Access denied")
+        patient = db.query(Patient).filter(Patient.id == consent.patient_id).first()
+        if not patient:
+            raise HTTPException(status_code=404, detail="Patient not found")
+        pat_user = db.query(User).filter(User.id == patient.patient_user_id).first() if patient.patient_user_id else None
+        assigned_nurse = db.query(User).filter(User.id == patient.assigned_nurse_id).first() if patient.assigned_nurse_id else None
+        since = getattr(consent, "chat_joined_at", None) or consent.created_at
+        return patient, pat_user, assigned_nurse, since, None
+
     if role == "nurse":
         if not patient_id:
             raise HTTPException(status_code=400, detail="patient_id is required for nurse messages")
         patient = db.query(Patient).filter(Patient.id == patient_id).first()
-        if not patient or not _nurse_has_active_patient_access(db, user.id, patient.id):
+        if not patient:
             raise HTTPException(status_code=403, detail="Access denied")
         pat_user = db.query(User).filter(User.id == patient.patient_user_id).first() if patient.patient_user_id else None
-        return patient, pat_user, user
-    raise HTTPException(status_code=403, detail="Only patients and their assigned nurse can access messages")
+        if patient.assigned_nurse_id == user.id:
+            since = getattr(patient, "assigned_nurse_at", None)
+            return patient, pat_user, user, since, None
+        cover_req = _find_active_cover_for_nurse_patient(db, user.id, patient.id)
+        if cover_req:
+            assigned_nurse = db.query(User).filter(User.id == patient.assigned_nurse_id).first() if patient.assigned_nurse_id else None
+            since = cover_req.decided_at or cover_req.created_at
+            return patient, pat_user, assigned_nurse, since, user
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    raise HTTPException(status_code=403, detail="Only Care Circle members can access messages")
+
+
+def _build_care_circle_members(
+    db: Session,
+    patient: Patient,
+    pat_user: User | None,
+    assigned_nurse: User | None,
+    active_cover_nurse: User | None = None,
+) -> list[dict]:
+    """Return Care Circle members (names + roles + relation only; never email or phone)."""
+    members: list[dict] = []
+    if pat_user:
+        members.append({"id": pat_user.id, "full_name": pat_user.full_name, "role": "patient"})
+    if assigned_nurse:
+        members.append({"id": assigned_nurse.id, "full_name": assigned_nurse.full_name, "role": "nurse"})
+    if active_cover_nurse and (not assigned_nurse or active_cover_nurse.id != assigned_nurse.id):
+        members.append({"id": active_cover_nurse.id, "full_name": f"{active_cover_nurse.full_name} (Cover)", "role": "nurse"})
+    fam_rows = (
+        db.query(FamilyConsent, User)
+        .join(User, FamilyConsent.family_user_id == User.id)
+        .filter(
+            FamilyConsent.patient_id == patient.id,
+            FamilyConsent.is_active.is_(True),
+            FamilyConsent.invite_status == "ACCEPTED",
+        )
+        .order_by(FamilyConsent.id.asc())
+        .all()
+    )
+    for c, u in fam_rows:
+        members.append({
+            "id": u.id,
+            "full_name": u.full_name,
+            "role": "family",
+            "relation": getattr(c, "relation", "Other") or "Other",
+        })
+    return members
 
 
 import os as _os
@@ -4858,8 +5060,10 @@ import os as _os
 DELETE_FOR_EVERYONE_WINDOW_MINUTES = int(_os.getenv("DELETE_FOR_EVERYONE_WINDOW_MINUTES", "60"))
 
 
-def _serialize_chat_message(m: PatientMessage, current_user_id: int) -> dict:
+def _serialize_chat_message(m: PatientMessage, current_user_id: int, sender_user: User | None = None) -> dict:
     is_deleted_all = bool(getattr(m, "deleted_for_everyone", False))
+    sender_name = sender_user.full_name if sender_user else "Care Member"
+    sender_role = sender_user.role.name if sender_user and sender_user.role else "member"
     created_utc = (
         m.created_at.replace(tzinfo=timezone.utc)
         if m.created_at and m.created_at.tzinfo is None
@@ -4877,6 +5081,8 @@ def _serialize_chat_message(m: PatientMessage, current_user_id: int) -> dict:
             "id": m.id,
             "patient_id": m.patient_id,
             "sender_user_id": m.sender_user_id,
+            "sender_name": sender_name,
+            "sender_role": sender_role,
             "recipient_user_id": m.recipient_user_id,
             "is_mine": m.sender_user_id == current_user_id,
             "body": "This message was deleted",
@@ -4897,6 +5103,8 @@ def _serialize_chat_message(m: PatientMessage, current_user_id: int) -> dict:
         "id": m.id,
         "patient_id": m.patient_id,
         "sender_user_id": m.sender_user_id,
+        "sender_name": sender_name,
+        "sender_role": sender_role,
         "recipient_user_id": m.recipient_user_id,
         "is_mine": m.sender_user_id == current_user_id,
         "body": m.body,
@@ -5058,54 +5266,87 @@ def _backfill_patient_nurse_conversations(db: Session) -> None:
 @app.get("/messages")
 def list_patient_nurse_messages(
     patient_id: int | None = None,
-    user: User = Depends(require_roles("patient", "nurse")),
+    user: User = Depends(require_roles("patient", "nurse", "family")),
     db: Session = Depends(get_db),
 ):
-    """Fetch one-to-one messages for the persistent (patient, nurse) conversation."""
-    patient, pat_user, nurse = _resolve_message_participants(db, user, patient_id)
+    """Fetch Care Circle group chat messages for a patient (patient + assigned/cover nurse + active family)."""
+    patient, pat_user, assigned_nurse, visible_since, active_cover_nurse = _resolve_care_circle_chat_access(db, user, patient_id)
     _sync_live_location_shares(db, patient)
-    if not nurse:
-        return {
-            "conversation_id": None,
-            "conversation_status": None,
-            "patient_id": patient.id,
-            "patient_name": pat_user.full_name if pat_user else f"Patient #{patient.id}",
-            "assigned_nurse": None,
-            "messages": [],
-        }
 
-    conv = _get_or_create_patient_nurse_conversation(db, patient.id, nurse.id, activate=True)
+    conv_id: int | None = None
+    conv_status: str | None = None
+    if assigned_nurse:
+        conv = _get_or_create_patient_nurse_conversation(db, patient.id, assigned_nurse.id, activate=True)
+        conv_id = conv.id
+        conv_status = conv.status
+
     now = datetime.now(timezone.utc)
-    # Mark incoming messages addressed to the current user in THIS conversation as read
     (
         db.query(PatientMessage)
         .filter(
-            PatientMessage.conversation_id == conv.id,
-            PatientMessage.recipient_user_id == user.id,
+            PatientMessage.patient_id == patient.id,
+            PatientMessage.sender_user_id != user.id,
             PatientMessage.is_read.is_(False),
         )
         .update({"is_read": True, "read_at": now}, synchronize_session=False)
     )
+
+    join_notices: list[str] = []
+    if user.role.name == "patient":
+        unseen_joins = (
+            db.query(FamilyConsent, User)
+            .join(User, FamilyConsent.family_user_id == User.id)
+            .filter(
+                FamilyConsent.patient_id == patient.id,
+                FamilyConsent.is_active.is_(True),
+                FamilyConsent.invite_status == "ACCEPTED",
+                FamilyConsent.join_notice_shown_to_patient.is_(False),
+            )
+            .all()
+        )
+        for c, fam_u in unseen_joins:
+            join_notices.append(f"{fam_u.full_name} can now see new messages in this chat.")
+            c.join_notice_shown_to_patient = True
+
     db.commit()
 
-    rows = (
-        db.query(PatientMessage)
-        .filter(
-            PatientMessage.conversation_id == conv.id,
-            ~((PatientMessage.sender_user_id == user.id) & PatientMessage.deleted_for_sender.is_(True)),
-            ~((PatientMessage.recipient_user_id == user.id) & PatientMessage.deleted_for_recipient.is_(True)),
-        )
-        .order_by(PatientMessage.id.asc())
-        .limit(100)
+    hidden_ids = [
+        h[0]
+        for h in db.query(PatientMessageHidden.message_id)
+        .filter(PatientMessageHidden.user_id == user.id)
         .all()
+    ]
+    q = db.query(PatientMessage).filter(
+        PatientMessage.patient_id == patient.id,
+        ~((PatientMessage.sender_user_id == user.id) & PatientMessage.deleted_for_sender.is_(True)),
+        ~((PatientMessage.recipient_user_id == user.id) & PatientMessage.deleted_for_recipient.is_(True)),
     )
+    if hidden_ids:
+        q = q.filter(~PatientMessage.id.in_(hidden_ids))
+    if visible_since is not None:
+        since_utc = visible_since.replace(tzinfo=timezone.utc) if visible_since.tzinfo is None else visible_since
+        q = q.filter(PatientMessage.created_at >= since_utc)
+
+    rows = q.order_by(PatientMessage.id.asc()).limit(150).all()
+    sender_ids = {m.sender_user_id for m in rows}
+    senders_by_id = (
+        {
+            u.id: u
+            for u in db.query(User).options(joinedload(User.role)).filter(User.id.in_(sender_ids)).all()
+        }
+        if sender_ids
+        else {}
+    )
+    members = _build_care_circle_members(db, patient, pat_user, assigned_nurse, active_cover_nurse)
     return {
-        "conversation_id": conv.id,
-        "conversation_status": conv.status,
+        "conversation_id": conv_id,
+        "conversation_status": conv_status,
         "patient_id": patient.id,
         "patient_name": pat_user.full_name if pat_user else f"Patient #{patient.id}",
-        "assigned_nurse": {"id": nurse.id, "full_name": nurse.full_name},
-        "messages": [_serialize_chat_message(m, user.id) for m in rows],
+        "assigned_nurse": {"id": assigned_nurse.id, "full_name": assigned_nurse.full_name} if assigned_nurse else None,
+        "members": members,
+        "join_notices": join_notices,
+        "messages": [_serialize_chat_message(m, user.id, senders_by_id.get(m.sender_user_id)) for m in rows],
     }
 
 
@@ -5129,27 +5370,29 @@ class UpdateLiveLocationRequest(BaseModel):
 def send_patient_nurse_message(
     req_body: SendMessageRequest,
     request: Request,
-    user: User = Depends(require_roles("patient", "nurse")),
+    user: User = Depends(require_roles("patient", "nurse", "family")),
     db: Session = Depends(get_db),
 ):
-    """Send a message (text, current location, or live location) between a patient and their assigned nurse."""
+    """Send a message in the patient's Care Circle group chat."""
     text = (req_body.body or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
     if len(text) > 2000:
         raise HTTPException(status_code=400, detail="Message is too long (max 2000 characters)")
+    if req_body.message_type != "TEXT" and user.role.name != "patient":
+        raise HTTPException(status_code=403, detail="Only patients can share location")
 
-    patient, pat_user, nurse = _resolve_message_participants(db, user, req_body.patient_id)
-    recipient = nurse if user.role.name == "patient" else pat_user
-    if not recipient or not nurse:
-        raise HTTPException(status_code=400, detail="Recipient account is not linked yet")
-
-    conv = _get_or_create_patient_nurse_conversation(db, patient.id, nurse.id, activate=True)
+    patient, pat_user, assigned_nurse, _since, active_cover_nurse = _resolve_care_circle_chat_access(db, user, req_body.patient_id)
+    conv = (
+        _get_or_create_patient_nurse_conversation(db, patient.id, assigned_nurse.id, activate=True)
+        if assigned_nurse
+        else None
+    )
+    recipient = assigned_nurse if user.role.name == "patient" else pat_user
     now = datetime.now(timezone.utc)
     is_live = req_body.message_type == "LIVE_LOCATION"
     expires_at: datetime | None = None
     if is_live:
-        # Stop any prior active live share for this patient
         (
             db.query(PatientMessage)
             .filter(
@@ -5171,10 +5414,10 @@ def send_patient_nurse_message(
             expires_at = now + timedelta(minutes=mins)
 
     msg = PatientMessage(
-        conversation_id=conv.id,
+        conversation_id=conv.id if conv else None,
         patient_id=patient.id,
         sender_user_id=user.id,
-        recipient_user_id=recipient.id,
+        recipient_user_id=recipient.id if recipient else None,
         body=text,
         message_type=req_body.message_type,
         lat=req_body.lat,
@@ -5184,8 +5427,42 @@ def send_patient_nurse_message(
         live_duration_label=req_body.duration_label if is_live else None,
     )
     db.add(msg)
-    conv.last_message_at = now
-    _notify(db, recipient.id, f"New message from {user.full_name}: {text[:80]}")
+    if conv:
+        conv.last_message_at = now
+
+    # Notify all other active Care Circle members WITHOUT exposing message content on lock screen
+    notify_title = "Care Circle Chat"
+    notify_text = f"New message from {user.full_name} in your care chat"
+    target_uids: set[int] = set()
+    if pat_user and pat_user.id != user.id:
+        target_uids.add(pat_user.id)
+    if assigned_nurse and assigned_nurse.id != user.id:
+        target_uids.add(assigned_nurse.id)
+    if active_cover_nurse and active_cover_nurse.id != user.id:
+        target_uids.add(active_cover_nurse.id)
+    active_fams = (
+        db.query(FamilyConsent)
+        .filter(
+            FamilyConsent.patient_id == patient.id,
+            FamilyConsent.is_active.is_(True),
+            FamilyConsent.invite_status == "ACCEPTED",
+        )
+        .all()
+    )
+    for fc in active_fams:
+        if fc.family_user_id != user.id:
+            target_uids.add(fc.family_user_id)
+
+    for uid in target_uids:
+        _notify(db, uid, notify_text)
+        send_push_to_user(
+            db,
+            uid,
+            notify_title,
+            notify_text,
+            data={"type": "care_chat_message", "patient_id": patient.id},
+        )
+
     db.commit()
     db.refresh(msg)
 
@@ -5194,10 +5471,10 @@ def send_patient_nurse_message(
         action="patient_message_sent",
         user_id=user.id,
         resource=f"patient:{patient.id}:message:{msg.id}",
-        details=f"to={recipient.id}, type={req_body.message_type}",
+        details=f"type={req_body.message_type}, recipients={len(target_uids)}",
         ip_address=request.client.host if request.client else "",
     )
-    return _serialize_chat_message(msg, user.id)
+    return _serialize_chat_message(msg, user.id, user)
 
 
 @app.patch("/messages/{message_id}/live-location")
@@ -5267,7 +5544,7 @@ class ClearChatRequest(BaseModel):
 @app.post("/messages/delete")
 def delete_chat_messages(
     req_body: DeleteMessagesRequest,
-    user: User = Depends(require_roles("patient", "nurse")),
+    user: User = Depends(require_roles("patient", "nurse", "family")),
     db: Session = Depends(get_db),
 ):
     """WhatsApp-style message deletion: for_me or for_everyone (sender only, within configured window)."""
@@ -5280,12 +5557,24 @@ def delete_chat_messages(
         raise HTTPException(status_code=404, detail="One or more messages not found")
 
     for m in msgs:
-        if m.sender_user_id != user.id and m.recipient_user_id != user.id:
-            raise HTTPException(status_code=403, detail="Not authorized for this message")
+        _patient, _pu, _an, visible_since, _cov = _resolve_care_circle_chat_access(db, user, m.patient_id)
+        if visible_since is not None:
+            since_utc = visible_since.replace(tzinfo=timezone.utc) if visible_since.tzinfo is None else visible_since
+            m_utc = m.created_at.replace(tzinfo=timezone.utc) if m.created_at.tzinfo is None else m.created_at
+            if m_utc < since_utc:
+                raise HTTPException(status_code=403, detail="Not authorized for this message")
 
     now = datetime.now(timezone.utc)
     if req_body.scope == "for_me":
+        existing_hidden = {
+            h[0]
+            for h in db.query(PatientMessageHidden.message_id)
+            .filter(PatientMessageHidden.user_id == user.id, PatientMessageHidden.message_id.in_(ids))
+            .all()
+        }
         for m in msgs:
+            if m.id not in existing_hidden:
+                db.add(PatientMessageHidden(message_id=m.id, user_id=user.id))
             if m.sender_user_id == user.id:
                 m.deleted_for_sender = True
             if m.recipient_user_id == user.id:
@@ -5323,30 +5612,26 @@ def delete_chat_messages(
 @app.post("/messages/clear")
 def clear_chat_messages(
     req_body: ClearChatRequest,
-    user: User = Depends(require_roles("patient", "nurse")),
+    user: User = Depends(require_roles("patient", "nurse", "family")),
     db: Session = Depends(get_db),
 ):
-    """Clear all existing messages in the chat for the requesting user only."""
-    patient, _pat_user, nurse = _resolve_message_participants(db, user, req_body.patient_id)
-    if not nurse:
-        return {"cleared": True, "patient_id": patient.id}
-    conv = _get_or_create_patient_nurse_conversation(db, patient.id, nurse.id, activate=False)
-    (
-        db.query(PatientMessage)
-        .filter(
-            PatientMessage.conversation_id == conv.id,
-            PatientMessage.sender_user_id == user.id,
-        )
-        .update({"deleted_for_sender": True}, synchronize_session=False)
-    )
-    (
-        db.query(PatientMessage)
-        .filter(
-            PatientMessage.conversation_id == conv.id,
-            PatientMessage.recipient_user_id == user.id,
-        )
-        .update({"deleted_for_recipient": True}, synchronize_session=False)
-    )
+    """Clear all existing messages in the Care Circle chat for the requesting user only."""
+    patient, _pat_user, _an, visible_since, _cov = _resolve_care_circle_chat_access(db, user, req_body.patient_id)
+    q = db.query(PatientMessage.id).filter(PatientMessage.patient_id == patient.id)
+    if visible_since is not None:
+        since_utc = visible_since.replace(tzinfo=timezone.utc) if visible_since.tzinfo is None else visible_since
+        q = q.filter(PatientMessage.created_at >= since_utc)
+    msg_ids = [row[0] for row in q.all()]
+    if msg_ids:
+        already = {
+            h[0]
+            for h in db.query(PatientMessageHidden.message_id)
+            .filter(PatientMessageHidden.user_id == user.id, PatientMessageHidden.message_id.in_(msg_ids))
+            .all()
+        }
+        for mid in msg_ids:
+            if mid not in already:
+                db.add(PatientMessageHidden(message_id=mid, user_id=user.id))
     db.commit()
     return {"cleared": True, "patient_id": patient.id}
 
@@ -5397,7 +5682,7 @@ def get_my_family_access(
         .first()
     )
     if not consent:
-        raise HTTPException(status_code=403, detail="Family access has been revoked or not granted")
+        raise HTTPException(status_code=403, detail="Your access was ended by the patient")
     patient = db.query(Patient).filter(Patient.id == consent.patient_id).first()
     patient_name = f"Patient #{consent.patient_id}"
     if patient:
@@ -5408,9 +5693,559 @@ def get_my_family_access(
     return {
         "patient_id": consent.patient_id,
         "patient_name": patient_name,
+        "relation": getattr(consent, "relation", "Other") or "Other",
+        "is_emergency_contact": bool(getattr(consent, "is_emergency_contact", False)),
+        "is_legal_guardian": bool(getattr(consent, "is_legal_guardian", False)),
         "granted_at": consent.created_at.isoformat(),
         "can_view_plan": consent.can_view_plan,
         "can_tick_reminders": consent.can_tick_reminders,
+        "can_view_visits": consent.can_view_visits,
+        "can_view_care_plan": consent.can_view_care_plan or consent.can_view_plan,
+        "can_view_medication_records": consent.can_view_medication_records or consent.can_tick_reminders,
+        "can_view_reports": consent.can_view_reports,
+        "can_view_checkins": consent.can_view_checkins,
+    }
+
+
+@app.get("/family/home")
+def get_family_home(
+    user: User = Depends(require_roles("family")),
+    db: Session = Depends(get_db),
+):
+    """Family-only: single-patient Home summary strictly gated by FamilyConsent toggles."""
+    consent = (
+        db.query(FamilyConsent)
+        .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+        .first()
+    )
+    if not consent:
+        raise HTTPException(status_code=403, detail="Your access was ended by the patient")
+
+    patient = db.query(Patient).filter(Patient.id == consent.patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    now_local = datetime.now(CLINIC_TZ)
+    today_str = now_local.date().isoformat()
+
+    patient_name = f"Patient #{patient.id}"
+    patient_phone = ""
+    patient_gender = ""
+    patient_age: int | None = None
+    try:
+        care_pat = care_client.get_patient(patient.care_patient_id)
+        patient_name = care_pat.get("name", patient_name)
+        patient_phone = str(care_pat.get("phone_number") or "").strip()
+        raw_gender = str(care_pat.get("gender") or "").strip()
+        if raw_gender:
+            patient_gender = raw_gender.capitalize()
+        yob = care_pat.get("year_of_birth")
+        if yob is not None and str(yob).strip().isdigit():
+            calc_age = now_local.year - int(str(yob).strip())
+            if 0 < calc_age < 130:
+                patient_age = calc_age
+    except httpx.HTTPError:
+        pass
+    if not patient_phone and patient.patient_user_id:
+        pat_u = db.query(User).filter(User.id == patient.patient_user_id).first()
+        if pat_u and pat_u.phone:
+            patient_phone = pat_u.phone.strip()
+
+    first_name = patient_name.strip().split()[0] if patient_name.strip() else "Patient"
+
+    # Primary condition from assigned care template or approved care plan
+    patient_condition = ""
+    try:
+        t_ids = json.loads(patient.template_ids_json or "[]")
+        if isinstance(t_ids, list) and t_ids:
+            tmpl = db.query(CareTemplate).filter(CareTemplate.id == int(t_ids[0])).first()
+            if tmpl and tmpl.name:
+                patient_condition = tmpl.name.strip()
+    except (ValueError, TypeError, json.JSONDecodeError):
+        pass
+
+    approved_plan = (
+        db.query(CarePlan)
+        .filter(CarePlan.patient_id == patient.id, CarePlan.status == "APPROVED")
+        .order_by(CarePlan.id.desc())
+        .first()
+    )
+    approved_plan_data: dict = {}
+    if approved_plan and approved_plan.plan_json:
+        try:
+            approved_plan_data = json.loads(approved_plan.plan_json or "{}")
+        except json.JSONDecodeError:
+            approved_plan_data = {}
+    if not patient_condition:
+        diag = str(approved_plan_data.get("diagnosis") or "").strip()
+        if diag:
+            patient_condition = diag
+
+    assigned_nurse_name = ""
+    if patient.assigned_nurse_id:
+        nurse_u = db.query(User).filter(User.id == patient.assigned_nurse_id).first()
+        if nurse_u and nurse_u.full_name:
+            assigned_nurse_name = nurse_u.full_name.strip()
+
+    care_circle: list[str] = [first_name]
+    if assigned_nurse_name:
+        nurse_label = (
+            assigned_nurse_name
+            if assigned_nurse_name.lower().startswith("nurse ")
+            else f"Nurse {assigned_nurse_name}"
+        )
+        care_circle.append(nurse_label)
+    care_circle.append("You")
+
+    # Locate latest completed visit + non-hidden report (shared by Needs Attention & Latest Readings)
+    latest_comp = (
+        db.query(Visit)
+        .filter(Visit.patient_id == patient.id, Visit.status == "COMPLETED")
+        .order_by(Visit.visit_date.desc(), Visit.id.desc())
+        .first()
+    )
+    latest_rep = (
+        db.query(VisitReport)
+        .filter(VisitReport.visit_id == latest_comp.id, VisitReport.patient_hidden_at.is_(None))
+        .first()
+        if latest_comp
+        else None
+    )
+    latest_snap: dict = {}
+    if latest_rep:
+        try:
+            latest_snap = json.loads(latest_rep.report_json or "{}")
+        except json.JSONDecodeError:
+            latest_snap = {}
+
+    latest_comparisons = (
+        build_vital_comparisons(db, latest_snap, None, patient=patient)
+        if latest_rep and latest_snap
+        else []
+    )
+
+    # 1. Needs Attention: built strictly from the LATEST completed report + active "not well" check-in
+    urgent_alerts: list[dict] = []
+    if latest_rep and latest_comp:
+        rep_date = latest_comp.visit_date
+        rep_ts = (
+            latest_rep.created_at.isoformat()
+            if latest_rep.created_at
+            else now_local.isoformat()
+        )
+        bp_handled = False
+        cleaned_snap = latest_snap.get("cleaned") if isinstance(latest_snap.get("cleaned"), dict) else {}
+        temp_unit = str(latest_snap.get("temperature_unit") or "F").upper()
+
+        for cmp_row in latest_comparisons:
+            status = cmp_row.get("status")
+            if status not in ("urgent", "review"):
+                continue
+            vkey = cmp_row.get("vital_key", "")
+            val = cmp_row.get("current_value", "")
+            unit = cmp_row.get("unit", "")
+            if vkey in ("bp_systolic", "bp_diastolic"):
+                if bp_handled:
+                    continue
+                bp_handled = True
+                bp_sys = cleaned_snap.get("bp_systolic")
+                bp_dia = cleaned_snap.get("bp_diastolic")
+                bp_val = f"{bp_sys}/{bp_dia}" if bp_sys is not None and bp_dia is not None else str(val)
+                title = f"{first_name}'s blood pressure is {bp_val} mmHg"
+            elif vkey == "temperature":
+                title = f"{first_name}'s body temperature is {val} °{temp_unit}"
+            elif vkey == "pulse":
+                title = f"{first_name}'s pulse is {val} bpm"
+            elif vkey == "spo2":
+                title = f"{first_name}'s oxygen level is {val}%"
+            elif vkey == "blood_sugar":
+                title = f"{first_name}'s blood sugar is {val} mg/dL"
+            else:
+                lbl = str(cmp_row.get("label") or vkey).lower()
+                title = f"{first_name}'s {lbl} is {val} {unit}".strip()
+
+            urgent_alerts.append(
+                {
+                    "id": f"report:{latest_comp.id}:{vkey}",
+                    "title": title,
+                    "message": (
+                        f"Outside normal range ({cmp_row.get('configured_range') or 'clinical review'})."
+                        if cmp_row.get("configured_range")
+                        else "Outside normal range."
+                    ),
+                    "priority": status,
+                    "is_critical": status == "urgent",
+                    "report_date": rep_date,
+                    "source_type": "report",
+                    "created_at": rep_ts,
+                }
+            )
+
+        # Include nurse observation alert if flagged on this latest report
+        obs_alert = (
+            db.query(HealthAlert)
+            .filter(
+                HealthAlert.patient_id == patient.id,
+                HealthAlert.source_ref == f"visit:{latest_comp.id}:obs",
+                HealthAlert.is_dismissed.is_(False),
+            )
+            .first()
+        )
+        if obs_alert:
+            urgent_alerts.append(
+                {
+                    "id": f"obs:{latest_comp.id}",
+                    "title": f"{first_name} has a nurse observation to review",
+                    "message": obs_alert.message,
+                    "priority": obs_alert.priority or "review",
+                    "is_critical": bool(obs_alert.is_critical),
+                    "report_date": rep_date,
+                    "source_type": "report",
+                    "created_at": rep_ts,
+                }
+            )
+
+    # Patient's own "not well" check-in (clears when patient reports "well" or a newer report arrives)
+    latest_checkin = (
+        db.query(PatientCheckin)
+        .filter(PatientCheckin.patient_id == patient.id)
+        .order_by(PatientCheckin.checkin_date.desc(), PatientCheckin.id.desc())
+        .first()
+    )
+    if latest_checkin and (latest_checkin.mood or "").upper() == "NOT_WELL":
+        checkin_ts = latest_checkin.updated_at or latest_checkin.created_at
+        if checkin_ts and checkin_ts.tzinfo is None:
+            checkin_ts = checkin_ts.replace(tzinfo=timezone.utc)
+        rep_ts_dt = latest_rep.created_at if latest_rep and latest_rep.created_at else None
+        if rep_ts_dt and rep_ts_dt.tzinfo is None:
+            rep_ts_dt = rep_ts_dt.replace(tzinfo=timezone.utc)
+
+        is_newer_than_report = (rep_ts_dt is None) or (
+            checkin_ts is not None and checkin_ts >= rep_ts_dt
+        )
+        if is_newer_than_report:
+            syms = ", ".join(latest_checkin.symptoms or [])
+            urgent_alerts.insert(
+                0,
+                {
+                    "id": f"checkin:{latest_checkin.id}",
+                    "title": f"{first_name} reported not feeling well",
+                    "message": f"Reported symptoms: {syms}" if syms else "Patient checked in as not well.",
+                    "priority": "urgent",
+                    "is_critical": True,
+                    "report_date": latest_checkin.checkin_date,
+                    "source_type": "checkin",
+                    "created_at": checkin_ts.isoformat() if checkin_ts else now_local.isoformat(),
+                },
+            )
+
+    # Sort urgent before review
+    urgent_alerts.sort(key=lambda a: (0 if a["priority"] == "urgent" else 1))
+
+    # 2. Next visit (only if can_view_visits)
+    next_visit = None
+    if consent.can_view_visits:
+        upcoming = (
+            db.query(Visit)
+            .filter(
+                Visit.patient_id == patient.id,
+                Visit.status != "CANCELLED",
+                Visit.status != "COMPLETED",
+                Visit.visit_date >= today_str,
+            )
+            .order_by(Visit.visit_date.asc(), Visit.id.asc())
+            .first()
+        )
+        if upcoming:
+            next_visit = _serialize_visit(db, upcoming, include_pricing=False)
+
+    # 3. Reminders split cleanly into Medicines vs Care Plan (nutrition / daily tasks)
+    can_meds = bool(consent.can_view_medication_records or consent.can_tick_reminders)
+    can_plan = bool(consent.can_view_care_plan or consent.can_view_plan)
+
+    all_active_rems = (
+        db.query(Reminder)
+        .filter(Reminder.patient_id == patient.id, Reminder.is_active.is_(True))
+        .order_by(Reminder.id.asc())
+        .all()
+        if (can_meds or can_plan)
+        else []
+    )
+
+    medicines_today = None
+    if can_meds:
+        medicines_today = []
+        for r in all_active_rems:
+            rtype = (r.reminder_type or "medicine").strip().lower()
+            if rtype != "medicine":
+                continue
+            if r.end_date is not None and r.end_date < today_str:
+                continue
+            slot_l = (r.time_of_day or "").strip().lower()
+            is_when_needed = slot_l in ("when needed", "as needed", "prn", "sos")
+            done_today = r.last_done_date == today_str
+            if done_today:
+                med_status = "TAKEN"
+            elif is_when_needed:
+                med_status = "AS_NEEDED"
+            else:
+                is_missed = False
+                if slot_l in MEDICINE_SLOT_SCHEDULE:
+                    hr, mn, _ = MEDICINE_SLOT_SCHEDULE[slot_l]
+                    slot_dt = datetime(now_local.year, now_local.month, now_local.day, hr, mn, tzinfo=CLINIC_TZ)
+                    if now_local >= slot_dt + timedelta(minutes=30):
+                        is_missed = True
+                med_status = "MISSED" if is_missed else "PENDING"
+            medicines_today.append({
+                "id": r.id,
+                "title": r.title,
+                "dose": r.dose,
+                "time_of_day": r.time_of_day,
+                "reminder_type": r.reminder_type,
+                "is_when_needed": is_when_needed,
+                "status": med_status,
+            })
+
+    # 4. Care Plan Today (nutrition & daily tasks, deduplicated, no medical advice invented)
+    care_plan_today = None
+    if can_plan:
+        plan_items: list[dict] = []
+        seen_keys: set[str] = set()
+        for r in all_active_rems:
+            rtype = (r.reminder_type or "medicine").strip().lower()
+            if rtype == "medicine":
+                continue
+            if r.end_date is not None and r.end_date < today_str:
+                continue
+            norm_key = f"{rtype}:{(r.title or '').strip().lower()}:{(r.time_of_day or 'daily').strip().lower()}"
+            if norm_key in seen_keys:
+                continue
+            seen_keys.add(norm_key)
+            done_today = r.last_done_date == today_str
+            plan_items.append({
+                "id": f"rem:{r.id}",
+                "title": r.title,
+                "category": rtype,
+                "done_today": done_today,
+                "completed_by": first_name if done_today else None,
+            })
+
+        # Add approved CarePlan nutrition/exercise/instructions if not already present as reminders
+        for field_key, cat in [
+            ("nutrition_advice", "nutrition"),
+            ("exercises", "exercise"),
+            ("exercise", "exercise"),
+            ("instructions", "instruction"),
+        ]:
+            raw_list = approved_plan_data.get(field_key)
+            if isinstance(raw_list, list):
+                for idx, entry in enumerate(raw_list):
+                    txt = str(entry or "").strip()
+                    if not txt:
+                        continue
+                    norm_title = txt.lower()
+                    if any(norm_title in k for k in seen_keys):
+                        continue
+                    seen_keys.add(f"{cat}:{norm_title}")
+                    plan_items.append({
+                        "id": f"plan:{field_key}:{idx}",
+                        "title": txt,
+                        "category": cat,
+                        "done_today": False,
+                        "completed_by": None,
+                    })
+
+        done_cnt = sum(1 for it in plan_items if it["done_today"])
+        care_plan_today = {
+            "done": done_cnt,
+            "total": len(plan_items),
+            "items": plan_items,
+        }
+
+    # 5. Latest readings (BP, pulse, sugar, SpO2, temperature) — gated by can_view_checkins or can_view_reports
+    latest_readings = None
+    if (consent.can_view_checkins or consent.can_view_reports) and latest_comp and latest_rep:
+        cleaned = latest_snap.get("cleaned") if isinstance(latest_snap.get("cleaned"), dict) else {}
+        vitals_list = latest_snap.get("vitals") if isinstance(latest_snap.get("vitals"), list) else []
+        v_by_key = {
+            v.get("key"): v for v in vitals_list if isinstance(v, dict) and v.get("key")
+        }
+        abnormal_keys = {
+            c.get("vital_key")
+            for c in latest_comparisons
+            if c.get("status") in ("urgent", "review", "attention")
+        }
+
+        bp_sys = cleaned.get("bp_systolic") or latest_snap.get("bp_systolic")
+        bp_dia = cleaned.get("bp_diastolic") or latest_snap.get("bp_diastolic")
+        bp_str = (
+            f"{bp_sys}/{bp_dia}"
+            if bp_sys is not None and bp_dia is not None
+            else (v_by_key.get("bp", {}).get("value") or None)
+        )
+
+        def _val(key: str):
+            v = cleaned.get(key)
+            if v is not None and str(v).strip() != "":
+                return v
+            lv = v_by_key.get(key, {}).get("value")
+            if lv is not None and str(lv).strip() != "":
+                return lv
+            sv = latest_snap.get(key)
+            return sv if sv is not None and str(sv).strip() != "" else None
+
+        latest_readings = {
+            "recorded_at": latest_comp.visit_date,
+            "visit_id": latest_comp.id if consent.can_view_reports else None,
+            "temperature_unit": str(latest_snap.get("temperature_unit") or "F").upper(),
+            "bp": bp_str,
+            "pulse": _val("pulse"),
+            "blood_sugar": _val("blood_sugar"),
+            "spo2": _val("spo2"),
+            "temperature": _val("temperature"),
+            "is_abnormal": {
+                "bp": ("bp_systolic" in abnormal_keys)
+                or ("bp_diastolic" in abnormal_keys)
+                or bool(v_by_key.get("bp", {}).get("highlight")),
+                "pulse": ("pulse" in abnormal_keys) or bool(v_by_key.get("pulse", {}).get("highlight")),
+                "blood_sugar": ("blood_sugar" in abnormal_keys)
+                or bool(v_by_key.get("blood_sugar", {}).get("highlight")),
+                "spo2": ("spo2" in abnormal_keys) or bool(v_by_key.get("spo2", {}).get("highlight")),
+                "temperature": ("temperature" in abnormal_keys)
+                or bool(v_by_key.get("temperature", {}).get("highlight")),
+            },
+        }
+
+    # 6. What happened today (live chronological timeline, gated by toggles)
+    today_timeline: list[dict] = []
+
+    def _fmt_local_time(dt_val: datetime | None) -> tuple[str, str]:
+        if not dt_val:
+            return "", ""
+        if dt_val.tzinfo is None:
+            dt_val = dt_val.replace(tzinfo=timezone.utc)
+        loc = dt_val.astimezone(CLINIC_TZ)
+        return loc.strftime("%H:%M"), loc.isoformat()
+
+    if consent.can_view_visits:
+        today_visits = (
+            db.query(Visit)
+            .filter(Visit.patient_id == patient.id, Visit.status != "CANCELLED")
+            .order_by(Visit.id.desc())
+            .limit(10)
+            .all()
+        )
+        for v in today_visits:
+            ev = db.query(VisitEvent).filter(VisitEvent.visit_id == v.id).first()
+            v_nurse = db.query(User).filter(User.id == v.nurse_id).first() if v.nurse_id else None
+            v_nurse_label = (
+                (
+                    v_nurse.full_name
+                    if v_nurse.full_name.lower().startswith("nurse ")
+                    else f"Nurse {v_nurse.full_name}"
+                )
+                if v_nurse and v_nurse.full_name
+                else "Nurse"
+            )
+            if ev and ev.arrived_at:
+                t_str, sort_iso = _fmt_local_time(ev.arrived_at)
+                if sort_iso.startswith(today_str):
+                    today_timeline.append({
+                        "id": f"arrive:{v.id}",
+                        "label": f"{v_nurse_label} arrived",
+                        "time": t_str,
+                        "sort_ts": sort_iso,
+                        "kind": "visit",
+                    })
+            if ev and ev.finished_at:
+                t_str, sort_iso = _fmt_local_time(ev.finished_at)
+                if sort_iso.startswith(today_str):
+                    today_timeline.append({
+                        "id": f"finish:{v.id}",
+                        "label": f"{v_nurse_label} finished visit",
+                        "time": t_str,
+                        "sort_ts": sort_iso,
+                        "kind": "visit",
+                    })
+            if v.status == "CONFIRMED" and v.updated_at:
+                t_str, sort_iso = _fmt_local_time(v.updated_at)
+                if sort_iso.startswith(today_str):
+                    who = f" by {v.accepted_by_name}" if getattr(v, "accepted_by_name", None) else ""
+                    today_timeline.append({
+                        "id": f"confirm:{v.id}",
+                        "label": f"Visit confirmed{who}",
+                        "time": t_str,
+                        "sort_ts": sort_iso,
+                        "kind": "visit",
+                    })
+
+    if consent.can_view_reports and latest_rep and latest_rep.created_at:
+        t_str, sort_iso = _fmt_local_time(latest_rep.created_at)
+        if sort_iso.startswith(today_str):
+            today_timeline.append({
+                "id": f"report:{latest_rep.id}",
+                "label": "Visit report submitted",
+                "time": t_str,
+                "sort_ts": sort_iso,
+                "kind": "report",
+            })
+
+    if medicines_today:
+        for m in medicines_today:
+            slot_l = (m.get("time_of_day") or "").strip().lower()
+            if m["status"] == "MISSED" and slot_l in MEDICINE_SLOT_SCHEDULE:
+                hr, mn, _ = MEDICINE_SLOT_SCHEDULE[slot_l]
+                slot_dt = datetime(now_local.year, now_local.month, now_local.day, hr, mn, tzinfo=CLINIC_TZ)
+                today_timeline.append({
+                    "id": f"med_miss:{m['id']}",
+                    "label": f"{m['title']} {slot_l} missed",
+                    "time": slot_dt.strftime("%H:%M"),
+                    "sort_ts": slot_dt.isoformat(),
+                    "kind": "medicine_missed",
+                })
+            elif m["status"] == "TAKEN":
+                hr, mn, _ = MEDICINE_SLOT_SCHEDULE.get(slot_l, (now_local.hour, now_local.minute, ""))
+                slot_dt = datetime(now_local.year, now_local.month, now_local.day, hr, mn, tzinfo=CLINIC_TZ)
+                today_timeline.append({
+                    "id": f"med_take:{m['id']}",
+                    "label": f"{m['title']} taken",
+                    "time": slot_dt.strftime("%H:%M") if slot_l in MEDICINE_SLOT_SCHEDULE else "Today",
+                    "sort_ts": slot_dt.isoformat(),
+                    "kind": "medicine_taken",
+                })
+
+    today_timeline.sort(key=lambda x: x["sort_ts"], reverse=True)
+
+    unread_notifications_count = (
+        db.query(Notification)
+        .filter(Notification.user_id == user.id, Notification.is_read.is_(False))
+        .count()
+    )
+
+    return {
+        "patient_id": patient.id,
+        "patient_name": patient_name,
+        "patient_first_name": first_name,
+        "patient_age": patient_age,
+        "patient_gender": patient_gender,
+        "patient_condition": patient_condition,
+        "care_circle": care_circle,
+        "patient_phone": patient_phone,
+        "relation": getattr(consent, "relation", "Other") or "Other",
+        "unread_notifications_count": unread_notifications_count,
+        "permissions": {
+            "can_view_visits": bool(consent.can_view_visits),
+            "can_view_care_plan": can_plan,
+            "can_view_medication_records": can_meds,
+            "can_view_reports": bool(consent.can_view_reports),
+            "can_view_checkins": bool(consent.can_view_checkins),
+        },
+        "urgent_alerts": urgent_alerts,
+        "next_visit": next_visit,
+        "medicines_today": medicines_today,
+        "care_plan_today": care_plan_today,
+        "today_timeline": today_timeline[:10],
+        "latest_readings": latest_readings,
     }
 
 
@@ -5451,6 +6286,13 @@ def list_family_members(
             "can_view_reports": consent.can_view_reports,
             "can_view_checkins": consent.can_view_checkins,
             "can_view_charges": bool(getattr(consent, "can_view_charges", False)),
+            "relation": getattr(consent, "relation", "Other") or "Other",
+            "is_emergency_contact": bool(getattr(consent, "is_emergency_contact", False)),
+            "emergency_contact_consent": bool(getattr(consent, "emergency_contact_consent", False)),
+            "is_legal_guardian": bool(getattr(consent, "is_legal_guardian", False)),
+            "guardian_document_ref": getattr(consent, "guardian_document_ref", "") or "",
+            "guardian_verified_at": consent.guardian_verified_at.isoformat() if getattr(consent, "guardian_verified_at", None) else None,
+            "invite_status": getattr(consent, "invite_status", "ACCEPTED") or "ACCEPTED",
             "created_at": consent.created_at.isoformat(),
         }
         for consent, fam_user in rows
@@ -5575,6 +6417,11 @@ def update_family_permissions(
     )
     if not consent:
         raise HTTPException(status_code=404, detail="Active family consent not found")
+    if user.role.name == "patient" and getattr(consent, "is_legal_guardian", False):
+        raise HTTPException(
+            status_code=403,
+            detail="Legal guardian / authorised representative can only be removed by an admin",
+        )
 
     changed_perms: list[str] = []
     if body.can_view_care_plan is not None:
@@ -5603,6 +6450,25 @@ def update_family_permissions(
     if body.can_view_charges is not None:
         consent.can_view_charges = body.can_view_charges
         changed_perms.append(f"can_view_charges={body.can_view_charges}")
+    if body.relation is not None:
+        consent.relation = _normalize_family_relation(body.relation)
+        changed_perms.append(f"relation={consent.relation}")
+    if body.is_emergency_contact is not None:
+        if body.is_emergency_contact and not (
+            body.emergency_contact_consent
+            if body.emergency_contact_consent is not None
+            else consent.emergency_contact_consent
+        ):
+            raise HTTPException(status_code=422, detail="Patient consent is required to designate an emergency contact")
+        consent.is_emergency_contact = body.is_emergency_contact
+        if body.emergency_contact_consent is not None:
+            consent.emergency_contact_consent = body.emergency_contact_consent
+        changed_perms.append(f"is_emergency_contact={consent.is_emergency_contact}")
+    elif body.emergency_contact_consent is not None:
+        consent.emergency_contact_consent = body.emergency_contact_consent
+        if not body.emergency_contact_consent:
+            consent.is_emergency_contact = False
+        changed_perms.append(f"emergency_contact_consent={consent.emergency_contact_consent}")
     db.commit()
 
     log_audit(
@@ -5623,6 +6489,10 @@ def update_family_permissions(
         "can_view_reports": consent.can_view_reports,
         "can_view_checkins": consent.can_view_checkins,
         "can_view_charges": bool(getattr(consent, "can_view_charges", False)),
+        "relation": getattr(consent, "relation", "Other") or "Other",
+        "is_emergency_contact": bool(getattr(consent, "is_emergency_contact", False)),
+        "emergency_contact_consent": bool(getattr(consent, "emergency_contact_consent", False)),
+        "invite_status": getattr(consent, "invite_status", "ACCEPTED") or "ACCEPTED",
     }
 
 
@@ -5647,12 +6517,18 @@ def revoke_family_member(
     )
     if not consent:
         raise HTTPException(status_code=404, detail="Active family consent not found")
+    if user.role.name == "patient" and getattr(consent, "is_legal_guardian", False):
+        raise HTTPException(
+            status_code=403,
+            detail="Legal guardian / authorised representative can only be removed by an admin",
+        )
 
     consent.is_active = False
     consent.revoked_at = datetime.now(timezone.utc)
     fam_user = db.query(User).filter(User.id == consent.family_user_id).first()
     if fam_user:
         fam_user.token_version = int(getattr(fam_user, "token_version", 0)) + 1
+        db.query(DeviceToken).filter(DeviceToken.user_id == fam_user.id).delete(synchronize_session=False)
     db.commit()
 
     log_audit(
@@ -5676,7 +6552,7 @@ def _get_reminder_patient_id(db: Session, user: User) -> int | None:
             .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
             .first()
         )
-        if not consent or not consent.can_tick_reminders:
+        if not consent or not (consent.can_view_medication_records or consent.can_tick_reminders):
             raise HTTPException(status_code=403, detail="Family member does not have permission for reminders")
         return consent.patient_id
     return None
@@ -5740,7 +6616,7 @@ def list_today_reminders(
 def mark_reminder_done(
     reminder_id: int,
     request: Request,
-    user: User = Depends(require_roles("patient", "family")),
+    user: User = Depends(require_roles("patient")),
     db: Session = Depends(get_db),
 ):
     """Mark a reminder as done for today (patient or permitted family)."""
@@ -10633,6 +11509,9 @@ class PatientFamilyInviteV2Request(BaseModel):
     full_name: str
     email: EmailStr | None = None
     phone: str | None = None
+    relation: str = "Other"
+    is_emergency_contact: bool = False
+    emergency_contact_consent: bool = False
     can_view_visits: bool = False
     can_view_care_plan: bool = False
     can_view_medication_records: bool = False
@@ -10640,6 +11519,11 @@ class PatientFamilyInviteV2Request(BaseModel):
     can_view_checkins: bool = False
     can_tick_reminders: bool = False
     can_view_charges: bool = False
+
+
+class FamilyAccessRequestBody(BaseModel):
+    email: EmailStr | None = None
+    note: str = ""
 
 
 class AcceptFamilyInviteRequest(BaseModel):
@@ -10907,13 +11791,16 @@ def invite_family_member_v2(
     user: User = Depends(require_roles("patient")),
     db: Session = Depends(get_db),
 ):
-    """Patient-only: invite a family member by email or phone (patient never sets password)."""
+    """Patient-only: invite a family member by email (legacy phone supported); patient never sets password."""
     patient = _get_patient_for_user(db, user)
     if not body.email and not body.phone:
-        raise HTTPException(status_code=422, detail="Either email or phone is required")
+        raise HTTPException(status_code=422, detail="Email is required")
     clean_name = (body.full_name or "").strip()
     if not clean_name:
         raise HTTPException(status_code=422, detail="full_name is required")
+    relation_val = _normalize_family_relation(body.relation)
+    if body.is_emergency_contact and not body.emergency_contact_consent:
+        raise HTTPException(status_code=422, detail="Patient consent is required to designate an emergency contact")
 
     active_count = (
         db.query(FamilyConsent)
@@ -10975,6 +11862,10 @@ def invite_family_member_v2(
         can_view_reports=body.can_view_reports,
         can_view_checkins=body.can_view_checkins,
         can_view_charges=body.can_view_charges,
+        relation=relation_val,
+        is_emergency_contact=bool(body.is_emergency_contact),
+        emergency_contact_consent=bool(body.emergency_contact_consent),
+        invite_status="PENDING",
         is_active=True,
     )
     db.add(consent)
@@ -10982,24 +11873,38 @@ def invite_family_member_v2(
 
     inv_token = secrets.token_urlsafe(24)
     otp = f"{secrets.randbelow(900000) + 100000}"
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=48)
     db.add(
         FamilyInviteToken(
             consent_id=consent.id,
             family_user_id=fam_user.id,
             invite_token=inv_token,
             otp_code=otp,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=7),
+            expires_at=expires_at,
         )
     )
     db.commit()
     db.refresh(consent)
+
+    invite_link = f"vivoquest://accept-invite?token={inv_token}"
+    if body.email:
+        send_family_invite_email(
+            to_email=fam_user.email,
+            family_name=fam_user.full_name,
+            patient_name=user.full_name or "Your family member",
+            relation=relation_val,
+            invite_link=invite_link,
+            invite_token=inv_token,
+            otp_code=otp,
+            app_download_url=settings.app_download_url,
+        )
 
     log_audit(
         db,
         action="family_invited",
         user_id=user.id,
         resource=f"patient:{patient.id}:consent:{consent.id}",
-        details=f"family_user_id={fam_user.id}",
+        details=f"family_user_id={fam_user.id}, relation={relation_val}, emergency={consent.is_emergency_contact}",
         ip_address=request.client.host if request.client else "",
     )
     return {
@@ -11008,7 +11913,14 @@ def invite_family_member_v2(
         "full_name": fam_user.full_name,
         "email": fam_user.email if body.email else None,
         "phone": fam_user.phone,
+        "relation": consent.relation,
+        "is_emergency_contact": consent.is_emergency_contact,
+        "emergency_contact_consent": consent.emergency_contact_consent,
+        "invite_status": consent.invite_status,
         "invite_token": inv_token,
+        "invite_link": invite_link,
+        "app_download_url": settings.app_download_url,
+        "expires_at": expires_at.isoformat(),
         "otp_code": otp,
         "can_view_visits": consent.can_view_visits,
         "can_view_care_plan": consent.can_view_care_plan,
@@ -11019,6 +11931,145 @@ def invite_family_member_v2(
         "can_view_charges": bool(getattr(consent, "can_view_charges", False)),
         "created_at": consent.created_at.isoformat(),
     }
+
+
+@app.post("/patient/family/{consent_id}/resend")
+def resend_family_invite(
+    consent_id: int,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: invalidate prior pending tokens and resend a fresh 48h invite link."""
+    patient = _get_patient_for_user(db, user)
+    consent = (
+        db.query(FamilyConsent)
+        .filter(
+            FamilyConsent.id == consent_id,
+            FamilyConsent.patient_id == patient.id,
+            FamilyConsent.is_active.is_(True),
+        )
+        .first()
+    )
+    if not consent:
+        raise HTTPException(status_code=404, detail="Active family invite not found")
+    if getattr(consent, "is_legal_guardian", False):
+        raise HTTPException(
+            status_code=403,
+            detail="Legal guardian / authorised representative can only be removed by an admin",
+        )
+    if getattr(consent, "invite_status", "ACCEPTED") == "ACCEPTED":
+        raise HTTPException(status_code=400, detail="Family member has already accepted the invite")
+
+    fam_user = db.query(User).filter(User.id == consent.family_user_id).first()
+    if not fam_user:
+        raise HTTPException(status_code=404, detail="Family user not found")
+
+    now = datetime.now(timezone.utc)
+    (
+        db.query(FamilyInviteToken)
+        .filter(FamilyInviteToken.consent_id == consent.id, FamilyInviteToken.accepted_at.is_(None))
+        .update({"accepted_at": now}, synchronize_session=False)
+    )
+
+    inv_token = secrets.token_urlsafe(24)
+    otp = f"{secrets.randbelow(900000) + 100000}"
+    expires_at = now + timedelta(hours=48)
+    db.add(
+        FamilyInviteToken(
+            consent_id=consent.id,
+            family_user_id=fam_user.id,
+            invite_token=inv_token,
+            otp_code=otp,
+            expires_at=expires_at,
+        )
+    )
+    consent.invite_status = "PENDING"
+    db.commit()
+
+    invite_link = f"vivoquest://accept-invite?token={inv_token}"
+    if fam_user.email and not fam_user.email.endswith("@phone.vivoquest.local"):
+        send_family_invite_email(
+            to_email=fam_user.email,
+            family_name=fam_user.full_name,
+            patient_name=user.full_name or "Your family member",
+            relation=getattr(consent, "relation", "Other") or "Other",
+            invite_link=invite_link,
+            invite_token=inv_token,
+            otp_code=otp,
+            app_download_url=settings.app_download_url,
+        )
+
+    log_audit(
+        db,
+        action="family_invite_resent",
+        user_id=user.id,
+        resource=f"patient:{patient.id}:consent:{consent.id}",
+        details=f"family_user_id={fam_user.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": consent.id,
+        "invite_status": consent.invite_status,
+        "invite_token": inv_token,
+        "invite_link": invite_link,
+        "otp_code": otp,
+        "expires_at": expires_at.isoformat(),
+    }
+
+
+@app.post("/patient/family/{consent_id}/cancel")
+def cancel_family_invite(
+    consent_id: int,
+    request: Request,
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Patient-only: cancel a pending family invite and invalidate its tokens."""
+    patient = _get_patient_for_user(db, user)
+    consent = (
+        db.query(FamilyConsent)
+        .filter(
+            FamilyConsent.id == consent_id,
+            FamilyConsent.patient_id == patient.id,
+            FamilyConsent.is_active.is_(True),
+        )
+        .first()
+    )
+    if not consent:
+        raise HTTPException(status_code=404, detail="Active family invite not found")
+    if getattr(consent, "is_legal_guardian", False):
+        raise HTTPException(
+            status_code=403,
+            detail="Legal guardian / authorised representative can only be removed by an admin",
+        )
+    if getattr(consent, "invite_status", "ACCEPTED") == "ACCEPTED":
+        raise HTTPException(status_code=400, detail="Invite already accepted; use remove instead")
+
+    now = datetime.now(timezone.utc)
+    consent.is_active = False
+    consent.invite_status = "CANCELLED"
+    consent.revoked_at = now
+    (
+        db.query(FamilyInviteToken)
+        .filter(FamilyInviteToken.consent_id == consent.id, FamilyInviteToken.accepted_at.is_(None))
+        .update({"accepted_at": now}, synchronize_session=False)
+    )
+    fam_user = db.query(User).filter(User.id == consent.family_user_id).first()
+    if fam_user:
+        fam_user.token_version = int(getattr(fam_user, "token_version", 0)) + 1
+        db.query(DeviceToken).filter(DeviceToken.user_id == fam_user.id).delete(synchronize_session=False)
+    db.commit()
+
+    log_audit(
+        db,
+        action="family_invite_cancelled",
+        user_id=user.id,
+        resource=f"patient:{patient.id}:consent:{consent.id}",
+        details=f"family_user_id={consent.family_user_id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"cancelled": True, "id": consent.id}
 
 
 @app.post("/family/accept-invite")
@@ -11060,14 +12111,19 @@ def accept_family_invite(
 
     consent = db.query(FamilyConsent).filter(FamilyConsent.id == inv.consent_id, FamilyConsent.is_active.is_(True)).first()
     if not consent:
-        raise HTTPException(status_code=403, detail="Family invite has been revoked")
+        raise HTTPException(status_code=403, detail="Your access was ended by the patient")
 
     fam_user = db.query(User).options(joinedload(User.role)).filter(User.id == inv.family_user_id).first()
     if not fam_user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    now = datetime.now(timezone.utc)
     fam_user.password_hash = hash_password(body.new_password)
-    inv.accepted_at = datetime.now(timezone.utc)
+    inv.accepted_at = now
+    consent.invite_status = "ACCEPTED"
+    if not getattr(consent, "chat_joined_at", None):
+        consent.chat_joined_at = now
+    consent.join_notice_shown_to_patient = False
     db.commit()
 
     token = create_access_token(fam_user.id, fam_user.role.name, fam_user.token_version)
@@ -11083,6 +12139,392 @@ def accept_family_invite(
         "access_token": token,
         "token_type": "bearer",
         "user": {"id": fam_user.id, "email": fam_user.email, "full_name": fam_user.full_name, "role": fam_user.role.name},
+    }
+
+
+@app.post("/family/request-access")
+def request_family_access_to_admin(
+    body: FamilyAccessRequestBody,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Removed family member requests access / contacts admin support."""
+    fam_user: User | None = None
+    auth_header = request.headers.get("authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        raw_tok = auth_header.split(" ", 1)[1].strip()
+        try:
+            payload = jwt.decode(raw_tok, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+            uid = int(payload.get("sub", 0))
+            if uid:
+                fam_user = db.query(User).options(joinedload(User.role)).filter(User.id == uid).first()
+        except Exception:
+            fam_user = None
+    if not fam_user and body.email:
+        fam_user = (
+            db.query(User)
+            .options(joinedload(User.role))
+            .filter(User.email == body.email.strip().lower())
+            .first()
+        )
+    if not fam_user or fam_user.role.name != "family":
+        raise HTTPException(status_code=404, detail="Family account not found")
+
+    admin_role = db.query(Role).filter(Role.name == "admin").first()
+    if admin_role:
+        admins = db.query(User).filter(User.role_id == admin_role.id, User.is_active.is_(True)).all()
+        note_part = f" Note: {body.note.strip()}" if (body.note or "").strip() else ""
+        msg = f"Removed family member {fam_user.full_name} ({fam_user.email}) requested access.{note_part}"
+        for adm in admins:
+            _notify(db, adm.id, msg)
+
+    log_audit(
+        db,
+        action="family_access_requested",
+        user_id=fam_user.id,
+        resource=f"user:{fam_user.id}",
+        details=(body.note or "").strip() or "Requested access / contacted support",
+        ip_address=request.client.host if request.client else "",
+    )
+    db.commit()
+    return {"requested": True, "message": "Your request has been sent to VivoQuest support."}
+
+
+class AdminLegalGuardianCreateBody(BaseModel):
+    full_name: str
+    email: EmailStr
+    relation: str = "Other"
+    document_ref: str
+    documents_checked: bool = False
+    can_view_visits: bool = True
+    can_view_care_plan: bool = True
+    can_view_medication_records: bool = True
+    can_view_reports: bool = True
+    can_view_checkins: bool = True
+
+
+class AdminLegalGuardianUpdateBody(BaseModel):
+    relation: str | None = None
+    document_ref: str | None = None
+    can_view_visits: bool | None = None
+    can_view_care_plan: bool | None = None
+    can_view_medication_records: bool | None = None
+    can_view_reports: bool | None = None
+    can_view_checkins: bool | None = None
+
+
+class AdminEmergencyContactUpdateBody(BaseModel):
+    emergency_contact_name: str = ""
+    emergency_contact_phone: str = ""
+    emergency_contact_email: EmailStr | None = None
+    emergency_contact_relation: str = ""
+    emergency_contact_consent: bool = False
+
+
+@app.post("/admin/patients/{patient_id}/legal-guardian", status_code=status.HTTP_201_CREATED)
+def admin_add_legal_guardian(
+    patient_id: int,
+    body: AdminLegalGuardianCreateBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: designate a verified legal guardian / authorised representative after checking documents."""
+    if not body.documents_checked or not (body.document_ref or "").strip():
+        raise HTTPException(
+            status_code=422,
+            detail="Document verification (documents_checked and document_ref) is required",
+        )
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    relation_val = _normalize_family_relation(body.relation)
+    email_val = body.email.lower()
+    clean_name = (body.full_name or "").strip()
+    if not clean_name:
+        raise HTTPException(status_code=422, detail="full_name is required")
+
+    fam_user = db.query(User).options(joinedload(User.role)).filter(User.email == email_val).first()
+    if fam_user:
+        if fam_user.role.name != "family":
+            raise HTTPException(status_code=400, detail="Email already belongs to a non-family account")
+        fam_user.full_name = clean_name
+    else:
+        family_role = db.query(Role).filter(Role.name == "family").first()
+        if not family_role:
+            raise HTTPException(status_code=500, detail="Family role not seeded")
+        fam_user = User(
+            email=email_val,
+            full_name=clean_name,
+            password_hash=hash_password(secrets.token_urlsafe(32)),
+            role_id=family_role.id,
+            is_active=True,
+        )
+        db.add(fam_user)
+        db.flush()
+
+    existing_consent = (
+        db.query(FamilyConsent)
+        .filter(
+            FamilyConsent.patient_id == patient.id,
+            FamilyConsent.family_user_id == fam_user.id,
+            FamilyConsent.is_active.is_(True),
+        )
+        .first()
+    )
+    now = datetime.now(timezone.utc)
+    if existing_consent:
+        existing_consent.is_legal_guardian = True
+        existing_consent.guardian_document_ref = body.document_ref.strip()
+        existing_consent.guardian_verified_by_user_id = admin.id
+        existing_consent.guardian_verified_at = now
+        existing_consent.relation = relation_val
+        existing_consent.can_view_visits = body.can_view_visits
+        existing_consent.can_view_care_plan = body.can_view_care_plan
+        existing_consent.can_view_plan = body.can_view_care_plan
+        existing_consent.can_view_medication_records = body.can_view_medication_records
+        existing_consent.can_view_reports = body.can_view_reports
+        existing_consent.can_view_checkins = body.can_view_checkins
+        consent = existing_consent
+        inv_token = None
+        invite_link = None
+    else:
+        active_count = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.patient_id == patient.id, FamilyConsent.is_active.is_(True))
+            .count()
+        )
+        if active_count >= 6:
+            raise HTTPException(status_code=400, detail="Maximum 6 family members allowed per patient")
+        consent = FamilyConsent(
+            patient_id=patient.id,
+            family_user_id=fam_user.id,
+            granted_by_user_id=admin.id,
+            can_view_plan=body.can_view_care_plan,
+            can_tick_reminders=False,
+            can_view_visits=body.can_view_visits,
+            can_view_care_plan=body.can_view_care_plan,
+            can_view_medication_records=body.can_view_medication_records,
+            can_view_reports=body.can_view_reports,
+            can_view_checkins=body.can_view_checkins,
+            relation=relation_val,
+            is_legal_guardian=True,
+            guardian_document_ref=body.document_ref.strip(),
+            guardian_verified_by_user_id=admin.id,
+            guardian_verified_at=now,
+            invite_status="PENDING",
+            is_active=True,
+        )
+        db.add(consent)
+        db.flush()
+        inv_token = secrets.token_urlsafe(24)
+        otp = f"{secrets.randbelow(900000) + 100000}"
+        db.add(
+            FamilyInviteToken(
+                consent_id=consent.id,
+                family_user_id=fam_user.id,
+                invite_token=inv_token,
+                otp_code=otp,
+                expires_at=now + timedelta(hours=48),
+            )
+        )
+        invite_link = f"vivoquest://accept-invite?token={inv_token}"
+        send_family_invite_email(
+            to_email=fam_user.email,
+            family_name=fam_user.full_name,
+            patient_name=f"Patient #{patient.id}",
+            relation=f"Legal Guardian ({relation_val})",
+            invite_link=invite_link,
+            invite_token=inv_token,
+            otp_code=otp,
+            app_download_url=settings.app_download_url,
+        )
+
+    db.commit()
+    db.refresh(consent)
+    log_audit(
+        db,
+        action="admin_guardian_added",
+        user_id=admin.id,
+        resource=f"patient:{patient.id}:consent:{consent.id}",
+        details=f"family_user_id={fam_user.id}, doc={consent.guardian_document_ref}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": consent.id,
+        "family_user_id": fam_user.id,
+        "full_name": fam_user.full_name,
+        "email": fam_user.email,
+        "relation": consent.relation,
+        "is_legal_guardian": True,
+        "guardian_document_ref": consent.guardian_document_ref,
+        "guardian_verified_at": consent.guardian_verified_at.isoformat() if consent.guardian_verified_at else None,
+        "invite_status": consent.invite_status,
+        "invite_token": inv_token,
+        "invite_link": invite_link,
+    }
+
+
+@app.patch("/admin/patients/{patient_id}/legal-guardian/{consent_id}")
+def admin_update_legal_guardian(
+    patient_id: int,
+    consent_id: int,
+    body: AdminLegalGuardianUpdateBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: update a verified legal guardian's details or permissions."""
+    consent = (
+        db.query(FamilyConsent)
+        .filter(
+            FamilyConsent.id == consent_id,
+            FamilyConsent.patient_id == patient_id,
+            FamilyConsent.is_active.is_(True),
+            FamilyConsent.is_legal_guardian.is_(True),
+        )
+        .first()
+    )
+    if not consent:
+        raise HTTPException(status_code=404, detail="Active legal guardian not found")
+    if body.relation is not None:
+        consent.relation = _normalize_family_relation(body.relation)
+    if body.document_ref is not None:
+        if not body.document_ref.strip():
+            raise HTTPException(status_code=422, detail="document_ref cannot be empty")
+        consent.guardian_document_ref = body.document_ref.strip()
+        consent.guardian_verified_by_user_id = admin.id
+        consent.guardian_verified_at = datetime.now(timezone.utc)
+    if body.can_view_visits is not None:
+        consent.can_view_visits = body.can_view_visits
+    if body.can_view_care_plan is not None:
+        consent.can_view_care_plan = body.can_view_care_plan
+        consent.can_view_plan = body.can_view_care_plan
+    if body.can_view_medication_records is not None:
+        consent.can_view_medication_records = body.can_view_medication_records
+    if body.can_view_reports is not None:
+        consent.can_view_reports = body.can_view_reports
+    if body.can_view_checkins is not None:
+        consent.can_view_checkins = body.can_view_checkins
+    db.commit()
+    log_audit(
+        db,
+        action="admin_guardian_updated",
+        user_id=admin.id,
+        resource=f"patient:{patient_id}:consent:{consent.id}",
+        details=f"doc={consent.guardian_document_ref}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "id": consent.id,
+        "relation": consent.relation,
+        "is_legal_guardian": consent.is_legal_guardian,
+        "guardian_document_ref": consent.guardian_document_ref,
+        "can_view_visits": consent.can_view_visits,
+        "can_view_care_plan": consent.can_view_care_plan,
+        "can_view_medication_records": consent.can_view_medication_records,
+        "can_view_reports": consent.can_view_reports,
+        "can_view_checkins": consent.can_view_checkins,
+    }
+
+
+@app.delete("/admin/patients/{patient_id}/legal-guardian/{consent_id}")
+def admin_remove_legal_guardian(
+    patient_id: int,
+    consent_id: int,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: remove a legal guardian / authorised representative."""
+    consent = (
+        db.query(FamilyConsent)
+        .filter(
+            FamilyConsent.id == consent_id,
+            FamilyConsent.patient_id == patient_id,
+            FamilyConsent.is_active.is_(True),
+            FamilyConsent.is_legal_guardian.is_(True),
+        )
+        .first()
+    )
+    if not consent:
+        raise HTTPException(status_code=404, detail="Active legal guardian not found")
+    consent.is_active = False
+    consent.revoked_at = datetime.now(timezone.utc)
+    fam_user = db.query(User).filter(User.id == consent.family_user_id).first()
+    if fam_user:
+        fam_user.token_version = int(getattr(fam_user, "token_version", 0)) + 1
+        db.query(DeviceToken).filter(DeviceToken.user_id == fam_user.id).delete(synchronize_session=False)
+    db.commit()
+    log_audit(
+        db,
+        action="admin_guardian_removed",
+        user_id=admin.id,
+        resource=f"patient:{patient_id}:consent:{consent.id}",
+        details=f"family_user_id={consent.family_user_id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"removed": True, "id": consent.id}
+
+
+@app.get("/admin/patients/{patient_id}/emergency-contact")
+def admin_get_emergency_contact(
+    patient_id: int,
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    return {
+        "patient_id": patient.id,
+        "emergency_contact_name": patient.emergency_contact_name or "",
+        "emergency_contact_phone": getattr(patient, "emergency_contact_phone", "") or "",
+        "emergency_contact_email": getattr(patient, "emergency_contact_email", "") or "",
+        "emergency_contact_relation": getattr(patient, "emergency_contact_relation", "") or "",
+        "emergency_contact_consent": bool(getattr(patient, "emergency_contact_consent", False)),
+    }
+
+
+@app.patch("/admin/patients/{patient_id}/emergency-contact")
+def admin_update_emergency_contact(
+    patient_id: int,
+    body: AdminEmergencyContactUpdateBody,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    has_info = bool(
+        (body.emergency_contact_name or "").strip()
+        or (body.emergency_contact_phone or "").strip()
+        or body.emergency_contact_email
+    )
+    if has_info and not body.emergency_contact_consent:
+        raise HTTPException(status_code=422, detail="Patient consent is required to store an emergency contact")
+    patient.emergency_contact_name = (body.emergency_contact_name or "").strip()
+    patient.emergency_contact_phone = (body.emergency_contact_phone or "").strip()
+    patient.emergency_contact_email = body.emergency_contact_email.lower() if body.emergency_contact_email else ""
+    patient.emergency_contact_relation = (body.emergency_contact_relation or "").strip()
+    patient.emergency_contact_consent = bool(body.emergency_contact_consent)
+    db.commit()
+    log_audit(
+        db,
+        action="patient_emergency_contact_updated",
+        user_id=admin.id,
+        resource=f"patient:{patient.id}",
+        details=f"consent={patient.emergency_contact_consent}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "patient_id": patient.id,
+        "emergency_contact_name": patient.emergency_contact_name,
+        "emergency_contact_phone": patient.emergency_contact_phone,
+        "emergency_contact_email": patient.emergency_contact_email,
+        "emergency_contact_relation": patient.emergency_contact_relation,
+        "emergency_contact_consent": patient.emergency_contact_consent,
     }
 
 
@@ -11130,6 +12572,11 @@ def preview_family_member_access(
     )
     if not consent:
         raise HTTPException(status_code=404, detail="Active family consent not found")
+    if user.role.name == "patient" and getattr(consent, "is_legal_guardian", False):
+        raise HTTPException(
+            status_code=403,
+            detail="Legal guardian / authorised representative can only be removed by an admin",
+        )
 
     visits_data = None
     if consent.can_view_visits:
@@ -15428,10 +16875,22 @@ class CreateSupportMessageBody(BaseModel):
 def patient_send_support_message(
     body: CreateSupportMessageBody,
     request: Request,
-    user: User = Depends(require_roles("patient")),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    pat = _resolve_charges_patient(db, user)
+    if user.role.name == "family":
+        consent = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .first()
+        )
+        if not consent:
+            raise HTTPException(status_code=403, detail="Your access was ended by the patient")
+        pat = db.query(Patient).filter(Patient.id == consent.patient_id).first()
+        if not pat:
+            raise HTTPException(status_code=404, detail="Patient not found")
+    else:
+        pat = _resolve_charges_patient(db, user)
     text_clean = (body.text or "").strip()
     if not text_clean:
         raise HTTPException(status_code=400, detail="Message text cannot be empty")
@@ -15493,10 +16952,22 @@ def patient_send_support_message(
 
 @app.get("/patient/support/threads")
 def patient_list_support_threads(
-    user: User = Depends(require_roles("patient")),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    pat = _resolve_charges_patient(db, user)
+    if user.role.name == "family":
+        consent = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .first()
+        )
+        if not consent:
+            raise HTTPException(status_code=403, detail="Your access was ended by the patient")
+        pat = db.query(Patient).filter(Patient.id == consent.patient_id).first()
+        if not pat:
+            raise HTTPException(status_code=404, detail="Patient not found")
+    else:
+        pat = _resolve_charges_patient(db, user)
     rows = (
         db.query(SupportThread)
         .filter(SupportThread.patient_id == pat.id)
@@ -15542,10 +17013,22 @@ def patient_list_support_threads(
 @app.get("/patient/support/threads/{thread_id}")
 def patient_get_support_thread(
     thread_id: int,
-    user: User = Depends(require_roles("patient")),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    pat = _resolve_charges_patient(db, user)
+    if user.role.name == "family":
+        consent = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .first()
+        )
+        if not consent:
+            raise HTTPException(status_code=403, detail="Your access was ended by the patient")
+        pat = db.query(Patient).filter(Patient.id == consent.patient_id).first()
+        if not pat:
+            raise HTTPException(status_code=404, detail="Patient not found")
+    else:
+        pat = _resolve_charges_patient(db, user)
     th = db.query(SupportThread).filter(SupportThread.id == thread_id).first()
     if not th:
         raise HTTPException(status_code=404, detail="Support thread not found")

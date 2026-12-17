@@ -30,6 +30,8 @@ export interface Visit {
   visit_total?: number;
   nurse_accepted: boolean;
   patient_accepted: boolean;
+  accepted_by_user_id?: number | null;
+  accepted_by_name?: string | null;
   completed_at?: string | null;
   change_reason: string;
   proposed_by_role?: "nurse" | "patient" | string | null;
@@ -74,12 +76,21 @@ export interface ReminderItem {
   available_from?: string | null;
 }
 
+export type FamilyRelation = "Son" | "Daughter" | "Spouse" | "Parent" | "Sibling" | "Other";
+
 export interface FamilyMemberItem {
   id: number;
   family_user_id: number;
   full_name: string;
   email: string;
   phone?: string | null;
+  relation?: FamilyRelation | string;
+  is_emergency_contact?: boolean;
+  emergency_contact_consent?: boolean;
+  is_legal_guardian?: boolean;
+  guardian_document_ref?: string;
+  guardian_verified_at?: string | null;
+  invite_status?: "PENDING" | "ACCEPTED" | "CANCELLED" | string;
   can_view_plan: boolean;
   can_tick_reminders: boolean;
   can_view_visits?: boolean;
@@ -244,9 +255,14 @@ export async function clearSession() {
 }
 
 let onUnauthorized: (() => void) | null = null;
+let onFamilyRevoked: ((message: string) => void) | null = null;
 
 export function setUnauthorizedHandler(cb: () => void) {
   onUnauthorized = cb;
+}
+
+export function setFamilyRevokedHandler(cb: (message: string) => void) {
+  onFamilyRevoked = cb;
 }
 
 export class ApiError extends Error {
@@ -285,6 +301,9 @@ async function apiFetch(path: string, token: string, init: RequestInit = {}) {
       throw new ApiError(msg, res.status, det);
     }
     const msg = typeof det === "string" ? det : `Request failed (${res.status})`;
+    if (res.status === 403 && msg.toLowerCase().includes("access was ended by the patient")) {
+      onFamilyRevoked?.(msg);
+    }
     logWarn("API", `${init.method || "GET"} ${path} -> ${res.status}: ${msg}`);
     throw new ApiError(msg, res.status);
   }
@@ -515,7 +534,9 @@ export interface PatientMessageItem {
   id: number;
   patient_id: number;
   sender_user_id: number;
-  recipient_user_id: number;
+  sender_name?: string;
+  sender_role?: string;
+  recipient_user_id: number | null;
   is_mine: boolean;
   body: string;
   message_type?: "TEXT" | "LOCATION" | "LIVE_LOCATION";
@@ -532,10 +553,19 @@ export interface PatientMessageItem {
   created_at: string;
 }
 
+export interface CareCircleMember {
+  id: number;
+  full_name: string;
+  role: string;
+  relation?: string;
+}
+
 export interface MessagesThreadResponse {
   patient_id: number;
   patient_name: string;
   assigned_nurse: { id: number; full_name: string } | null;
+  members?: CareCircleMember[];
+  join_notices?: string[];
   messages: PatientMessageItem[];
 }
 
@@ -642,11 +672,98 @@ export function fetchFamilyMe(
 ): Promise<{
   patient_id: number;
   patient_name: string;
+  relation?: string;
+  is_emergency_contact?: boolean;
+  is_legal_guardian?: boolean;
   granted_at: string;
   can_view_plan: boolean;
   can_tick_reminders: boolean;
+  can_view_visits?: boolean;
+  can_view_care_plan?: boolean;
+  can_view_medication_records?: boolean;
+  can_view_reports?: boolean;
+  can_view_checkins?: boolean;
 }> {
   return apiFetch("/family/me", token);
+}
+
+export interface FamilyHomeResponse {
+  patient_id: number;
+  patient_name: string;
+  patient_first_name?: string;
+  patient_age?: number | null;
+  patient_gender?: string;
+  patient_condition?: string;
+  care_circle?: string[];
+  patient_phone: string;
+  relation: string;
+  unread_notifications_count?: number;
+  permissions: {
+    can_view_visits: boolean;
+    can_view_care_plan: boolean;
+    can_view_medication_records: boolean;
+    can_view_reports: boolean;
+    can_view_checkins: boolean;
+  };
+  urgent_alerts: Array<{
+    id: string | number;
+    title: string;
+    message: string;
+    priority: string;
+    is_critical: boolean;
+    report_date?: string;
+    source_type?: "report" | "checkin" | string;
+    created_at: string;
+  }>;
+  next_visit: Visit | null;
+  medicines_today: Array<{
+    id: number;
+    title: string;
+    dose: string;
+    time_of_day: string;
+    reminder_type: string;
+    is_when_needed?: boolean;
+    status: "TAKEN" | "MISSED" | "PENDING" | "AS_NEEDED";
+  }> | null;
+  care_plan_today?: {
+    done: number;
+    total: number;
+    items: Array<{
+      id: string;
+      title: string;
+      category: string;
+      done_today: boolean;
+      completed_by: string | null;
+    }>;
+  } | null;
+  today_timeline?: Array<{
+    id: string;
+    label: string;
+    time: string;
+    sort_ts: string;
+    kind: string;
+  }>;
+  latest_readings: {
+    recorded_at: string;
+    visit_id?: number | null;
+    temperature_unit?: string;
+    bp: string | null;
+    blood_sugar: string | number | null;
+    spo2: string | number | null;
+    pulse: string | number | null;
+    temperature: string | number | null;
+    is_abnormal?: {
+      bp?: boolean;
+      pulse?: boolean;
+      blood_sugar?: boolean;
+      spo2?: boolean;
+      temperature?: boolean;
+    };
+  } | null;
+}
+
+export function fetchFamilyHome(token: string): Promise<FamilyHomeResponse> {
+  return apiFetch("/family/home", token);
 }
 
 export function fetchFamilyMembers(token: string, patientId: number): Promise<FamilyMemberItem[]> {
@@ -682,6 +799,9 @@ export interface FamilyPermissionsPayload {
   can_view_reports?: boolean;
   can_view_checkins?: boolean;
   can_view_charges?: boolean;
+  relation?: FamilyRelation | string;
+  is_emergency_contact?: boolean;
+  emergency_contact_consent?: boolean;
 }
 
 export function updateFamilyPermissions(
@@ -1208,12 +1328,105 @@ export function verifyPatientContact(
 
 export function inviteFamilyMemberV2(
   token: string,
-  payload: { full_name: string; email?: string; phone?: string }
-): Promise<FamilyMemberItem & { invite_token: string; otp_code: string }> {
+  payload: {
+    full_name: string;
+    email: string;
+    relation: FamilyRelation | string;
+    is_emergency_contact?: boolean;
+    emergency_contact_consent?: boolean;
+    can_view_visits?: boolean;
+    can_view_care_plan?: boolean;
+    can_view_medication_records?: boolean;
+    can_view_reports?: boolean;
+    can_view_checkins?: boolean;
+  }
+): Promise<
+  FamilyMemberItem & {
+    invite_token: string;
+    invite_link: string;
+    app_download_url: string;
+    expires_at: string;
+    otp_code: string;
+  }
+> {
   return apiFetch("/patient/family/invite", token, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+export function resendFamilyInvite(
+  token: string,
+  consentId: number
+): Promise<{
+  id: number;
+  invite_status: string;
+  invite_token: string;
+  invite_link: string;
+  otp_code: string;
+  expires_at: string;
+}> {
+  return apiFetch(`/patient/family/${consentId}/resend`, token, {
+    method: "POST",
+  });
+}
+
+export function cancelFamilyInvite(
+  token: string,
+  consentId: number
+): Promise<{ cancelled: boolean; id: number }> {
+  return apiFetch(`/patient/family/${consentId}/cancel`, token, {
+    method: "POST",
+  });
+}
+
+export async function acceptFamilyInvite(payload: {
+  invite_token?: string;
+  email?: string;
+  phone?: string;
+  otp_code?: string;
+  new_password: string;
+}): Promise<{ access_token: string; token_type: string; user: AuthUser }> {
+  const res = await fetch(`${API_BASE_URL}/family/accept-invite`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiError(
+      typeof data?.detail === "string" ? data.detail : `Request failed (${res.status})`,
+      res.status
+    );
+  }
+  await saveSession(data.access_token, data.user);
+  return data;
+}
+
+export async function requestFamilyAccess(payload: {
+  email?: string;
+  note?: string;
+  token?: string;
+}): Promise<{ requested: boolean; message: string }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (payload.token) {
+    headers.Authorization = `Bearer ${payload.token}`;
+  }
+  const res = await fetch(`${API_BASE_URL}/family/request-access`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ email: payload.email, note: payload.note || "" }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiError(
+      typeof data?.detail === "string" ? data.detail : `Request failed (${res.status})`,
+      res.status
+    );
+  }
+  await saveSession(data.access_token, data.user);
+  return data;
 }
 
 export interface FamilyPreviewResponse {
@@ -1377,6 +1590,8 @@ export interface NurseOverviewUpcomingVisit {
   status: string;
   nurse_accepted: boolean;
   patient_accepted: boolean;
+  accepted_by_user_id?: number | null;
+  accepted_by_name?: string | null;
   covered_by_another_nurse: boolean;
   covered_by_nurse_name?: string | null;
 }

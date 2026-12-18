@@ -353,6 +353,49 @@ class ProductClick(Base):
     clicked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class StoreOrder(Base):
+    """In-app Store order placed by a patient or an active Care Circle family member."""
+
+    __tablename__ = "store_orders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    ordered_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    ordered_by_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    ordered_by_role: Mapped[str] = mapped_column(String(24), nullable=False)  # patient | family
+    paid_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    paid_by_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    receipt_name: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    receipt_number: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    delivery_address: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    total_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="pending_payment", nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(24), default="mock", nullable=False)  # razorpay | mock
+    gateway_order_id: Mapped[str] = mapped_column(String(128), default="", nullable=False, index=True)
+    gateway_payment_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    gateway_refund_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    refund_amount_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    refund_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class StoreOrderItem(Base):
+    """Line item belonging to a StoreOrder."""
+
+    __tablename__ = "store_order_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("store_orders.id"), nullable=False, index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), nullable=False, index=True)
+    product_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    unit_price_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class ClinicalThresholdConfig(Base):
     """Clinician-configurable vital sign thresholds and visit-comparison delta limits."""
 
@@ -437,7 +480,22 @@ class PatientMessage(Base):
     deleted_for_everyone: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     deleted_for_everyone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    edit_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PatientMessageEditHistory(Base):
+    """Audit log of original text and every edit made to a Care Circle chat message."""
+
+    __tablename__ = "patient_message_edit_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    message_id: Mapped[int] = mapped_column(ForeignKey("patient_messages.id"), nullable=False, index=True)
+    edited_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    old_body: Mapped[str] = mapped_column(Text, nullable=False)
+    new_body: Mapped[str] = mapped_column(Text, nullable=False)
+    edited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class PatientMessageHidden(Base):
@@ -609,6 +667,7 @@ class NotificationPreference(Base):
     alerts: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     daily_checkin_reminder: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     daily_checkin_reminder_time: Mapped[str] = mapped_column(String(8), default="09:00", nullable=False)
+    chat_muted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 

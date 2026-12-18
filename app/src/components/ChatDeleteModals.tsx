@@ -1,11 +1,13 @@
-import React from "react";
-import { Modal, Platform, Pressable, Text, TouchableOpacity, View } from "react-native";
+import React, { useEffect, useState } from "react";
+import { ActivityIndicator, Modal, Platform, Pressable, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { PatientMessageItem } from "../api";
 import { AppLang } from "../i18n";
 
 export interface ChatDeleteStrings {
   deleteForMe: string;
   deleteForEveryone: string;
+  edit: string;
+  editedLabel: string;
   copy: string;
   selectMultiple: string;
   cancel: string;
@@ -25,6 +27,8 @@ const STRINGS: Record<AppLang, ChatDeleteStrings> = {
   en: {
     deleteForMe: "Delete for me",
     deleteForEveryone: "Delete for everyone",
+    edit: "Edit",
+    editedLabel: "Edited",
     copy: "Copy",
     selectMultiple: "Select multiple",
     cancel: "Cancel",
@@ -42,6 +46,8 @@ const STRINGS: Record<AppLang, ChatDeleteStrings> = {
   hi: {
     deleteForMe: "मेरे लिए हटाएं",
     deleteForEveryone: "सभी के लिए हटाएं",
+    edit: "संपादित करें",
+    editedLabel: "संपादित",
     copy: "कॉपी करें",
     selectMultiple: "कई चुनें",
     cancel: "रद्द करें",
@@ -59,6 +65,8 @@ const STRINGS: Record<AppLang, ChatDeleteStrings> = {
   mr: {
     deleteForMe: "माझ्यासाठी हटवा",
     deleteForEveryone: "सर्वांसाठी हटवा",
+    edit: "संपादित करा",
+    editedLabel: "संपादित",
     copy: "कॉपी करा",
     selectMultiple: "अनेक निवडा",
     cancel: "रद्द करा",
@@ -87,6 +95,17 @@ export function isMessageDeletableForEveryone(m: PatientMessageItem): boolean {
   const createdMs = new Date(m.created_at).getTime();
   if (Number.isNaN(createdMs)) return false;
   return Date.now() - createdMs <= 60 * 60 * 1000;
+}
+
+export function isMessageEditable(m: PatientMessageItem): boolean {
+  if (m.deleted_for_everyone || !m.is_mine) return false;
+  if ((m.message_type || "TEXT") !== "TEXT") return false;
+  if (typeof m.can_edit === "boolean") {
+    return m.can_edit;
+  }
+  const createdMs = new Date(m.created_at).getTime();
+  if (Number.isNaN(createdMs)) return false;
+  return Date.now() - createdMs <= 15 * 60 * 1000;
 }
 
 export async function copyTextSafely(text: string): Promise<void> {
@@ -169,10 +188,12 @@ export function ChatDeleteActionSheet({
   visible,
   lang = "en",
   canDeleteForEveryone,
+  canEdit = false,
   canCopy,
   showSelectMultiple,
   onDeleteForMe,
   onDeleteForEveryone,
+  onEdit,
   onCopy,
   onSelectMultiple,
   onClose,
@@ -180,10 +201,12 @@ export function ChatDeleteActionSheet({
   visible: boolean;
   lang?: AppLang;
   canDeleteForEveryone: boolean;
+  canEdit?: boolean;
   canCopy: boolean;
   showSelectMultiple: boolean;
   onDeleteForMe: () => void;
   onDeleteForEveryone: () => void;
+  onEdit?: () => void;
   onCopy: () => void;
   onSelectMultiple: () => void;
   onClose: () => void;
@@ -254,6 +277,22 @@ export function ChatDeleteActionSheet({
               {s.deleteForMe}
             </Text>
           </TouchableOpacity>
+
+          {canEdit && onEdit ? (
+            <TouchableOpacity
+              onPress={onEdit}
+              style={{
+                minHeight: 48,
+                borderRadius: 14,
+                backgroundColor: "#F5F3FF",
+                alignItems: "center",
+                justifyContent: "center",
+                paddingHorizontal: 16,
+              }}
+            >
+              <Text style={{ fontSize: 15, fontWeight: "700", color: "#4520B8" }}>{s.edit}</Text>
+            </TouchableOpacity>
+          ) : null}
 
           {canCopy ? (
             <TouchableOpacity
@@ -450,6 +489,109 @@ export function ChatConfirmDialog({
               <Text style={{ fontSize: 15, fontWeight: "700", color: "#FFFFFF" }}>
                 {confirmLabel}
               </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+export function ChatEditModal({
+  visible,
+  initialText,
+  busy = false,
+  lang = "en",
+  onSave,
+  onCancel,
+}: {
+  visible: boolean;
+  initialText: string;
+  busy?: boolean;
+  lang?: AppLang;
+  onSave: (newText: string) => void;
+  onCancel: () => void;
+}) {
+  const s = getChatDeleteStrings(lang);
+  const [text, setText] = useState(initialText);
+
+  useEffect(() => {
+    if (visible) setText(initialText);
+  }, [visible, initialText]);
+
+  const trimmed = text.trim();
+  const canSave = trimmed.length > 0 && !busy;
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+      <View
+        style={{
+          flex: 1,
+          backgroundColor: "rgba(17, 12, 34, 0.45)",
+          justifyContent: "center",
+          padding: 20,
+        }}
+      >
+        <View
+          style={{
+            backgroundColor: "#FFFFFF",
+            borderRadius: 20,
+            padding: 20,
+            gap: 14,
+          }}
+        >
+          <Text style={{ fontSize: 17, fontWeight: "700", color: "#1E1540" }}>{s.edit}</Text>
+          <TextInput
+            value={text}
+            onChangeText={setText}
+            multiline
+            autoFocus
+            maxLength={2000}
+            style={{
+              borderWidth: 1,
+              borderColor: "#D8D2EC",
+              borderRadius: 14,
+              padding: 12,
+              fontSize: 15,
+              color: "#1E1540",
+              minHeight: 80,
+              maxHeight: 180,
+              textAlignVertical: "top",
+            }}
+          />
+          <View style={{ flexDirection: "row", gap: 10 }}>
+            <TouchableOpacity
+              disabled={busy}
+              onPress={onCancel}
+              style={{
+                flex: 1,
+                minHeight: 46,
+                borderRadius: 14,
+                backgroundColor: "#F5F3FF",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Text style={{ fontSize: 15, fontWeight: "700", color: "#5B33D6" }}>{s.cancel}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              disabled={!canSave}
+              onPress={() => onSave(trimmed)}
+              style={{
+                flex: 1,
+                minHeight: 46,
+                borderRadius: 14,
+                backgroundColor: "#5B33D6",
+                alignItems: "center",
+                justifyContent: "center",
+                opacity: canSave ? 1 : 0.5,
+              }}
+            >
+              {busy ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={{ fontSize: 15, fontWeight: "700", color: "#FFFFFF" }}>Save</Text>
+              )}
             </TouchableOpacity>
           </View>
         </View>

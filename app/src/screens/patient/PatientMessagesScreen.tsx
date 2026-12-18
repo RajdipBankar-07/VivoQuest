@@ -19,6 +19,7 @@ import { ArrowLeft, Lock, MapPin, MessageCircle, MoreVertical, Navigation, Send,
 import {
   clearChatMessages,
   deleteChatMessages,
+  editChatMessage,
   fetchMessages,
   MessagesThreadResponse,
   PatientMessageItem,
@@ -31,11 +32,13 @@ import { ChatLocationCard } from "../../components/ChatLocationCard";
 import {
   ChatConfirmDialog,
   ChatDeleteActionSheet,
+  ChatEditModal,
   ChatHeaderMenuModal,
   ChatSelectionBar,
   copyTextSafely,
   getChatDeleteStrings,
   isMessageDeletableForEveryone,
+  isMessageEditable,
 } from "../../components/ChatDeleteModals";
 import { getPatientHeaderTopPad } from "../../components/PatientAppHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
@@ -434,6 +437,10 @@ export default function PatientMessagesScreen({
   const selectedMessages = (thread?.messages || []).filter((m) => selectedIds.includes(m.id));
   const canDeleteSelectedForEveryone =
     selectedMessages.length > 0 && selectedMessages.every(isMessageDeletableForEveryone);
+  const canEditSelected =
+    selectedMessages.length === 1 && isMessageEditable(selectedMessages[0]);
+  const [editTarget, setEditTarget] = useState<PatientMessageItem | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
   const canCopySelected =
     selectedMessages.length === 1 &&
     !selectedMessages[0].deleted_for_everyone &&
@@ -770,6 +777,7 @@ export default function PatientMessagesScreen({
                   }}
                 >
                   <Text style={{ fontSize: 11.5, color: "#5B5478" }}>
+                    {m.is_edited ? `${delStr.editedLabel} · ` : ""}
                     {formatClock(m.created_at)}
                     {m.is_mine ? (m.is_read ? " · Read" : " · Delivered") : ""}
                   </Text>
@@ -1181,6 +1189,7 @@ export default function PatientMessagesScreen({
         visible={actionSheetOpen}
         lang={_lang}
         canDeleteForEveryone={canDeleteSelectedForEveryone}
+        canEdit={canEditSelected}
         canCopy={canCopySelected}
         showSelectMultiple={!multiSelectMode && selectedIds.length === 1}
         onDeleteForMe={() => {
@@ -1190,6 +1199,12 @@ export default function PatientMessagesScreen({
         onDeleteForEveryone={() => {
           setActionSheetOpen(false);
           setConfirmScope("for_everyone");
+        }}
+        onEdit={() => {
+          const target = selectedMessages[0];
+          setActionSheetOpen(false);
+          setSelectedIds([]);
+          if (target) setEditTarget(target);
         }}
         onCopy={async () => {
           if (selectedMessages[0]) {
@@ -1205,6 +1220,31 @@ export default function PatientMessagesScreen({
         onClose={() => {
           setActionSheetOpen(false);
           if (!multiSelectMode) setSelectedIds([]);
+        }}
+      />
+
+      <ChatEditModal
+        visible={Boolean(editTarget)}
+        initialText={editTarget?.body || ""}
+        busy={editBusy}
+        lang={_lang}
+        onCancel={() => setEditTarget(null)}
+        onSave={async (newText) => {
+          if (!editTarget || editBusy) return;
+          setEditBusy(true);
+          try {
+            const updated = await editChatMessage(token, editTarget.id, newText);
+            setThread((prev) =>
+              prev
+                ? { ...prev, messages: prev.messages.map((m) => (m.id === updated.id ? updated : m)) }
+                : prev
+            );
+            setEditTarget(null);
+          } catch (e: unknown) {
+            setError(e instanceof Error ? e.message : "Could not edit message");
+          } finally {
+            setEditBusy(false);
+          }
         }}
       />
 

@@ -21,6 +21,8 @@ export interface Visit {
   patient_id: number;
   patient_name: string;
   nurse_name: string;
+  nurse_phone?: string | null;
+  in_progress?: boolean;
   visit_date: string;
   original_visit_date?: string | null;
   visit_time: string;
@@ -192,6 +194,8 @@ export interface VisitReportData {
   original_visit_date?: string | null;
   visit_time: string;
   nurse_name: string;
+  nurse_phone?: string | null;
+  in_progress?: boolean;
   treating_doctor?: string;
   doctor_review_status?: string;
   follow_up_date?: string;
@@ -548,6 +552,9 @@ export interface PatientMessageItem {
   live_duration_label?: string | null;
   deleted_for_everyone?: boolean;
   can_delete_for_everyone?: boolean;
+  is_edited?: boolean;
+  edited_at?: string | null;
+  can_edit?: boolean;
   is_read: boolean;
   read_at: string | null;
   created_at: string;
@@ -565,6 +572,7 @@ export interface MessagesThreadResponse {
   patient_name: string;
   assigned_nurse: { id: number; full_name: string } | null;
   members?: CareCircleMember[];
+  joined_events?: Array<{ id: string; text: string; created_at: string | null }>;
   join_notices?: string[];
   messages: PatientMessageItem[];
 }
@@ -670,6 +678,7 @@ export function fetchVisitReport(token: string, visitId: number): Promise<VisitR
 export function fetchFamilyMe(
   token: string
 ): Promise<{
+  my_name?: string;
   patient_id: number;
   patient_name: string;
   relation?: string;
@@ -766,6 +775,48 @@ export function fetchFamilyHome(token: string): Promise<FamilyHomeResponse> {
   return apiFetch("/family/home", token);
 }
 
+export function editChatMessage(
+  token: string,
+  messageId: number,
+  body: string
+): Promise<PatientMessageItem> {
+  return apiFetch(`/messages/${messageId}/edit`, token, {
+    method: "POST",
+    body: JSON.stringify({ body }),
+  });
+}
+
+export function fetchFamilyNotificationPrefs(
+  token: string
+): Promise<{ chat_muted: boolean; safety_alerts_always_on: boolean }> {
+  return apiFetch("/family/notification-preferences", token);
+}
+
+export function updateFamilyNotificationPrefs(
+  token: string,
+  chatMuted: boolean
+): Promise<{ chat_muted: boolean; safety_alerts_always_on: boolean }> {
+  return apiFetch("/family/notification-preferences", token, {
+    method: "PATCH",
+    body: JSON.stringify({ chat_muted: chatMuted }),
+  });
+}
+
+export function leaveCareCircle(token: string): Promise<{ left: boolean; patient_id: number }> {
+  return apiFetch("/family/leave", token, { method: "POST" });
+}
+
+export function changePassword(
+  token: string,
+  currentPassword: string,
+  newPassword: string
+): Promise<{ ok: boolean }> {
+  return apiFetch("/auth/change-password", token, {
+    method: "POST",
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+  });
+}
+
 export function fetchFamilyMembers(token: string, patientId: number): Promise<FamilyMemberItem[]> {
   return apiFetch(`/patients/${patientId}/family`, token);
 }
@@ -847,6 +898,113 @@ export function trackStoreProductClick(
   productId: number
 ): Promise<{ ok: boolean; product_id: number; buy_link: string }> {
   return apiFetch(`/store/products/${productId}/click`, token, { method: "POST" });
+}
+
+export interface StoreOrderItem {
+  id: number;
+  product_id: number;
+  product_name: string;
+  quantity: number;
+  unit_price_paise: number;
+}
+
+export interface StoreOrder {
+  id: number;
+  patient_id: number;
+  ordered_by_name: string;
+  ordered_by_role: "patient" | "family" | string;
+  is_mine: boolean;
+  delivery_address: string;
+  total_paise: number;
+  currency: string;
+  status: string;
+  created_at: string | null;
+  paid_at: string | null;
+  items: StoreOrderItem[];
+  paid_by_name?: string;
+  receipt_name?: string;
+  receipt_number?: string;
+  provider?: string;
+  gateway_order_id?: string;
+  gateway_payment_id?: string;
+  refunded_at?: string | null;
+  refund_amount_paise?: number | null;
+  refund_reason?: string;
+}
+
+export interface StoreDuplicateWarning {
+  product_id: number;
+  product_name: string;
+  ordered_by_name: string;
+  ordered_at: string | null;
+  message: string;
+}
+
+export function fetchStoreDefaultAddress(
+  token: string
+): Promise<{ patient_id: number; delivery_address: string }> {
+  return apiFetch("/store/default-address", token);
+}
+
+export function checkStoreOrderDuplicates(
+  token: string,
+  productIds: number[]
+): Promise<{ warnings: StoreDuplicateWarning[] }> {
+  return apiFetch("/store/orders/check-duplicates", token, {
+    method: "POST",
+    body: JSON.stringify({ product_ids: productIds }),
+  });
+}
+
+export function createStoreOrder(
+  token: string,
+  items: Array<{ product_id: number; quantity: number }>,
+  deliveryAddress?: string
+): Promise<{
+  order: StoreOrder;
+  payment: {
+    provider: "razorpay" | "mock" | string;
+    key_id: string;
+    order_id: string;
+    amount_paise: number;
+    currency: string;
+    test_mode: boolean;
+  };
+}> {
+  return apiFetch("/store/orders", token, {
+    method: "POST",
+    body: JSON.stringify({ items, delivery_address: deliveryAddress || null }),
+  });
+}
+
+export function verifyStoreOrderPayment(
+  token: string,
+  orderId: number,
+  payload: { razorpay_payment_id: string; razorpay_order_id: string; razorpay_signature: string }
+): Promise<StoreOrder> {
+  return apiFetch(`/store/orders/${orderId}/verify`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function mockPayStoreOrder(token: string, orderId: number): Promise<StoreOrder> {
+  return apiFetch(`/store/orders/${orderId}/mock-pay`, token, { method: "POST" });
+}
+
+export function fetchStoreOrders(token: string): Promise<StoreOrder[]> {
+  return apiFetch("/store/orders", token);
+}
+
+export function refundStoreOrder(
+  token: string,
+  orderId: number,
+  reason = ""
+): Promise<StoreOrder> {
+  return apiFetch(`/store/orders/${orderId}/refund`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
 }
 
 /** Local-timezone-safe YYYY-MM-DD (avoids UTC shift for IST and other timezones). */
@@ -1248,6 +1406,8 @@ export interface PatientReportHistoryEntry {
   original_visit_date?: string | null;
   visit_time: string;
   nurse_name: string;
+  nurse_phone?: string | null;
+  in_progress?: boolean;
   created_at: string | null;
 }
 

@@ -17,6 +17,7 @@ import {
   MessageCircle,
   MoreVertical,
   PhoneCall,
+  ShoppingBag,
   X,
 } from "lucide-react-native";
 import Svg, { Path } from "react-native-svg";
@@ -44,6 +45,7 @@ export function FamilyHeader({
   patientFirstName = "Patient",
   patientPhone = "",
   onOpenNotifications,
+  onOpenStore,
   onOpenAdminChat,
   onLogout,
   roundedBottom = false,
@@ -53,6 +55,7 @@ export function FamilyHeader({
   patientFirstName?: string;
   patientPhone?: string;
   onOpenNotifications?: () => void;
+  onOpenStore?: () => void;
   onOpenAdminChat?: () => void;
   onLogout?: () => void;
   roundedBottom?: boolean;
@@ -105,6 +108,18 @@ export function FamilyHeader({
         </View>
 
         <View style={styles.rightRow}>
+          {onOpenStore ? (
+            <TouchableOpacity
+              onPress={onOpenStore}
+              accessibilityRole="button"
+              accessibilityLabel="Store"
+              activeOpacity={0.75}
+              style={styles.glassBtn}
+            >
+              <ShoppingBag size={20} color="#FFFFFF" strokeWidth={2} />
+            </TouchableOpacity>
+          ) : null}
+
           <TouchableOpacity
             onPress={onOpenNotifications}
             accessibilityRole="button"

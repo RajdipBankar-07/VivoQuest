@@ -87,6 +87,7 @@ from app.models import (
     PatientFile,
     PatientLocation,
     PatientMessage,
+    PatientMessageEditHistory,
     PatientMessageHidden,
     PatientNurseConversation,
     PendingContactChange,
@@ -99,6 +100,8 @@ from app.models import (
     ReminderTick,
     Role,
     StaffOffer,
+    StoreOrder,
+    StoreOrderItem,
     SupplyCatalog,
     SupportMessage,
     SupportRequest,
@@ -356,6 +359,9 @@ def _ensure_patient_columns() -> None:
         ("visits", "proposal_version", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS proposal_version INTEGER NOT NULL DEFAULT 0"),
         ("extra_care_payments", "qr_id", "ALTER TABLE extra_care_payments ADD COLUMN IF NOT EXISTS qr_id VARCHAR(128) NOT NULL DEFAULT ''"),
         ("extra_care_payments", "qr_image_url", "ALTER TABLE extra_care_payments ADD COLUMN IF NOT EXISTS qr_image_url TEXT NOT NULL DEFAULT ''"),
+        ("patient_messages", "edited_at", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ"),
+        ("patient_messages", "edit_count", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS edit_count INTEGER NOT NULL DEFAULT 0"),
+        ("notification_preferences", "chat_muted", "ALTER TABLE notification_preferences ADD COLUMN IF NOT EXISTS chat_muted BOOLEAN NOT NULL DEFAULT FALSE"),
     ]
     with engine.begin() as conn:
         existing_cols = {
@@ -1926,6 +1932,15 @@ def _require_nursing_staff(db: Session, user: User) -> None:
 def _serialize_visit(db: Session, v: Visit, include_pricing: bool = True, include_gps: bool = False) -> dict:
     patient = db.query(Patient).filter(Patient.id == v.patient_id).first()
     nurse = db.query(User).filter(User.id == v.nurse_id).first() if v.nurse_id else None
+    nurse_prof = (
+        db.query(NurseProfile).filter(NurseProfile.nurse_id == v.nurse_id).first()
+        if v.nurse_id
+        else None
+    )
+    nurse_phone = (
+        (nurse_prof.work_phone if nurse_prof and nurse_prof.work_phone else None)
+        or (nurse.phone if nurse and nurse.phone else None)
+    )
     patient_name = f"Patient #{v.patient_id}"
     if patient:
         try:
@@ -1958,6 +1973,7 @@ def _serialize_visit(db: Session, v: Visit, include_pricing: bool = True, includ
         "plan_id": v.plan_id,
         "nurse_id": v.nurse_id,
         "nurse_name": nurse.full_name if nurse else "",
+        "nurse_phone": nurse_phone,
         "patient_user_id": patient.patient_user_id if patient else None,
         "visit_date": v.visit_date,
         "original_visit_date": getattr(v, "original_visit_date", None),
@@ -5058,6 +5074,7 @@ def _build_care_circle_members(
 import os as _os
 
 DELETE_FOR_EVERYONE_WINDOW_MINUTES = int(_os.getenv("DELETE_FOR_EVERYONE_WINDOW_MINUTES", "60"))
+MESSAGE_EDIT_WINDOW_MINUTES = int(_os.getenv("MESSAGE_EDIT_WINDOW_MINUTES", "15"))
 
 
 def _serialize_chat_message(m: PatientMessage, current_user_id: int, sender_user: User | None = None) -> dict:
@@ -5076,6 +5093,15 @@ def _serialize_chat_message(m: PatientMessage, current_user_id: int, sender_user
         and created_utc is not None
         and (now - created_utc) <= timedelta(minutes=DELETE_FOR_EVERYONE_WINDOW_MINUTES)
     )
+    msg_type = getattr(m, "message_type", "TEXT") or "TEXT"
+    can_edit = (
+        not is_deleted_all
+        and msg_type == "TEXT"
+        and m.sender_user_id == current_user_id
+        and created_utc is not None
+        and (now - created_utc) <= timedelta(minutes=MESSAGE_EDIT_WINDOW_MINUTES)
+    )
+    edited_at_dt = getattr(m, "edited_at", None)
     if is_deleted_all:
         return {
             "id": m.id,
@@ -5095,6 +5121,9 @@ def _serialize_chat_message(m: PatientMessage, current_user_id: int, sender_user
             "live_duration_label": None,
             "deleted_for_everyone": True,
             "can_delete_for_everyone": False,
+            "is_edited": False,
+            "edited_at": None,
+            "can_edit": False,
             "is_read": m.is_read,
             "read_at": m.read_at.isoformat() if m.read_at else None,
             "created_at": m.created_at.isoformat(),
@@ -5108,7 +5137,7 @@ def _serialize_chat_message(m: PatientMessage, current_user_id: int, sender_user
         "recipient_user_id": m.recipient_user_id,
         "is_mine": m.sender_user_id == current_user_id,
         "body": m.body,
-        "message_type": getattr(m, "message_type", "TEXT"),
+        "message_type": msg_type,
         "lat": getattr(m, "lat", None),
         "lng": getattr(m, "lng", None),
         "live_is_active": bool(getattr(m, "live_is_active", False)),
@@ -5117,6 +5146,9 @@ def _serialize_chat_message(m: PatientMessage, current_user_id: int, sender_user
         "live_duration_label": getattr(m, "live_duration_label", None),
         "deleted_for_everyone": False,
         "can_delete_for_everyone": can_delete_all,
+        "is_edited": edited_at_dt is not None,
+        "edited_at": edited_at_dt.isoformat() if edited_at_dt else None,
+        "can_edit": can_edit,
         "is_read": m.is_read,
         "read_at": m.read_at.isoformat() if m.read_at else None,
         "created_at": m.created_at.isoformat(),
@@ -5338,6 +5370,31 @@ def list_patient_nurse_messages(
         else {}
     )
     members = _build_care_circle_members(db, patient, pat_user, assigned_nurse, active_cover_nurse)
+    joined_events: list[dict] = []
+    accepted_fams = (
+        db.query(FamilyConsent, User)
+        .join(User, FamilyConsent.family_user_id == User.id)
+        .filter(
+            FamilyConsent.patient_id == patient.id,
+            FamilyConsent.is_active.is_(True),
+            FamilyConsent.invite_status == "ACCEPTED",
+        )
+        .order_by(FamilyConsent.id.asc())
+        .all()
+    )
+    for fc, fu in accepted_fams:
+        j_dt = fc.chat_joined_at or fc.created_at
+        if visible_since is not None and j_dt:
+            s_utc = visible_since.replace(tzinfo=timezone.utc) if visible_since.tzinfo is None else visible_since
+            j_utc = j_dt.replace(tzinfo=timezone.utc) if j_dt.tzinfo is None else j_dt
+            if j_utc < s_utc:
+                continue
+        first = (fu.full_name or "").strip().split()[0] or fu.full_name
+        joined_events.append({
+            "id": f"join:{fc.id}",
+            "text": f"{first} joined the care circle",
+            "created_at": j_dt.isoformat() if j_dt else None,
+        })
     return {
         "conversation_id": conv_id,
         "conversation_status": conv_status,
@@ -5345,6 +5402,7 @@ def list_patient_nurse_messages(
         "patient_name": pat_user.full_name if pat_user else f"Patient #{patient.id}",
         "assigned_nurse": {"id": assigned_nurse.id, "full_name": assigned_nurse.full_name} if assigned_nurse else None,
         "members": members,
+        "joined_events": joined_events,
         "join_notices": join_notices,
         "messages": [_serialize_chat_message(m, user.id, senders_by_id.get(m.sender_user_id)) for m in rows],
     }
@@ -5453,7 +5511,19 @@ def send_patient_nurse_message(
         if fc.family_user_id != user.id:
             target_uids.add(fc.family_user_id)
 
+    muted_uids = {
+        p.user_id
+        for p in db.query(NotificationPreference)
+        .filter(
+            NotificationPreference.user_id.in_(target_uids),
+            NotificationPreference.chat_muted.is_(True),
+        )
+        .all()
+    } if target_uids else set()
+
     for uid in target_uids:
+        if uid in muted_uids:
+            continue
         _notify(db, uid, notify_text)
         send_push_to_user(
             db,
@@ -5535,6 +5605,119 @@ def stop_chat_live_location(
 class DeleteMessagesRequest(BaseModel):
     message_ids: list[int]
     scope: Literal["for_me", "for_everyone"]
+
+
+class EditMessageRequest(BaseModel):
+    body: str
+
+
+@app.post("/messages/{message_id}/edit")
+def edit_chat_message(
+    message_id: int,
+    req_body: EditMessageRequest,
+    user: User = Depends(require_roles("patient", "nurse", "family")),
+    db: Session = Depends(get_db),
+):
+    """Edit own TEXT message within MESSAGE_EDIT_WINDOW_MINUTES, preserving audit history."""
+    new_text = (req_body.body or "").strip()
+    if not new_text:
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
+    if len(new_text) > 2000:
+        raise HTTPException(status_code=400, detail="Message is too long (max 2000 characters)")
+
+    msg = db.query(PatientMessage).filter(PatientMessage.id == message_id).first()
+    if not msg:
+        raise HTTPException(status_code=404, detail="Message not found")
+
+    patient, pat_user, assigned_nurse, _since, active_cover_nurse = _resolve_care_circle_chat_access(
+        db, user, msg.patient_id
+    )
+    if msg.sender_user_id != user.id:
+        raise HTTPException(status_code=403, detail="You can only edit your own messages")
+    if getattr(msg, "deleted_for_everyone", False):
+        raise HTTPException(status_code=400, detail="Deleted messages cannot be edited")
+    if (getattr(msg, "message_type", "TEXT") or "TEXT") != "TEXT":
+        raise HTTPException(status_code=400, detail="Only text messages can be edited")
+
+    now = datetime.now(timezone.utc)
+    created_utc = (
+        msg.created_at.replace(tzinfo=timezone.utc)
+        if msg.created_at and msg.created_at.tzinfo is None
+        else msg.created_at
+    )
+    if created_utc is None or (now - created_utc) > timedelta(minutes=MESSAGE_EDIT_WINDOW_MINUTES):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Messages can only be edited within {MESSAGE_EDIT_WINDOW_MINUTES} minutes of sending",
+        )
+
+    old_body = msg.body
+    if old_body != new_text:
+        db.add(
+            PatientMessageEditHistory(
+                message_id=msg.id,
+                edited_by_user_id=user.id,
+                old_body=old_body,
+                new_body=new_text,
+                edited_at=now,
+            )
+        )
+        msg.body = new_text
+        msg.edited_at = now
+        msg.edit_count = int(getattr(msg, "edit_count", 0) or 0) + 1
+
+        # Privacy-safe edit notification: never include old text
+        notify_text = f"{user.full_name} edited a message in your care chat"
+        target_uids: set[int] = set()
+        if pat_user and pat_user.id != user.id:
+            target_uids.add(pat_user.id)
+        if assigned_nurse and assigned_nurse.id != user.id:
+            target_uids.add(assigned_nurse.id)
+        if active_cover_nurse and active_cover_nurse.id != user.id:
+            target_uids.add(active_cover_nurse.id)
+        active_fams = (
+            db.query(FamilyConsent)
+            .filter(
+                FamilyConsent.patient_id == patient.id,
+                FamilyConsent.is_active.is_(True),
+                FamilyConsent.invite_status == "ACCEPTED",
+            )
+            .all()
+        )
+        for fc in active_fams:
+            if fc.family_user_id != user.id:
+                target_uids.add(fc.family_user_id)
+        muted_uids = {
+            p.user_id
+            for p in db.query(NotificationPreference)
+            .filter(
+                NotificationPreference.user_id.in_(target_uids),
+                NotificationPreference.chat_muted.is_(True),
+            )
+            .all()
+        } if target_uids else set()
+        for uid in target_uids:
+            if uid in muted_uids:
+                continue
+            _notify(db, uid, notify_text)
+            send_push_to_user(
+                db,
+                uid,
+                "Care Circle Chat",
+                notify_text,
+                data={"type": "care_chat_edit", "patient_id": patient.id, "message_id": msg.id},
+            )
+
+    db.commit()
+    db.refresh(msg)
+    log_audit(
+        db,
+        action="patient_message_edited",
+        user_id=user.id,
+        resource=f"patient:{patient.id}:message:{msg.id}",
+        details=f"edit_count={msg.edit_count}",
+    )
+    return _serialize_chat_message(msg, user.id, user)
 
 
 class ClearChatRequest(BaseModel):
@@ -5691,6 +5874,7 @@ def get_my_family_access(
         except httpx.HTTPError:
             pass
     return {
+        "my_name": user.full_name,
         "patient_id": consent.patient_id,
         "patient_name": patient_name,
         "relation": getattr(consent, "relation", "Other") or "Other",
@@ -5705,6 +5889,109 @@ def get_my_family_access(
         "can_view_reports": consent.can_view_reports,
         "can_view_checkins": consent.can_view_checkins,
     }
+
+
+class FamilyNotificationPrefsBody(BaseModel):
+    chat_muted: bool
+
+
+@app.get("/family/notification-preferences")
+def get_family_notification_preferences(
+    user: User = Depends(require_roles("family")),
+    db: Session = Depends(get_db),
+):
+    """Family-only: read notification preferences (only chat_muted can be toggled; clinical alerts stay locked on)."""
+    pref = db.query(NotificationPreference).filter(NotificationPreference.user_id == user.id).first()
+    return {
+        "chat_muted": bool(pref.chat_muted) if pref else False,
+        "safety_alerts_always_on": True,
+    }
+
+
+@app.patch("/family/notification-preferences")
+def update_family_notification_preferences(
+    body: FamilyNotificationPrefsBody,
+    user: User = Depends(require_roles("family")),
+    db: Session = Depends(get_db),
+):
+    """Family-only: mute or unmute Care Circle chat notifications."""
+    pref = db.query(NotificationPreference).filter(NotificationPreference.user_id == user.id).first()
+    if not pref:
+        pref = NotificationPreference(user_id=user.id, chat_muted=bool(body.chat_muted))
+        db.add(pref)
+    else:
+        pref.chat_muted = bool(body.chat_muted)
+    db.commit()
+    db.refresh(pref)
+    return {
+        "chat_muted": bool(pref.chat_muted),
+        "safety_alerts_always_on": True,
+    }
+
+
+@app.post("/family/leave")
+def family_leave_care_circle(
+    request: Request,
+    user: User = Depends(require_roles("family")),
+    db: Session = Depends(get_db),
+):
+    """Family-only: leave the active Care Circle; notifies the patient."""
+    consent = (
+        db.query(FamilyConsent)
+        .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+        .first()
+    )
+    if not consent:
+        raise HTTPException(status_code=404, detail="No active Care Circle membership found")
+
+    now = datetime.now(timezone.utc)
+    consent.is_active = False
+    consent.revoked_at = now
+    db.query(DeviceToken).filter(DeviceToken.user_id == user.id).delete(synchronize_session=False)
+
+    patient = db.query(Patient).filter(Patient.id == consent.patient_id).first()
+    if patient and patient.patient_user_id:
+        _notify(db, patient.patient_user_id, f"{user.full_name} left the care circle")
+
+    db.commit()
+    log_audit(
+        db,
+        action="family_left_care_circle",
+        user_id=user.id,
+        resource=f"patient:{consent.patient_id}:consent:{consent.id}",
+        details=f"family_user_id={user.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"left": True, "patient_id": consent.patient_id}
+
+
+class ChangePasswordBody(BaseModel):
+    current_password: str
+    new_password: str
+
+
+@app.post("/auth/change-password")
+def auth_change_password(
+    body: ChangePasswordBody,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Authenticated user changes their own password."""
+    if not verify_password(body.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    if len(body.new_password or "") < 8:
+        raise HTTPException(status_code=422, detail="New password must be at least 8 characters")
+    user.password_hash = hash_password(body.new_password)
+    db.commit()
+    log_audit(
+        db,
+        action="password_changed",
+        user_id=user.id,
+        resource=f"user:{user.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"ok": True}
 
 
 @app.get("/family/home")
@@ -7476,6 +7763,499 @@ def track_store_product_click(
     db.add(ProductClick(product_id=product.id, user_id=user.id))
     db.commit()
     return {"ok": True, "product_id": product.id, "buy_link": product.buy_link}
+
+
+def _resolve_store_patient(db: Session, user: User) -> Patient:
+    """Resolve the patient for a Store buyer (patient or active Care Circle family member)."""
+    if user.role.name == "patient":
+        return _get_patient_for_user(db, user)
+    if user.role.name == "family":
+        consent = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .first()
+        )
+        if not consent:
+            raise HTTPException(status_code=403, detail="Your Care Circle access was ended by the patient")
+        pat = db.query(Patient).filter(Patient.id == consent.patient_id).first()
+        if not pat:
+            raise HTTPException(status_code=404, detail="Patient not found")
+        return pat
+    raise HTTPException(status_code=403, detail="Access denied")
+
+
+def _get_patient_default_address(patient: Patient) -> str:
+    try:
+        care_pat = care_client.get_patient(patient.care_patient_id)
+        return str(care_pat.get("address") or "").strip()
+    except httpx.HTTPError:
+        return ""
+
+
+def _serialize_store_order(db: Session, order: StoreOrder, viewer_user_id: int) -> dict:
+    items = (
+        db.query(StoreOrderItem)
+        .filter(StoreOrderItem.order_id == order.id)
+        .order_by(StoreOrderItem.id.asc())
+        .all()
+    )
+    is_buyer = order.paid_by_user_id == viewer_user_id
+    buyer_first = (order.ordered_by_name or "").strip().split()[0] or order.ordered_by_name
+    out = {
+        "id": order.id,
+        "patient_id": order.patient_id,
+        "ordered_by_name": buyer_first,
+        "ordered_by_role": order.ordered_by_role,
+        "is_mine": is_buyer,
+        "delivery_address": order.delivery_address,
+        "total_paise": order.total_paise,
+        "currency": order.currency,
+        "status": order.status,
+        "created_at": order.created_at.isoformat() if order.created_at else None,
+        "paid_at": order.paid_at.isoformat() if order.paid_at else None,
+        "items": [
+            {
+                "id": it.id,
+                "product_id": it.product_id,
+                "product_name": it.product_name,
+                "quantity": it.quantity,
+                "unit_price_paise": it.unit_price_paise,
+            }
+            for it in items
+        ],
+    }
+    # Never expose buyer's payment details, receipt, phone, or email to the other person
+    if is_buyer:
+        out["paid_by_name"] = order.paid_by_name
+        out["receipt_name"] = order.receipt_name
+        out["receipt_number"] = order.receipt_number
+        out["provider"] = order.provider
+        out["gateway_order_id"] = order.gateway_order_id
+        out["gateway_payment_id"] = order.gateway_payment_id
+        out["refunded_at"] = order.refunded_at.isoformat() if order.refunded_at else None
+        out["refund_amount_paise"] = order.refund_amount_paise
+        out["refund_reason"] = order.refund_reason
+    return out
+
+
+class StoreDuplicateCheckBody(BaseModel):
+    product_ids: list[int]
+
+
+class StoreOrderItemInput(BaseModel):
+    product_id: int
+    quantity: int = Field(1, ge=1, le=20)
+
+
+class CreateStoreOrderBody(BaseModel):
+    items: list[StoreOrderItemInput]
+    delivery_address: str | None = None
+
+
+class VerifyStoreOrderPaymentBody(BaseModel):
+    razorpay_payment_id: str = Field(..., min_length=4, max_length=128)
+    razorpay_order_id: str = Field(..., min_length=4, max_length=128)
+    razorpay_signature: str = Field(..., min_length=8, max_length=256)
+
+
+@app.get("/store/default-address")
+def get_store_default_address(
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Return the patient's address as default Store delivery address."""
+    pat = _resolve_store_patient(db, user)
+    return {"patient_id": pat.id, "delivery_address": _get_patient_default_address(pat)}
+
+
+@app.post("/store/orders/check-duplicates")
+def check_store_order_duplicates(
+    body: StoreDuplicateCheckBody,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Check if any product in checkout was already ordered for this patient (excluding cancelled/refunded)."""
+    pat = _resolve_store_patient(db, user)
+    pids = [int(pid) for pid in body.product_ids if pid]
+    if not pids:
+        return {"warnings": []}
+
+    rows = (
+        db.query(StoreOrderItem, StoreOrder)
+        .join(StoreOrder, StoreOrderItem.order_id == StoreOrder.id)
+        .filter(
+            StoreOrder.patient_id == pat.id,
+            StoreOrder.status.notin_(["cancelled", "refunded"]),
+            StoreOrderItem.product_id.in_(pids),
+        )
+        .order_by(StoreOrder.created_at.desc(), StoreOrder.id.desc())
+        .all()
+    )
+
+    seen_pids: set[int] = set()
+    warnings: list[dict] = []
+    for item, order in rows:
+        if item.product_id in seen_pids:
+            continue
+        seen_pids.add(item.product_id)
+        dt = order.paid_at or order.created_at
+        if dt and dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        date_str = dt.astimezone(CLINIC_TZ).strftime("%-d %b").lstrip("0") if dt else "recently"
+        buyer_first = (order.ordered_by_name or "").strip().split()[0] or order.ordered_by_name
+        warnings.append(
+            {
+                "product_id": item.product_id,
+                "product_name": item.product_name,
+                "ordered_by_name": buyer_first,
+                "ordered_at": dt.isoformat() if dt else None,
+                "message": f"{buyer_first} already ordered this on {date_str}. Order again?",
+            }
+        )
+    return {"warnings": warnings}
+
+
+@app.post("/store/orders", status_code=status.HTTP_201_CREATED)
+def create_store_order(
+    body: CreateStoreOrderBody,
+    request: Request,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Create a Store order and initialize Razorpay (or dev mock) payment for the authenticated buyer."""
+    if not body.items:
+        raise HTTPException(status_code=400, detail="Cart is empty")
+
+    pat = _resolve_store_patient(db, user)
+    prod_map = {
+        p.id: p
+        for p in db.query(Product)
+        .filter(Product.id.in_([it.product_id for it in body.items]), Product.is_active.is_(True))
+        .all()
+    }
+    if len(prod_map) != len({it.product_id for it in body.items}):
+        raise HTTPException(status_code=404, detail="One or more products were not found")
+
+    total_paise = 0
+    for it in body.items:
+        p = prod_map[it.product_id]
+        total_paise += int(p.price_inr) * 100 * int(it.quantity)
+    if total_paise <= 0:
+        raise HTTPException(status_code=400, detail="Order total must be positive")
+
+    addr = (body.delivery_address or "").strip() or _get_patient_default_address(pat)
+    buyer_name = (user.full_name or "").strip() or ("Patient" if user.role.name == "patient" else "Family Member")
+
+    provider = (settings.payment_provider or "mock").strip().lower()
+    if provider not in ("razorpay", "mock"):
+        provider = "mock"
+
+    order = StoreOrder(
+        patient_id=pat.id,
+        ordered_by_user_id=user.id,
+        ordered_by_name=buyer_name,
+        ordered_by_role=user.role.name,
+        paid_by_user_id=user.id,
+        paid_by_name=buyer_name,
+        receipt_name=buyer_name,
+        delivery_address=addr,
+        total_paise=total_paise,
+        currency="INR",
+        status="pending_payment",
+        provider=provider,
+    )
+    db.add(order)
+    db.flush()
+
+    for it in body.items:
+        p = prod_map[it.product_id]
+        db.add(
+            StoreOrderItem(
+                order_id=order.id,
+                product_id=p.id,
+                product_name=p.name,
+                quantity=int(it.quantity),
+                unit_price_paise=int(p.price_inr) * 100,
+            )
+        )
+
+    gateway_order_id = f"store_mock_{order.id}_{secrets.token_hex(4)}"
+    if provider == "razorpay":
+        if not settings.razorpay_key_id or not settings.razorpay_key_secret:
+            raise HTTPException(status_code=503, detail="Razorpay credentials are not configured")
+        try:
+            with httpx.Client(timeout=10.0) as hc:
+                res = hc.post(
+                    "https://api.razorpay.com/v1/orders",
+                    auth=(settings.razorpay_key_id, settings.razorpay_key_secret),
+                    json={
+                        "amount": total_paise,
+                        "currency": "INR",
+                        "receipt": f"vq_store_{order.id}",
+                        "notes": {
+                            "store_order_id": str(order.id),
+                            "patient_id": str(pat.id),
+                            "paid_by_user_id": str(user.id),
+                            "receipt_name": buyer_name,
+                        },
+                    },
+                )
+                if res.status_code not in (200, 201):
+                    raise HTTPException(status_code=502, detail=f"Razorpay order creation failed ({res.status_code})")
+                gateway_order_id = str(res.json().get("id") or "")
+                if not gateway_order_id:
+                    raise HTTPException(status_code=502, detail="Razorpay did not return an order id")
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Razorpay unreachable: {exc}") from exc
+
+    order.gateway_order_id = gateway_order_id
+    db.commit()
+    db.refresh(order)
+
+    log_audit(
+        db,
+        action="store_order_created",
+        user_id=user.id,
+        resource=f"store_order:{order.id}",
+        details=f"patient_id={pat.id}, total_paise={total_paise}, provider={provider}",
+        ip_address=request.client.host if request.client else "",
+    )
+
+    is_rzp = provider == "razorpay"
+    test_flag = (
+        bool((settings.razorpay_key_id or "").startswith("rzp_test_"))
+        if is_rzp
+        else bool(settings.payment_test_mode and settings.env.lower() != "production")
+    )
+    return {
+        "order": _serialize_store_order(db, order, user.id),
+        "payment": {
+            "provider": provider,
+            "key_id": settings.razorpay_key_id if is_rzp else "",
+            "order_id": gateway_order_id,
+            "amount_paise": total_paise,
+            "currency": "INR",
+            "test_mode": test_flag,
+        },
+    }
+
+
+def _finalize_store_order_payment(db: Session, order: StoreOrder, gateway_payment_id: str) -> None:
+    order.status = "paid"
+    order.gateway_payment_id = gateway_payment_id
+    order.paid_at = datetime.now(timezone.utc)
+    if not order.receipt_number:
+        order.receipt_number = f"VQ-ST-{order.id:05d}"
+
+    items = db.query(StoreOrderItem).filter(StoreOrderItem.order_id == order.id).all()
+    item_summary = ", ".join(it.product_name for it in items[:2])
+    if len(items) > 2:
+        item_summary += f" (+{len(items) - 2} more)"
+    buyer_first = (order.ordered_by_name or "").strip().split()[0] or order.ordered_by_name
+
+    pat = db.query(Patient).filter(Patient.id == order.patient_id).first()
+    if pat:
+        msg = f"{buyer_first} ordered {item_summary} from the Store"
+        # Notify patient (if buyer is not the patient)
+        if pat.patient_user_id and pat.patient_user_id != order.ordered_by_user_id:
+            _notify(db, pat.patient_user_id, msg)
+        # Notify all other active Care Circle family members (excluding the buyer)
+        active_consents = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.patient_id == pat.id, FamilyConsent.is_active.is_(True))
+            .all()
+        )
+        for fc in active_consents:
+            if fc.family_user_id != order.ordered_by_user_id:
+                _notify(db, fc.family_user_id, msg)
+
+
+@app.post("/store/orders/{order_id}/verify")
+def verify_store_order_payment(
+    order_id: int,
+    body: VerifyStoreOrderPaymentBody,
+    request: Request,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Verify Razorpay signature for a Store order and notify the other Care Circle party."""
+    order = db.query(StoreOrder).filter(StoreOrder.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.paid_by_user_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the buyer can verify payment for this order")
+    if order.status == "paid":
+        return _serialize_store_order(db, order, user.id)
+    if order.provider != "razorpay":
+        raise HTTPException(status_code=400, detail="Order is not a Razorpay order")
+    if body.razorpay_order_id.strip() != order.gateway_order_id:
+        raise HTTPException(status_code=400, detail="Razorpay order ID mismatch")
+
+    expected_sig = hmac.new(
+        settings.razorpay_key_secret.encode("utf-8"),
+        f"{order.gateway_order_id}|{body.razorpay_payment_id.strip()}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(body.razorpay_signature.strip(), expected_sig):
+        raise HTTPException(status_code=400, detail="Invalid payment signature")
+
+    _finalize_store_order_payment(db, order, body.razorpay_payment_id.strip())
+    db.commit()
+    db.refresh(order)
+    log_audit(
+        db,
+        action="store_order_paid",
+        user_id=user.id,
+        resource=f"store_order:{order.id}",
+        details=f"razorpay_payment_id={order.gateway_payment_id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_store_order(db, order, user.id)
+
+
+@app.post("/store/orders/{order_id}/mock-pay")
+def mock_pay_store_order(
+    order_id: int,
+    request: Request,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Complete payment in dev/test mode when payment_provider != 'razorpay'."""
+    order = db.query(StoreOrder).filter(StoreOrder.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.paid_by_user_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the buyer can pay for this order")
+    if order.status == "paid":
+        return _serialize_store_order(db, order, user.id)
+    if settings.env.lower() == "production" or order.provider == "razorpay":
+        raise HTTPException(status_code=400, detail="Mock payment is only available in dev/test mode")
+
+    _finalize_store_order_payment(db, order, f"mock_pay_{order.id}_{secrets.token_hex(4)}")
+    db.commit()
+    db.refresh(order)
+    log_audit(
+        db,
+        action="store_order_mock_paid",
+        user_id=user.id,
+        resource=f"store_order:{order.id}",
+        details=f"receipt={order.receipt_number}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_store_order(db, order, user.id)
+
+
+@app.get("/store/orders")
+def list_store_orders(
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """List Store orders strictly scoped to buyer + target patient (never other family members)."""
+    if user.role.name == "patient":
+        pat = _get_patient_for_user(db, user)
+        rows = (
+            db.query(StoreOrder)
+            .filter(StoreOrder.patient_id == pat.id)
+            .order_by(StoreOrder.created_at.desc(), StoreOrder.id.desc())
+            .all()
+        )
+        return [_serialize_store_order(db, o, user.id) for o in rows]
+
+    # Family member:
+    # - Active consent -> all Care Circle orders for this patient since the member joined (+ own orders)
+    # - Removed (no active consent) -> ONLY their own past orders/receipts
+    active_consent = (
+        db.query(FamilyConsent)
+        .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+        .first()
+    )
+    if active_consent:
+        joined_at = active_consent.chat_joined_at or active_consent.created_at
+        rows = (
+            db.query(StoreOrder)
+            .filter(
+                StoreOrder.patient_id == active_consent.patient_id,
+                (StoreOrder.ordered_by_user_id == user.id)
+                | (StoreOrder.created_at >= joined_at),
+            )
+            .order_by(StoreOrder.created_at.desc(), StoreOrder.id.desc())
+            .all()
+        )
+        return [_serialize_store_order(db, o, user.id) for o in rows]
+
+    rows = (
+        db.query(StoreOrder)
+        .filter(StoreOrder.ordered_by_user_id == user.id)
+        .order_by(StoreOrder.created_at.desc(), StoreOrder.id.desc())
+        .all()
+    )
+    return [_serialize_store_order(db, o, user.id) for o in rows]
+
+
+class StoreRefundBody(BaseModel):
+    reason: str = ""
+
+
+@app.post("/store/orders/{order_id}/refund")
+def refund_store_order(
+    order_id: int,
+    request: Request,
+    body: StoreRefundBody = StoreRefundBody(),
+    user: User = Depends(require_roles("patient", "family", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Refund a paid Store order back to whoever paid (paid_by_user_id)."""
+    order = db.query(StoreOrder).filter(StoreOrder.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if user.role.name != "admin" and order.paid_by_user_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the payer or admin can refund this order")
+    if order.status == "refunded":
+        return _serialize_store_order(db, order, user.id)
+    if order.status not in ("paid", "dispatched", "delivered"):
+        raise HTTPException(status_code=409, detail="Only paid orders can be refunded")
+
+    refund_id = f"mock_ref_{order.id}_{secrets.token_hex(4)}"
+    if order.provider == "razorpay" and order.gateway_payment_id:
+        if not settings.razorpay_key_id or not settings.razorpay_key_secret:
+            raise HTTPException(status_code=503, detail="Razorpay credentials are not configured")
+        try:
+            with httpx.Client(timeout=10.0) as hc:
+                r = hc.post(
+                    f"https://api.razorpay.com/v1/payments/{order.gateway_payment_id}/refund",
+                    auth=(settings.razorpay_key_id, settings.razorpay_key_secret),
+                    json={
+                        "amount": order.total_paise,
+                        "notes": {
+                            "store_order_id": str(order.id),
+                            "paid_by_user_id": str(order.paid_by_user_id),
+                            "reason": body.reason or "Store order refund",
+                        },
+                    },
+                )
+                if r.status_code not in (200, 201):
+                    raise HTTPException(status_code=502, detail=f"Razorpay refund failed ({r.status_code})")
+                refund_id = str(r.json().get("id") or "")
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Razorpay unreachable: {exc}") from exc
+
+    order.status = "refunded"
+    order.refunded_at = datetime.now(timezone.utc)
+    order.gateway_refund_id = refund_id
+    order.refund_amount_paise = order.total_paise
+    order.refund_reason = (body.reason or "Refunded to payer").strip()
+    db.commit()
+    db.refresh(order)
+
+    log_audit(
+        db,
+        action="store_order_refunded",
+        user_id=user.id,
+        resource=f"store_order:{order.id}",
+        details=f"paid_by_user_id={order.paid_by_user_id}, refund_id={refund_id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return _serialize_store_order(db, order, user.id)
 
 
 @app.get("/admin/store/products")

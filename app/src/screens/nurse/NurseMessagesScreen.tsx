@@ -23,6 +23,7 @@ import {
   declineCoverRequest,
   deleteChatMessages,
   deleteNurseThreads,
+  editChatMessage,
   fetchMessages,
   fetchNurseAdminChat,
   fetchNursePatients,
@@ -46,11 +47,13 @@ import { ChatLocationCard } from "../../components/ChatLocationCard";
 import {
   ChatConfirmDialog,
   ChatDeleteActionSheet,
+  ChatEditModal,
   ChatHeaderMenuModal,
   ChatSelectionBar,
   copyTextSafely,
   getChatDeleteStrings,
   isMessageDeletableForEveryone,
+  isMessageEditable,
 } from "../../components/ChatDeleteModals";
 import { getInitials, NurseSyncPill } from "../../components/nurse/NurseSyncPill";
 import { NurseSubScreenHeader } from "../../components/nurse/NurseSubScreenHeader";
@@ -205,6 +208,10 @@ export default function NurseMessagesScreen({
   const selectedMessages = messages.filter((m) => selectedIds.includes(m.id));
   const canDeleteSelectedForEveryone =
     selectedMessages.length > 0 && selectedMessages.every(isMessageDeletableForEveryone);
+  const canEditSelected =
+    selectedMessages.length === 1 && isMessageEditable(selectedMessages[0]);
+  const [editTarget, setEditTarget] = useState<PatientMessageItem | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
   const canCopySelected =
     selectedMessages.length === 1 &&
     !selectedMessages[0].deleted_for_everyone &&
@@ -1584,6 +1591,7 @@ export default function NurseMessagesScreen({
                         color: nurseTheme.colors.muted,
                       }}
                     >
+                      {m.is_edited ? `${delStr.editedLabel} · ` : ""}
                       {m.created_at ? new Date(m.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}
                     </Text>
                     {!multiSelectMode ? (
@@ -1660,6 +1668,7 @@ export default function NurseMessagesScreen({
           visible={actionSheetOpen}
           lang={lang}
           canDeleteForEveryone={canDeleteSelectedForEveryone}
+          canEdit={canEditSelected}
           canCopy={canCopySelected}
           showSelectMultiple={!multiSelectMode && selectedIds.length === 1}
           onDeleteForMe={() => {
@@ -1669,6 +1678,12 @@ export default function NurseMessagesScreen({
           onDeleteForEveryone={() => {
             setActionSheetOpen(false);
             setConfirmScope("for_everyone");
+          }}
+          onEdit={() => {
+            const target = selectedMessages[0];
+            setActionSheetOpen(false);
+            setSelectedIds([]);
+            if (target) setEditTarget(target);
           }}
           onCopy={async () => {
             if (selectedMessages[0]) {
@@ -1684,6 +1699,27 @@ export default function NurseMessagesScreen({
           onClose={() => {
             setActionSheetOpen(false);
             if (!multiSelectMode) setSelectedIds([]);
+          }}
+        />
+
+        <ChatEditModal
+          visible={Boolean(editTarget)}
+          initialText={editTarget?.body || ""}
+          busy={editBusy}
+          lang={lang}
+          onCancel={() => setEditTarget(null)}
+          onSave={async (newText) => {
+            if (!editTarget || editBusy) return;
+            setEditBusy(true);
+            try {
+              const updated = await editChatMessage(token, editTarget.id, newText);
+              setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+              setEditTarget(null);
+            } catch (e: unknown) {
+              setError(e instanceof Error ? e.message : "Could not edit message");
+            } finally {
+              setEditBusy(false);
+            }
           }}
         />
 

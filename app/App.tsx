@@ -94,7 +94,8 @@ type Screen =
   | "plan"
   | "reports"
   | "report_detail"
-  | "support";
+  | "support"
+  | "store";
 
 type PatientSubScreen =
   | null
@@ -892,6 +893,12 @@ export default function App() {
                 }
               }}
             />
+          ) : screen === "store" ? (
+            <PatientStoreScreen
+              token={token}
+              patientName={familyMeta.patientName || "Family"}
+              onBack={() => setScreen("home")}
+            />
           ) : screen === "support" ? (
             <PatientSupportScreen
               token={token}
@@ -934,6 +941,7 @@ export default function App() {
               onOpenVisits={() => setFamilyTab("visits")}
               onOpenChat={() => setFamilyTab("chat")}
               onOpenNotifications={() => setScreen("notifications")}
+              onOpenStore={() => setScreen("store")}
               onOpenAdminChat={() => setScreen("support")}
               onSelectReport={(visitId) => {
                 setSelectedVisit({ id: visitId } as Visit);
@@ -947,6 +955,7 @@ export default function App() {
               topInset={safeTop}
               unreadCount={unreadNotifs}
               onOpenNotifications={() => setScreen("notifications")}
+              onOpenStore={() => setScreen("store")}
               onOpenAdminChat={() => setScreen("support")}
               onLogout={handleLogout}
               onSelectReport={(v) => {
@@ -957,15 +966,19 @@ export default function App() {
           ) : familyTab === "chat" ? (
             <FamilyChatScreen
               token={token}
+              myUserId={user.id}
               patientName={familyMeta.patientName}
               topInset={safeTop}
               unreadCount={unreadNotifs}
               onOpenNotifications={() => setScreen("notifications")}
+              onOpenStore={() => setScreen("store")}
               onOpenAdminChat={() => setScreen("support")}
               onLogout={handleLogout}
             />
           ) : (
             <FamilyMoreScreen
+              token={token}
+              myName={user.full_name}
               patientId={familyMeta.patientId}
               patientName={familyMeta.patientName}
               canViewReports={familyMeta.canViewReports}
@@ -973,6 +986,7 @@ export default function App() {
               topInset={safeTop}
               unreadCount={unreadNotifs}
               onOpenNotifications={() => setScreen("notifications")}
+              onOpenStore={() => setScreen("store")}
               onOpenAdminChat={() => setScreen("support")}
               onOpenReports={() => setScreen("reports")}
               onOpenPlan={(pid) => {

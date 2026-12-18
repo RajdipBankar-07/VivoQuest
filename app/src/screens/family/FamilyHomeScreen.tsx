@@ -54,6 +54,7 @@ export default function FamilyHomeScreen({
   onOpenVisits,
   onOpenChat,
   onOpenNotifications,
+  onOpenStore,
   onOpenAdminChat,
   onSelectReport,
   onLogout,
@@ -66,6 +67,7 @@ export default function FamilyHomeScreen({
   onOpenVisits: () => void;
   onOpenChat: () => void;
   onOpenNotifications: () => void;
+  onOpenStore?: () => void;
   onOpenAdminChat: () => void;
   onSelectReport: (visitId: number) => void;
   onLogout: () => void;
@@ -172,21 +174,21 @@ export default function FamilyHomeScreen({
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+      <FamilyHeader
+        topInset={topInset}
+        unreadCount={data?.unread_notifications_count ?? unreadCount}
+        patientFirstName={firstName}
+        patientPhone={data?.patient_phone || ""}
+        onOpenNotifications={onOpenNotifications}
+        onOpenStore={onOpenStore}
+        onOpenAdminChat={onOpenAdminChat}
+        onLogout={onLogout}
+      />
       <ScrollView
-        contentContainerStyle={{ paddingBottom: 32 }}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingTop: 16, paddingBottom: 32 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load("refresh")} />}
       >
-        <FamilyHeader
-          topInset={topInset}
-          unreadCount={data?.unread_notifications_count ?? unreadCount}
-          patientFirstName={firstName}
-          patientPhone={data?.patient_phone || ""}
-          onOpenNotifications={onOpenNotifications}
-          onOpenAdminChat={onOpenAdminChat}
-          onLogout={onLogout}
-          roundedBottom
-        />
-
         <View style={styles.body}>
           {error ? <ErrorState message={error} onRetry={() => load("initial")} /> : null}
 
@@ -612,7 +614,6 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   patientCard: {
-    marginTop: -22,
     backgroundColor: "#FFFFFF",
     borderRadius: 20,
     borderWidth: 1,

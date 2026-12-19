@@ -12,7 +12,18 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { Calendar, Shield } from "lucide-react-native";
+import {
+  AlertCircle,
+  Calendar,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  Clock,
+  FileText,
+  PhoneCall,
+  Shield,
+  Stethoscope,
+} from "lucide-react-native";
 import {
   acceptVisit,
   fetchFamilyMe,
@@ -312,10 +323,35 @@ export default function FamilyVisitsScreen({
           />
         ) : (
           <>
+            {/* QUICK SUMMARY CHIPS */}
+            <View style={styles.summaryRow}>
+              <View style={[styles.summaryChip, { backgroundColor: "#F0ECFF", borderColor: "#DDD3FF" }]}>
+                <Text style={[styles.summaryCount, { color: "#4520B8" }]}>
+                  {nextVisit ? 1 : 0}
+                </Text>
+                <Text style={[styles.summaryLabel, { color: "#4520B8" }]}>Upcoming</Text>
+              </View>
+              <View style={[styles.summaryChip, { backgroundColor: "#FEF3C7", borderColor: "#FDE68A" }]}>
+                <Text style={[styles.summaryCount, { color: "#9A5B00" }]}>
+                  {needsAction.length}
+                </Text>
+                <Text style={[styles.summaryLabel, { color: "#9A5B00" }]}>Needs action</Text>
+              </View>
+              <View style={[styles.summaryChip, { backgroundColor: "#E6F4EC", borderColor: "#B7E1C7" }]}>
+                <Text style={[styles.summaryCount, { color: "#1B6E3C" }]}>
+                  {pastVisits.length}
+                </Text>
+                <Text style={[styles.summaryLabel, { color: "#1B6E3C" }]}>Completed</Text>
+              </View>
+            </View>
+
             {/* 1. NEXT VISIT */}
             {nextVisit ? (
               <View style={styles.sectionBlock}>
-                <Text style={[styles.sectionEyebrow, { color: "#4520B8" }]}>NEXT VISIT</Text>
+                <View style={styles.sectionHeaderRow}>
+                  <CalendarClock size={15} color="#4520B8" strokeWidth={2.4} />
+                  <Text style={[styles.sectionEyebrow, { color: "#4520B8" }]}>NEXT VISIT</Text>
+                </View>
                 <View style={styles.nextCard}>
                   {(() => {
                     const dp = getDateBlockParts(nextVisit.visit_date);
@@ -396,14 +432,18 @@ export default function FamilyVisitsScreen({
                               {busyId === nextVisit.id ? (
                                 <ActivityIndicator size="small" color="#4520B8" />
                               ) : (
-                                <Text style={styles.nextPrimaryBtnText}>Accept</Text>
+                                <>
+                                  <Check size={17} color="#4520B8" strokeWidth={2.6} />
+                                  <Text style={styles.nextPrimaryBtnText}>Accept</Text>
+                                </>
                               )}
                             </TouchableOpacity>
                             <TouchableOpacity
                               onPress={() => openProposeModal(nextVisit)}
                               style={styles.nextSecondaryBtn}
                             >
-                              <Text style={styles.nextSecondaryBtnText}>Choose another time</Text>
+                              <Clock size={16} color="#FFFFFF" strokeWidth={2.3} />
+                              <Text style={styles.nextSecondaryBtnText}>New time</Text>
                             </TouchableOpacity>
                           </View>
                         ) : (
@@ -413,6 +453,7 @@ export default function FamilyVisitsScreen({
                                 onPress={() => handleCallNurse(nextVisit)}
                                 style={styles.nextPrimaryBtn}
                               >
+                                <PhoneCall size={16} color="#4520B8" strokeWidth={2.4} />
                                 <Text style={styles.nextPrimaryBtnText}>Call nurse</Text>
                               </TouchableOpacity>
                             ) : null}
@@ -421,6 +462,7 @@ export default function FamilyVisitsScreen({
                                 onPress={() => openProposeModal(nextVisit)}
                                 style={styles.nextSecondaryBtn}
                               >
+                                <Clock size={16} color="#FFFFFF" strokeWidth={2.3} />
                                 <Text style={styles.nextSecondaryBtnText}>New time</Text>
                               </TouchableOpacity>
                             ) : null}
@@ -436,19 +478,28 @@ export default function FamilyVisitsScreen({
             {/* 2. NEEDS ACTION */}
             {needsAction.length > 0 ? (
               <View style={styles.sectionBlock}>
-                <Text style={[styles.sectionEyebrow, { color: "#B45309" }]}>NEEDS ACTION</Text>
+                <View style={styles.sectionHeaderRow}>
+                  <AlertCircle size={15} color="#B45309" strokeWidth={2.4} />
+                  <Text style={[styles.sectionEyebrow, { color: "#B45309" }]}>
+                    NEEDS ACTION · {needsAction.length}
+                  </Text>
+                </View>
                 {needsAction.map(({ visit: v, kind }) => {
                   const dp = getDateBlockParts(v.visit_date);
                   const isReportPending = kind === "report_pending";
                   const stripeColor = isReportPending ? "#D97706" : "#B42332";
+                  const dateBg = isReportPending ? "#FEF3C7" : "#FCEAEA";
+                  const dateMain = isReportPending ? "#9A5B00" : "#B42332";
+                  const dateSub = isReportPending ? "#B45309" : "#C53030";
                   const pillBg = isReportPending ? "#FEF3C7" : "#FCEAEA";
+                  const pillBorder = isReportPending ? "#FCD34D" : "#F5C2C7";
                   const pillColor = isReportPending ? "#9A5B00" : "#B42332";
                   const pillLabel = isReportPending ? "Report pending" : "Not completed";
                   const finishedClock = formatClock(v.finished_at);
                   const detailText = isReportPending
                     ? finishedClock
-                      ? `Visit done ${finishedClock}. Report pending - waiting for the nurse.`
-                      : "Report pending - waiting for the nurse."
+                      ? `Visit done ${finishedClock}. Report pending — waiting for the nurse.`
+                      : "Report pending — waiting for the nurse."
                     : "This visit time has passed. Contact the nurse.";
 
                   return (
@@ -456,25 +507,57 @@ export default function FamilyVisitsScreen({
                       <View style={[styles.leftStripe, { backgroundColor: stripeColor }]} />
                       <View style={styles.visitCardInner}>
                         <View style={styles.visitTopRow}>
-                          <View style={styles.dateBlock}>
-                            <Text style={styles.dateWeekday}>{dp.weekday}</Text>
-                            <Text style={styles.dateDay}>{dp.day}</Text>
-                            <Text style={styles.dateMonth}>{dp.month}</Text>
+                          <View style={[styles.dateBlock, { backgroundColor: dateBg }]}>
+                            <Text style={[styles.dateWeekday, { color: dateSub }]}>{dp.weekday}</Text>
+                            <Text style={[styles.dateDay, { color: dateMain }]}>{dp.day}</Text>
+                            <Text style={[styles.dateMonth, { color: dateSub }]}>{dp.month}</Text>
                           </View>
 
                           <View style={styles.visitInfoCol}>
                             <View style={styles.visitHeaderLine}>
                               <Text style={styles.visitTimeText}>{v.visit_time}</Text>
-                              <View style={[styles.statusPill, { backgroundColor: pillBg }]}>
+                              <View
+                                style={[
+                                  styles.statusPill,
+                                  { backgroundColor: pillBg, borderColor: pillBorder },
+                                ]}
+                              >
+                                {isReportPending ? (
+                                  <Clock size={12} color={pillColor} strokeWidth={2.4} />
+                                ) : (
+                                  <AlertCircle size={12} color={pillColor} strokeWidth={2.4} />
+                                )}
                                 <Text style={[styles.statusPillText, { color: pillColor }]}>
                                   {pillLabel}
                                 </Text>
                               </View>
                             </View>
-                            <Text style={styles.visitNurseText}>
-                              {formatNurseLabel(v.nurse_name)}
-                            </Text>
+                            <View style={styles.nurseLine}>
+                              <Stethoscope size={14} color={theme.colors.textSecondary} />
+                              <Text style={styles.visitNurseText}>
+                                {formatNurseLabel(v.nurse_name)}
+                              </Text>
+                            </View>
                             <Text style={styles.visitNoteText}>{detailText}</Text>
+
+                            {v.nurse_phone ? (
+                              <TouchableOpacity
+                                onPress={() => handleCallNurse(v)}
+                                accessibilityRole="button"
+                                style={[
+                                  styles.inlineCallBtn,
+                                  {
+                                    backgroundColor: isReportPending ? "#FFF8E1" : "#FCEAEA",
+                                    borderColor: isReportPending ? "#FCD34D" : "#F5C2C7",
+                                  },
+                                ]}
+                              >
+                                <PhoneCall size={14} color={pillColor} strokeWidth={2.4} />
+                                <Text style={[styles.inlineCallBtnText, { color: pillColor }]}>
+                                  Call nurse
+                                </Text>
+                              </TouchableOpacity>
+                            ) : null}
                           </View>
                         </View>
                       </View>
@@ -487,7 +570,12 @@ export default function FamilyVisitsScreen({
             {/* 3. PAST VISITS */}
             {pastVisits.length > 0 ? (
               <View style={styles.sectionBlock}>
-                <Text style={[styles.sectionEyebrow, { color: "#1B6E3C" }]}>PAST VISITS</Text>
+                <View style={styles.sectionHeaderRow}>
+                  <CheckCircle2 size={15} color="#1B6E3C" strokeWidth={2.4} />
+                  <Text style={[styles.sectionEyebrow, { color: "#1B6E3C" }]}>
+                    PAST VISITS · {pastVisits.length}
+                  </Text>
+                </View>
                 {pastVisits.map((v) => {
                   const dp = getDateBlockParts(v.visit_date);
                   return (
@@ -495,24 +583,33 @@ export default function FamilyVisitsScreen({
                       <View style={[styles.leftStripe, { backgroundColor: "#1B6E3C" }]} />
                       <View style={styles.visitCardInner}>
                         <View style={styles.visitTopRow}>
-                          <View style={styles.dateBlock}>
-                            <Text style={styles.dateWeekday}>{dp.weekday}</Text>
-                            <Text style={styles.dateDay}>{dp.day}</Text>
-                            <Text style={styles.dateMonth}>{dp.month}</Text>
+                          <View style={[styles.dateBlock, { backgroundColor: "#E6F4EC" }]}>
+                            <Text style={[styles.dateWeekday, { color: "#1B6E3C" }]}>{dp.weekday}</Text>
+                            <Text style={[styles.dateDay, { color: "#14532D" }]}>{dp.day}</Text>
+                            <Text style={[styles.dateMonth, { color: "#1B6E3C" }]}>{dp.month}</Text>
                           </View>
 
                           <View style={styles.visitInfoCol}>
                             <View style={styles.visitHeaderLine}>
                               <Text style={styles.visitTimeText}>{v.visit_time}</Text>
-                              <View style={[styles.statusPill, { backgroundColor: "#E6F4EC" }]}>
+                              <View
+                                style={[
+                                  styles.statusPill,
+                                  { backgroundColor: "#E6F4EC", borderColor: "#B7E1C7" },
+                                ]}
+                              >
+                                <CheckCircle2 size={12} color="#1B6E3C" strokeWidth={2.4} />
                                 <Text style={[styles.statusPillText, { color: "#1B6E3C" }]}>
                                   Completed
                                 </Text>
                               </View>
                             </View>
-                            <Text style={styles.visitNurseText}>
-                              {formatNurseLabel(v.nurse_name)}
-                            </Text>
+                            <View style={styles.nurseLine}>
+                              <Stethoscope size={14} color={theme.colors.textSecondary} />
+                              <Text style={styles.visitNurseText}>
+                                {formatNurseLabel(v.nurse_name)}
+                              </Text>
+                            </View>
 
                             {canViewReports && onSelectReport ? (
                               <TouchableOpacity
@@ -520,6 +617,7 @@ export default function FamilyVisitsScreen({
                                 accessibilityRole="button"
                                 style={styles.viewReportBtn}
                               >
+                                <FileText size={16} color="#4520B8" strokeWidth={2.3} />
                                 <Text style={styles.viewReportBtnText}>View report</Text>
                               </TouchableOpacity>
                             ) : null}
@@ -676,11 +774,42 @@ const styles = StyleSheet.create({
     gap: 10,
     marginTop: 6,
   },
+  summaryRow: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  summaryChip: {
+    flex: 1,
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  summaryCount: {
+    fontSize: 20,
+    fontWeight: "800",
+    lineHeight: 24,
+  },
+  summaryLabel: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    marginTop: 1,
+  },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 2,
+  },
   nextPrimaryBtn: {
     flex: 1,
     minHeight: 46,
     borderRadius: 14,
     backgroundColor: "#FFFFFF",
+    flexDirection: "row",
+    gap: 7,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 12,
@@ -697,6 +826,8 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255,255,255,0.16)",
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.45)",
+    flexDirection: "row",
+    gap: 7,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 12,
@@ -713,6 +844,11 @@ const styles = StyleSheet.create({
     borderColor: theme.colors.border,
     overflow: "hidden",
     flexDirection: "row",
+    shadowColor: "#1E1636",
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
   leftStripe: {
     width: 6,
@@ -736,8 +872,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   dateWeekday: {
-    fontSize: 14,
-    fontWeight: "600",
+    fontSize: 13,
+    fontWeight: "700",
     color: "#6D42E8",
   },
   dateDay: {
@@ -747,8 +883,8 @@ const styles = StyleSheet.create({
     lineHeight: 26,
   },
   dateMonth: {
-    fontSize: 14,
-    fontWeight: "600",
+    fontSize: 13,
+    fontWeight: "700",
     color: "#6D42E8",
   },
   visitInfoCol: {
@@ -769,30 +905,56 @@ const styles = StyleSheet.create({
     color: theme.colors.textPrimary,
   },
   statusPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 999,
+    borderWidth: 1,
   },
   statusPillText: {
-    fontSize: 14,
+    fontSize: 12.5,
     fontWeight: "700",
   },
+  nurseLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
   visitNurseText: {
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: "600",
     color: theme.colors.textSecondary,
   },
   visitNoteText: {
-    fontSize: 14,
+    fontSize: 13.5,
     color: theme.colors.textSecondary,
-    lineHeight: 20,
+    lineHeight: 19,
     marginTop: 2,
+  },
+  inlineCallBtn: {
+    marginTop: 8,
+    alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minHeight: 38,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  inlineCallBtnText: {
+    fontSize: 13.5,
+    fontWeight: "700",
   },
   viewReportBtn: {
     marginTop: 8,
     minHeight: 44,
     borderRadius: 12,
     backgroundColor: "#EAE4FF",
+    flexDirection: "row",
+    gap: 7,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 12,

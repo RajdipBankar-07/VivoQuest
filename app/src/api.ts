@@ -565,6 +565,22 @@ export interface CareCircleMember {
   full_name: string;
   role: string;
   relation?: string;
+  profile?: {
+    age?: number | null;
+    gender?: string;
+    city?: string;
+    condition?: string;
+    service_zone?: string;
+    skills?: string[];
+    languages?: string[];
+    service_zones?: string[];
+    staff_type?: string;
+    verified?: boolean;
+    relation?: string;
+    is_emergency_contact?: boolean;
+    is_legal_guardian?: boolean;
+    joined_at?: string | null;
+  };
 }
 
 export interface MessagesThreadResponse {

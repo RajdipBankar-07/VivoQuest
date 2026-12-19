@@ -3,7 +3,9 @@ import {
   ActivityIndicator,
   AppState,
   KeyboardAvoidingView,
+  Modal,
   Platform,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -12,7 +14,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { MessageCircle, MoreVertical, Send } from "lucide-react-native";
+import { ArrowLeft, ChevronRight, MessageCircle, MoreVertical, ShieldCheck, Send, Users } from "lucide-react-native";
 import {
   clearChatMessages,
   deleteChatMessages,
@@ -60,11 +62,25 @@ function getDateSeparatorLabel(iso: string | null | undefined): string {
   return `${wd} ${day} ${mo}`;
 }
 
-function getInitials(name: string): string {
-  const parts = (name || "").trim().split(/\s+/).filter(Boolean);
+function getInitials(name: string, role?: string): string {
+  const cleaned =
+    (role || "").toLowerCase() === "nurse"
+      ? (name || "").replace(/^nurse\s+/i, "").trim()
+      : (name || "").trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "CM";
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function getShortMemberName(fullName: string, role?: string): string {
+  const raw = (fullName || "").trim();
+  if (!raw) return "Member";
+  const cleaned =
+    (role || "").toLowerCase() === "nurse"
+      ? raw.replace(/^nurse\s+/i, "").trim() || raw
+      : raw;
+  return cleaned.split(/\s+/)[0] || cleaned;
 }
 
 function getRoleAvatarStyle(role: string, isMe: boolean) {
@@ -134,6 +150,7 @@ export default function FamilyChatScreen({
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [actionSheetOpen, setActionSheetOpen] = useState(false);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [membersModalOpen, setMembersModalOpen] = useState(false);
   const [confirmScope, setConfirmScope] = useState<null | "for_me" | "for_everyone" | "clear">(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [editTarget, setEditTarget] = useState<PatientMessageItem | null>(null);
@@ -312,51 +329,86 @@ export default function FamilyChatScreen({
         onLogout={onLogout}
       />
 
-      {/* CARE CIRCLE MEMBERS CARD */}
-      <View style={styles.membersCard}>
-        <View style={styles.membersHeaderRow}>
-          <Text style={styles.membersTitle}>
-            CARE CIRCLE · {members.length} MEMBER{members.length === 1 ? "" : "S"}
-          </Text>
-          <TouchableOpacity
-            accessibilityLabel="Chat options"
-            onPress={() => setHeaderMenuOpen(true)}
-            style={styles.chatMenuBtn}
-          >
-            <MoreVertical size={18} color={theme.colors.primaryDark} />
-          </TouchableOpacity>
-        </View>
-
-        <View style={styles.avatarsRow}>
-          {visibleMembers.map((mem) => {
-            const isMe = Boolean(myUserId && mem.id === myUserId);
-            const av = getRoleAvatarStyle(mem.role, isMe);
-            const first = (mem.full_name || "").trim().split(/\s+/)[0] || mem.full_name;
-            return (
-              <View key={mem.id} style={styles.avatarItem}>
-                <View style={[styles.avatarCircle, { borderColor: av.borderColor, backgroundColor: av.bg }]}>
-                  <Text style={[styles.avatarInitials, { color: av.text }]}>{getInitials(mem.full_name)}</Text>
+      {/* COMPACT CARE CIRCLE BAR (tap to see all members) */}
+      <TouchableOpacity
+        activeOpacity={0.85}
+        accessibilityRole="button"
+        accessibilityLabel={`View ${members.length} Care Circle members`}
+        onPress={() => setMembersModalOpen(true)}
+        style={styles.membersCard}
+      >
+        <View style={styles.membersCompactRow}>
+          {/* Overlapping initials avatar stack */}
+          <View style={styles.avatarStack}>
+            {visibleMembers.slice(0, 3).map((mem, idx) => {
+              const isMe = Boolean(myUserId && mem.id === myUserId);
+              const av = getRoleAvatarStyle(mem.role, isMe);
+              return (
+                <View
+                  key={mem.id}
+                  style={[
+                    styles.stackAvatar,
+                    {
+                      borderColor: av.borderColor,
+                      backgroundColor: av.bg,
+                      marginLeft: idx === 0 ? 0 : -12,
+                      zIndex: 10 - idx,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.stackAvatarText, { color: av.text }]}>
+                    {getInitials(mem.full_name, mem.role)}
+                  </Text>
                 </View>
-                <Text style={styles.avatarName} numberOfLines={1}>
-                  {isMe ? "You" : first}
-                </Text>
-                <Text style={[styles.avatarRole, { color: av.text }]} numberOfLines={1}>
-                  {isMe ? first : roleLabel(mem.role)}
+              );
+            })}
+            {members.length > 3 ? (
+              <View
+                style={[
+                  styles.stackAvatar,
+                  {
+                    borderColor: "#6D42E8",
+                    backgroundColor: "#EAE4FF",
+                    marginLeft: -12,
+                    zIndex: 6,
+                  },
+                ]}
+              >
+                <Text style={[styles.stackAvatarText, { color: "#4520B8" }]}>
+                  +{members.length - 3}
                 </Text>
               </View>
-            );
-          })}
-          {extraMembersCount > 0 ? (
-            <View style={styles.avatarItem}>
-              <View style={[styles.avatarCircle, { borderColor: "#6D42E8", backgroundColor: "#EAE4FF" }]}>
-                <Text style={[styles.avatarInitials, { color: "#4520B8" }]}>+{extraMembersCount}</Text>
-              </View>
-              <Text style={styles.avatarName}>More</Text>
-              <Text style={[styles.avatarRole, { color: "#6D42E8" }]}>Members</Text>
+            ) : null}
+          </View>
+
+          <View style={styles.membersTextCol}>
+            <Text style={styles.membersTitle} numberOfLines={1}>
+              Care Circle
+            </Text>
+            <Text style={styles.membersSub} numberOfLines={1}>
+              {members.length} member{members.length === 1 ? "" : "s"} · Tap to view
+            </Text>
+          </View>
+
+          <View style={styles.membersRightActions}>
+            <View style={styles.viewAllPill}>
+              <Text style={styles.viewAllPillText}>View</Text>
+              <ChevronRight size={14} color="#4520B8" strokeWidth={2.4} />
             </View>
-          ) : null}
+            <TouchableOpacity
+              accessibilityLabel="Chat options"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              onPress={(e) => {
+                e.stopPropagation();
+                setHeaderMenuOpen(true);
+              }}
+              style={styles.chatMenuBtn}
+            >
+              <MoreVertical size={18} color={theme.colors.primaryDark} />
+            </TouchableOpacity>
+          </View>
         </View>
-      </View>
+      </TouchableOpacity>
 
       {multiSelectMode ? (
         <ChatSelectionBar
@@ -615,6 +667,146 @@ export default function FamilyChatScreen({
         onCancel={() => setConfirmScope(null)}
         onConfirm={handleConfirmDeleteOrClear}
       />
+
+      {/* FULL-SCREEN CARE CIRCLE MEMBERS & PROFILES */}
+      <Modal
+        visible={membersModalOpen}
+        animationType="slide"
+        onRequestClose={() => setMembersModalOpen(false)}
+      >
+        <View style={styles.fullMembersScreen}>
+          <View style={[styles.fullMembersHeader, { paddingTop: (topInset || 24) + 12 }]}>
+            <TouchableOpacity
+              onPress={() => setMembersModalOpen(false)}
+              accessibilityRole="button"
+              accessibilityLabel="Back to chat"
+              style={styles.fullMembersBackBtn}
+            >
+              <ArrowLeft size={20} color="#FFFFFF" strokeWidth={2.4} />
+            </TouchableOpacity>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.fullMembersTitle}>Care Circle</Text>
+              <Text style={styles.fullMembersSubtitle}>
+                {members.length} active member{members.length === 1 ? "" : "s"}
+              </Text>
+            </View>
+          </View>
+
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 14 }}
+          >
+            {members.map((mem) => {
+              const isMe = Boolean(myUserId && mem.id === myUserId);
+              const av = getRoleAvatarStyle(mem.role, isMe);
+              const roleText = roleLabel(mem.role);
+              const p = mem.profile || {};
+              const detailRows: Array<{ label: string; value: string }> = [];
+
+              if (mem.role === "patient") {
+                const ageGender = [p.age != null ? `${p.age} yrs` : "", p.gender || ""]
+                  .filter(Boolean)
+                  .join(" · ");
+                if (ageGender) detailRows.push({ label: "Age & gender", value: ageGender });
+                if (p.condition) detailRows.push({ label: "Care condition", value: p.condition });
+                if (p.city) detailRows.push({ label: "City", value: p.city });
+                if (p.service_zone) detailRows.push({ label: "Area", value: p.service_zone });
+              } else if (mem.role === "nurse") {
+                if (p.city) detailRows.push({ label: "City", value: p.city });
+                if (p.gender) detailRows.push({ label: "Gender", value: p.gender });
+                if (p.staff_type) {
+                  detailRows.push({
+                    label: "Role type",
+                    value: p.staff_type === "nursing" ? "Registered Nursing" : "Care Staff",
+                  });
+                }
+                if (p.languages && p.languages.length > 0) {
+                  detailRows.push({ label: "Languages", value: p.languages.join(", ") });
+                }
+                if (p.skills && p.skills.length > 0) {
+                  detailRows.push({ label: "Skills", value: p.skills.join(", ") });
+                }
+                if (p.service_zones && p.service_zones.length > 0) {
+                  detailRows.push({ label: "Service areas", value: p.service_zones.join(", ") });
+                }
+              } else {
+                const rel = p.relation || mem.relation;
+                if (rel && rel.toLowerCase() !== "other") {
+                  detailRows.push({ label: "Relation", value: rel });
+                }
+                if (p.is_emergency_contact) {
+                  detailRows.push({ label: "Role", value: "Emergency contact" });
+                }
+                if (p.is_legal_guardian) {
+                  detailRows.push({ label: "Authorisation", value: "Legal guardian" });
+                }
+                if (p.joined_at) {
+                  const jLabel = getDateSeparatorLabel(p.joined_at);
+                  if (jLabel) detailRows.push({ label: "Joined", value: jLabel });
+                }
+              }
+
+              return (
+                <View key={mem.id} style={styles.memberProfileCard}>
+                  <View style={styles.memberProfileTop}>
+                    <View
+                      style={[
+                        styles.memberProfileAvatar,
+                        { borderColor: av.borderColor, backgroundColor: av.bg },
+                      ]}
+                    >
+                      <Text style={[styles.memberProfileInitials, { color: av.text }]}>
+                        {getInitials(mem.full_name, mem.role)}
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <Text style={styles.memberProfileName} numberOfLines={2}>
+                          {mem.full_name}
+                          {isMe ? " (You)" : ""}
+                        </Text>
+                        {p.verified ? (
+                          <ShieldCheck size={16} color="#1B6E3C" />
+                        ) : null}
+                      </View>
+                      <View style={[styles.memberRolePill, { backgroundColor: av.bg, alignSelf: "flex-start", marginTop: 4 }]}>
+                        <Text style={[styles.memberRolePillText, { color: av.text }]}>
+                          {isMe ? `${roleText} · You` : roleText}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+
+                  {detailRows.length > 0 ? (
+                    <View style={styles.memberDetailsBox}>
+                      {detailRows.map((dr, idx) => (
+                        <View
+                          key={dr.label}
+                          style={[
+                            styles.memberDetailRow,
+                            idx > 0 ? { borderTopWidth: 1, borderTopColor: "#EFEBF8" } : null,
+                          ]}
+                        >
+                          <Text style={styles.memberDetailLabel}>{dr.label}</Text>
+                          <Text style={styles.memberDetailValue}>{dr.value}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  ) : (
+                    <Text style={styles.memberNoExtra}>
+                      No additional profile details added yet.
+                    </Text>
+                  )}
+                </View>
+              );
+            })}
+
+            <Text style={styles.membersPrivacyNote}>
+              For privacy, phone numbers, email addresses, and home addresses are never shown here.
+            </Text>
+          </ScrollView>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -624,26 +816,75 @@ const styles = StyleSheet.create({
     marginHorizontal: 14,
     marginTop: 10,
     backgroundColor: "#FFFFFF",
-    borderRadius: 18,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: theme.colors.border,
-    padding: 12,
-    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    shadowColor: "#1E1636",
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
-  membersHeaderRow: {
+  membersCompactRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    gap: 10,
   },
-  membersTitle: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#4520B8",
-    letterSpacing: 0.4,
+  avatarStack: {
+    flexDirection: "row",
+    alignItems: "center",
   },
-  chatMenuBtn: {
+  stackAvatar: {
     width: 36,
     height: 36,
+    borderRadius: 18,
+    borderWidth: 2,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stackAvatarText: {
+    fontSize: 12.5,
+    fontWeight: "800",
+  },
+  membersTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  membersTitle: {
+    fontSize: 15,
+    fontWeight: "800",
+    color: theme.colors.textPrimary,
+  },
+  membersSub: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: theme.colors.textSecondary,
+    marginTop: 1,
+  },
+  membersRightActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  viewAllPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: "#F3F0FF",
+  },
+  viewAllPillText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: "#4520B8",
+  },
+  chatMenuBtn: {
+    width: 34,
+    height: 34,
     borderRadius: 10,
     backgroundColor: "#F3F0FF",
     alignItems: "center",
@@ -651,12 +892,13 @@ const styles = StyleSheet.create({
   },
   avatarsRow: {
     flexDirection: "row",
-    justifyContent: "space-around",
-    gap: 8,
+    justifyContent: "flex-start",
+    alignItems: "center",
+    gap: 12,
   },
   avatarItem: {
     alignItems: "center",
-    flex: 1,
+    width: 72,
     minWidth: 0,
   },
   avatarCircle: {
@@ -676,10 +918,119 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "700",
     color: theme.colors.textPrimary,
+    textAlign: "center",
   },
   avatarRole: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    textAlign: "center",
+  },
+  fullMembersScreen: {
+    flex: 1,
+    backgroundColor: theme.colors.background,
+  },
+  fullMembersHeader: {
+    backgroundColor: "#4520B8",
+    paddingHorizontal: 16,
+    paddingBottom: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  fullMembersBackBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "rgba(255,255,255,0.16)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  fullMembersTitle: {
+    fontSize: 20,
+    fontWeight: "800",
+    color: "#FFFFFF",
+  },
+  fullMembersSubtitle: {
+    fontSize: 14,
+    color: "rgba(255,255,255,0.88)",
+    marginTop: 1,
+  },
+  memberProfileCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    padding: 16,
+    gap: 12,
+  },
+  memberProfileTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+  },
+  memberProfileAvatar: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    borderWidth: 2,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  memberProfileInitials: {
+    fontSize: 19,
+    fontWeight: "800",
+  },
+  memberProfileName: {
+    fontSize: 18,
+    fontWeight: "800",
+    color: theme.colors.textPrimary,
+  },
+  memberDetailsBox: {
+    backgroundColor: "#FAF9FE",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#EFEBF8",
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+  },
+  memberDetailRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    gap: 12,
+    paddingVertical: 9,
+  },
+  memberDetailLabel: {
     fontSize: 14,
     fontWeight: "600",
+    color: theme.colors.textSecondary,
+  },
+  memberDetailValue: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: theme.colors.textPrimary,
+    flex: 1,
+    textAlign: "right",
+  },
+  memberNoExtra: {
+    fontSize: 14,
+    color: theme.colors.textSecondary,
+    fontStyle: "italic",
+  },
+  memberRolePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  memberRolePillText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
+  membersPrivacyNote: {
+    fontSize: 13,
+    color: theme.colors.textSecondary,
+    textAlign: "center",
+    marginTop: 4,
   },
   toastBar: {
     backgroundColor: theme.colors.successBg,

@@ -10,9 +10,18 @@ import {
   View,
 } from "react-native";
 import {
+  Activity,
+  AlertTriangle,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
+  Clock,
+  MessageCircle,
+  PhoneCall,
+  Pill,
+  Users,
 } from "lucide-react-native";
 import { FamilyHomeResponse, fetchFamilyHome } from "../../api";
 import { FamilyHeader } from "../../components/FamilyHeader";
@@ -216,7 +225,10 @@ export default function FamilyHomeScreen({
                 </View>
 
                 <View style={styles.careCircleBar}>
-                  <Text style={styles.careCircleLabel}>Care Circle</Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Users size={15} color="#4520B8" strokeWidth={2.4} />
+                    <Text style={styles.careCircleLabel}>Care Circle</Text>
+                  </View>
                   <Text style={styles.careCircleMembers} numberOfLines={1}>
                     {(data.care_circle && data.care_circle.length > 0
                       ? data.care_circle
@@ -229,7 +241,10 @@ export default function FamilyHomeScreen({
               {/* NEEDS ATTENTION */}
               {topAlert ? (
                 <View style={styles.alertCard}>
-                  <Text style={styles.alertEyebrow}>NEEDS ATTENTION</Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <AlertTriangle size={16} color="#B42332" strokeWidth={2.4} />
+                    <Text style={styles.alertEyebrow}>NEEDS ATTENTION</Text>
+                  </View>
                   <Text style={styles.alertTitle}>{topAlert.title}</Text>
                   <Text style={styles.alertSubtitle}>
                     {topAlert.source_type === "checkin"
@@ -248,6 +263,7 @@ export default function FamilyHomeScreen({
                         accessibilityLabel={`Call ${firstName}`}
                         style={styles.callBtn}
                       >
+                        <PhoneCall size={16} color="#FFFFFF" strokeWidth={2.4} />
                         <Text style={styles.callBtnText}>Call {firstName}</Text>
                       </TouchableOpacity>
                     ) : null}
@@ -257,6 +273,7 @@ export default function FamilyHomeScreen({
                       accessibilityLabel="Message Care Circle"
                       style={styles.msgBtn}
                     >
+                      <MessageCircle size={16} color="#A6261E" strokeWidth={2.4} />
                       <Text style={styles.msgBtnText}>Message</Text>
                     </TouchableOpacity>
                   </View>
@@ -309,7 +326,10 @@ export default function FamilyHomeScreen({
               {/* TODAY AT A GLANCE */}
               {showGlance ? (
                 <View style={styles.card}>
-                  <Text style={styles.cardTitle}>Today at a glance</Text>
+                  <View style={styles.sectionTitleRow}>
+                    <Pill size={18} color="#4520B8" strokeWidth={2.3} />
+                    <Text style={styles.cardTitle}>Today at a glance</Text>
+                  </View>
 
                   <View style={styles.glanceRow}>
                     {data.permissions.can_view_medication_records ? (
@@ -434,23 +454,35 @@ export default function FamilyHomeScreen({
 
               {/* WHAT HAPPENED TODAY */}
               <View style={styles.card}>
-                <Text style={styles.cardTitle}>What happened today</Text>
+                <View style={styles.sectionTitleRow}>
+                  <Clock size={18} color="#4520B8" strokeWidth={2.3} />
+                  <Text style={styles.cardTitle}>What happened today</Text>
+                </View>
                 {!data.today_timeline || data.today_timeline.length === 0 ? (
                   <Text style={styles.mutedBody}>No events recorded yet today.</Text>
                 ) : (
                   <View style={styles.timelineList}>
-                    {data.today_timeline.map((ev, idx) => (
-                      <View
-                        key={ev.id}
-                        style={[
-                          styles.timelineRow,
-                          idx > 0 ? styles.rowDivider : null,
-                        ]}
-                      >
-                        <Text style={styles.timelineLabel}>{ev.label}</Text>
-                        <Text style={styles.timelineTime}>{ev.time}</Text>
-                      </View>
-                    ))}
+                    {data.today_timeline.map((ev, idx) => {
+                      const dotColor =
+                        ev.kind === "medicine_missed"
+                          ? "#B42332"
+                          : ev.kind === "medicine_taken"
+                            ? "#1B6E3C"
+                            : "#5B33D6";
+                      return (
+                        <View
+                          key={ev.id}
+                          style={[
+                            styles.timelineRow,
+                            idx > 0 ? styles.rowDivider : null,
+                          ]}
+                        >
+                          <View style={[styles.timelineDot, { backgroundColor: dotColor }]} />
+                          <Text style={styles.timelineLabel}>{ev.label}</Text>
+                          <Text style={styles.timelineTime}>{ev.time}</Text>
+                        </View>
+                      );
+                    })}
                   </View>
                 )}
               </View>
@@ -459,15 +491,18 @@ export default function FamilyHomeScreen({
               {showReadings ? (
                 <View style={styles.card}>
                   <View style={styles.cardHeaderRow}>
-                    <Text style={[styles.cardTitle, { flex: 1 }]}>
-                      Latest readings
-                      {data.latest_readings?.recorded_at ? (
-                        <Text style={styles.cardTitleMeta}>
-                          {" "}
-                          · {formatFriendlyDate(data.latest_readings.recorded_at, "en")}
-                        </Text>
-                      ) : null}
-                    </Text>
+                    <View style={[styles.sectionTitleRow, { flex: 1 }]}>
+                      <Activity size={18} color="#4520B8" strokeWidth={2.3} />
+                      <Text style={styles.cardTitle}>
+                        Latest readings
+                        {data.latest_readings?.recorded_at ? (
+                          <Text style={styles.cardTitleMeta}>
+                            {" "}
+                            · {formatFriendlyDate(data.latest_readings.recorded_at, "en")}
+                          </Text>
+                        ) : null}
+                      </Text>
+                    </View>
                     {data.permissions.can_view_reports && data.latest_readings?.visit_id ? (
                       <TouchableOpacity
                         onPress={() => onSelectReport(data.latest_readings!.visit_id!)}
@@ -514,17 +549,19 @@ export default function FamilyHomeScreen({
                           unit: ` °${data.latest_readings.temperature_unit || "F"}`,
                           abn: Boolean(data.latest_readings.is_abnormal?.temperature),
                         },
-                      ].map((item) => {
+                      ].map((item, idx, arr) => {
                         const hasVal = item.val !== null && item.val !== undefined && String(item.val).trim() !== "";
                         const displayVal = hasVal ? `${item.val}${item.unit}` : "Not recorded";
+                        const isLastOdd = arr.length % 2 === 1 && idx === arr.length - 1;
                         return (
                           <View
                             key={item.label}
                             style={[
                               styles.readingTile,
+                              isLastOdd ? { width: "100%" } : null,
                               item.abn && hasVal
-                                ? { backgroundColor: "#FCEAEA" }
-                                : { backgroundColor: "#F3F0FF" },
+                                ? { backgroundColor: "#FCEAEA", borderColor: "#F5C2C7" }
+                                : { backgroundColor: "#F3F0FF", borderColor: "#E4DDF8" },
                             ]}
                           >
                             <Text style={styles.readingLabel}>{item.label}</Text>
@@ -547,13 +584,16 @@ export default function FamilyHomeScreen({
               {/* CARE PLAN TODAY */}
               {data.permissions.can_view_care_plan && data.care_plan_today ? (
                 <View style={styles.card}>
-                  <Text style={styles.cardTitle}>
-                    Care plan today
-                    <Text style={styles.cardTitleMeta}>
-                      {" "}
-                      · {data.care_plan_today.done} of {data.care_plan_today.total} done
+                  <View style={styles.sectionTitleRow}>
+                    <ClipboardList size={18} color="#4520B8" strokeWidth={2.3} />
+                    <Text style={styles.cardTitle}>
+                      Care plan today
+                      <Text style={styles.cardTitleMeta}>
+                        {" "}
+                        · {data.care_plan_today.done} of {data.care_plan_today.total} done
+                      </Text>
                     </Text>
-                  </Text>
+                  </View>
 
                   {data.care_plan_today.items.length === 0 ? (
                     <Text style={styles.mutedBody}>No care plan items for today.</Text>
@@ -717,6 +757,8 @@ const styles = StyleSheet.create({
     minHeight: 46,
     borderRadius: 12,
     backgroundColor: "#A6261E",
+    flexDirection: "row",
+    gap: 7,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 12,
@@ -733,6 +775,8 @@ const styles = StyleSheet.create({
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: "#F5C2C7",
+    flexDirection: "row",
+    gap: 7,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 12,
@@ -811,6 +855,22 @@ const styles = StyleSheet.create({
     borderColor: theme.colors.border,
     padding: 16,
     gap: 12,
+    shadowColor: "#1E1636",
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  sectionTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  timelineDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    marginRight: 2,
   },
   cardHeaderRow: {
     flexDirection: "row",
@@ -959,6 +1019,8 @@ const styles = StyleSheet.create({
   readingTile: {
     width: "48%",
     borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#E4DDF8",
     padding: 12,
     gap: 4,
   },

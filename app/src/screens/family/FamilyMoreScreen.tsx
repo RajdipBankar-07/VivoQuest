@@ -12,7 +12,27 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { ChevronRight, PhoneCall, X } from "lucide-react-native";
+import {
+  Activity,
+  Calendar,
+  Check,
+  ChevronRight,
+  ClipboardList,
+  FileText,
+  Headphones,
+  Heart,
+  KeyRound,
+  Lock,
+  LogOut,
+  MessageCircle,
+  PhoneCall,
+  Pill,
+  Shield,
+  ShieldAlert,
+  ShoppingBag,
+  UserMinus,
+  X,
+} from "lucide-react-native";
 import {
   changePassword,
   fetchFamilyHome,
@@ -32,10 +52,19 @@ function getInitials(name: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
+function IconBadge({
+  bg,
+  children,
+}: {
+  bg: string;
+  children: React.ReactNode;
+}) {
+  return <View style={[styles.iconBadge, { backgroundColor: bg }]}>{children}</View>;
+}
+
 export default function FamilyMoreScreen({
   token,
   myName: initialMyName = "",
-  patientId,
   patientName,
   canViewReports,
   topInset,
@@ -178,17 +207,51 @@ export default function FamilyMoreScreen({
 
   const firstName = (linkedPatientName || "Patient").trim().split(/\s+/)[0] || "Patient";
   const displayMyName = myName || "Family Member";
-  const relationLine =
-    relation && relation.toLowerCase() !== "other"
-      ? `${relation} of ${linkedPatientName}`
-      : `Linked to ${linkedPatientName}`;
+  const relationLabel =
+    relation && relation.toLowerCase() !== "other" ? relation : "Family member";
+  const sharedCount = Object.values(shares).filter(Boolean).length;
 
   const shareRows = [
-    { key: "visits", title: "Visits and nurse", sub: "Dates, times, nurse", on: shares.visits },
-    { key: "medicines", title: "Medicines", sub: "Today's care and doses", on: shares.medicines },
-    { key: "readings", title: "Health readings", sub: "BP, sugar, SpO2, pulse", on: shares.readings },
-    { key: "reports", title: "Visit reports", sub: "Reports and PDFs", on: shares.reports },
-    { key: "carePlan", title: "Care plan", sub: "Nutrition and daily tasks", on: shares.carePlan },
+    {
+      key: "visits",
+      title: "Visits and nurse",
+      sub: "Dates, times, nurse updates",
+      on: shares.visits,
+      iconBg: shares.visits ? "#E6F4EC" : "#F3F1F8",
+      icon: <Calendar size={18} color={shares.visits ? "#1B6E3C" : "#6B7280"} />,
+    },
+    {
+      key: "medicines",
+      title: "Medicines",
+      sub: "Today's doses and reminders",
+      on: shares.medicines,
+      iconBg: shares.medicines ? "#E6F4EC" : "#F3F1F8",
+      icon: <Pill size={18} color={shares.medicines ? "#1B6E3C" : "#6B7280"} />,
+    },
+    {
+      key: "readings",
+      title: "Health readings",
+      sub: "BP, sugar, SpO2, pulse",
+      on: shares.readings,
+      iconBg: shares.readings ? "#E6F4EC" : "#F3F1F8",
+      icon: <Activity size={18} color={shares.readings ? "#1B6E3C" : "#6B7280"} />,
+    },
+    {
+      key: "reports",
+      title: "Visit reports",
+      sub: "Nurse reports and PDFs",
+      on: shares.reports,
+      iconBg: shares.reports ? "#E6F4EC" : "#F3F1F8",
+      icon: <FileText size={18} color={shares.reports ? "#1B6E3C" : "#6B7280"} />,
+    },
+    {
+      key: "carePlan",
+      title: "Care plan",
+      sub: "Nutrition and daily tasks",
+      on: shares.carePlan,
+      iconBg: shares.carePlan ? "#E6F4EC" : "#F3F1F8",
+      icon: <ClipboardList size={18} color={shares.carePlan ? "#1B6E3C" : "#6B7280"} />,
+    },
   ];
 
   return (
@@ -206,170 +269,265 @@ export default function FamilyMoreScreen({
 
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 14 }}
+        contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 16 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
       >
         {toast ? (
           <View style={styles.toastBox}>
+            <Check size={16} color="#1B6E3C" strokeWidth={2.6} />
             <Text style={styles.toastText}>{toast}</Text>
           </View>
         ) : null}
 
-        {/* 1. PROFILE CARD */}
+        {/* 1. PROFILE HERO CARD */}
         <View style={styles.profileCard}>
-          <View style={styles.avatarCircle}>
-            <Text style={styles.avatarText}>{getInitials(displayMyName)}</Text>
+          <View style={styles.profileTopRow}>
+            <View style={styles.avatarRing}>
+              <View style={styles.avatarCircle}>
+                <Text style={styles.avatarText}>{getInitials(displayMyName)}</Text>
+              </View>
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.profileName} numberOfLines={1}>
+                {displayMyName}
+              </Text>
+              <View style={styles.profileRolePill}>
+                <Text style={styles.profileRolePillText}>{relationLabel}</Text>
+              </View>
+            </View>
           </View>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.profileName} numberOfLines={1}>
-              {displayMyName}
-            </Text>
-            <Text style={styles.profileSub} numberOfLines={2}>
-              {relationLine}
-            </Text>
-            <Text style={styles.profileRole}>Family member</Text>
+
+          <View style={styles.linkedBanner}>
+            <View style={styles.linkedIconWrap}>
+              <Heart size={15} color="#4520B8" fill="#4520B8" />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.linkedLabel}>Caring for</Text>
+              <Text style={styles.linkedName} numberOfLines={1}>
+                {linkedPatientName}
+              </Text>
+            </View>
+            <View style={styles.shareCountPill}>
+              <Text style={styles.shareCountText}>{sharedCount}/5 shared</Text>
+            </View>
           </View>
         </View>
 
         {/* 2. WHAT PATIENT SHARES WITH YOU */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>What {firstName} shares with you</Text>
-          <View style={{ gap: 0 }}>
+        <View style={styles.sectionWrap}>
+          <Text style={styles.sectionHeader}>WHAT {firstName.toUpperCase()} SHARES WITH YOU</Text>
+          <View style={styles.card}>
             {shareRows.map((row, idx) => (
               <View
                 key={row.key}
                 style={[styles.rowItem, idx > 0 ? styles.rowDivider : null]}
               >
+                <IconBadge bg={row.iconBg}>{row.icon}</IconBadge>
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.rowTitle}>{row.title}</Text>
                   <Text style={styles.rowSub}>{row.sub}</Text>
                 </View>
                 <View
                   style={[
-                    styles.pill,
-                    row.on ? { backgroundColor: "#E6F4EC" } : { backgroundColor: "#F3F0FF" },
+                    styles.statusPill,
+                    row.on
+                      ? { backgroundColor: "#E6F4EC", borderColor: "#B7E1C7" }
+                      : { backgroundColor: "#F3F1F8", borderColor: "#E2DFEE" },
                   ]}
                 >
+                  {row.on ? (
+                    <Check size={13} color="#1B6E3C" strokeWidth={2.8} />
+                  ) : (
+                    <Lock size={12} color="#6B7280" strokeWidth={2.4} />
+                  )}
                   <Text
                     style={[
-                      styles.pillText,
-                      row.on ? { color: "#1B6E3C" } : { color: "#4B5565" },
+                      styles.statusPillText,
+                      { color: row.on ? "#1B6E3C" : "#6B7280" },
                     ]}
                   >
-                    {row.on ? "Shared" : "Not shared"}
+                    {row.on ? "Shared" : "Off"}
                   </Text>
                 </View>
               </View>
             ))}
+            <View style={styles.cardFooterNote}>
+              <Lock size={13} color={theme.colors.textSecondary} />
+              <Text style={styles.footnote}>
+                View only. Only {firstName} can change these permissions.
+              </Text>
+            </View>
           </View>
-          <Text style={styles.footnote}>
-            You can only view this. Only {firstName} can change it.
-          </Text>
         </View>
 
         {/* 3. NOTIFICATIONS */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Notifications</Text>
-          <View style={styles.rowItem}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.rowTitle}>Chat messages</Text>
-              <Text style={styles.rowSub}>You can mute these</Text>
+        <View style={styles.sectionWrap}>
+          <Text style={styles.sectionHeader}>NOTIFICATIONS</Text>
+          <View style={styles.card}>
+            <View style={styles.rowItem}>
+              <IconBadge bg="#F0ECFF">
+                <MessageCircle size={18} color="#4520B8" />
+              </IconBadge>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.rowTitle}>Chat messages</Text>
+                <Text style={styles.rowSub}>
+                  {chatMuted ? "Muted — tap to turn on" : "Alerts for new group messages"}
+                </Text>
+              </View>
+              <Switch
+                value={!chatMuted}
+                onValueChange={toggleChatNotifications}
+                disabled={prefBusy}
+                trackColor={{ false: "#D8D2EC", true: "#5B33D6" }}
+                thumbColor="#FFFFFF"
+              />
             </View>
-            <Switch
-              value={!chatMuted}
-              onValueChange={toggleChatNotifications}
-              disabled={prefBusy}
-              trackColor={{ false: "#D8D2EC", true: "#5B33D6" }}
-              thumbColor="#FFFFFF"
-            />
+
+            <View style={[styles.rowItem, styles.rowDivider]}>
+              <IconBadge bg="#FEF3C7">
+                <ShieldAlert size={18} color="#B45309" />
+              </IconBadge>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.rowTitle}>Safety & visit alerts</Text>
+                <Text style={styles.rowSub}>Medicines, urgent alerts, visits</Text>
+              </View>
+              <View style={[styles.statusPill, { backgroundColor: "#EAE4FF", borderColor: "#D5C8FF" }]}>
+                <Lock size={12} color="#4520B8" strokeWidth={2.4} />
+                <Text style={[styles.statusPillText, { color: "#4520B8" }]}>Always on</Text>
+              </View>
+            </View>
           </View>
+        </View>
 
-          <View style={[styles.rowItem, styles.rowDivider]}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.rowTitle}>Medicines, urgent alerts, visits</Text>
-              <Text style={styles.rowSub}>Always on for safety</Text>
+        {/* 4. QUICK ACCESS: REPORTS & STORE */}
+        {(shares.reports || onOpenStore) ? (
+          <View style={styles.sectionWrap}>
+            <Text style={styles.sectionHeader}>HEALTH & STORE</Text>
+            <View style={styles.card}>
+              {shares.reports ? (
+                <TouchableOpacity onPress={onOpenReports} activeOpacity={0.75} style={styles.linkRow}>
+                  <IconBadge bg="#E8F1FF">
+                    <FileText size={18} color="#1D4ED8" />
+                  </IconBadge>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.rowTitle}>Visit reports</Text>
+                    <Text style={styles.rowSub}>View completed reports and PDFs</Text>
+                  </View>
+                  <ChevronRight size={18} color={theme.colors.textSecondary} />
+                </TouchableOpacity>
+              ) : null}
+
+              {onOpenStore ? (
+                <TouchableOpacity
+                  onPress={onOpenStore}
+                  activeOpacity={0.75}
+                  style={[styles.linkRow, shares.reports ? styles.rowDivider : null]}
+                >
+                  <IconBadge bg="#F0ECFF">
+                    <ShoppingBag size={18} color="#4520B8" />
+                  </IconBadge>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.rowTitle}>Store</Text>
+                    <Text style={styles.rowSub}>Shop home care items & view orders</Text>
+                  </View>
+                  <ChevronRight size={18} color={theme.colors.textSecondary} />
+                </TouchableOpacity>
+              ) : null}
             </View>
-            <View style={[styles.pill, { backgroundColor: "#EAE4FF" }]}>
-              <Text style={[styles.pillText, { color: "#4520B8" }]}>Always on</Text>
-            </View>
+          </View>
+        ) : null}
+
+        {/* 5. HELP & PRIVACY */}
+        <View style={styles.sectionWrap}>
+          <Text style={styles.sectionHeader}>HELP & PRIVACY</Text>
+          <View style={styles.card}>
+            <TouchableOpacity onPress={() => setPrivacyOpen(true)} activeOpacity={0.75} style={styles.linkRow}>
+              <IconBadge bg="#E6F4EC">
+                <Shield size={18} color="#1B6E3C" />
+              </IconBadge>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>Privacy & data use</Text>
+                <Text style={styles.rowSub}>What you can see, policy & terms</Text>
+              </View>
+              <ChevronRight size={18} color={theme.colors.textSecondary} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => setEmergencyOpen(true)}
+              activeOpacity={0.75}
+              style={[styles.linkRow, styles.rowDivider]}
+            >
+              <IconBadge bg="#FCEAEA">
+                <PhoneCall size={18} color="#B42332" />
+              </IconBadge>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>Emergency contact</Text>
+                <Text style={styles.rowSub}>Call 112 or {firstName} quickly</Text>
+              </View>
+              <ChevronRight size={18} color={theme.colors.textSecondary} />
+            </TouchableOpacity>
+
+            {onOpenAdminChat ? (
+              <TouchableOpacity
+                onPress={onOpenAdminChat}
+                activeOpacity={0.75}
+                style={[styles.linkRow, styles.rowDivider]}
+              >
+                <IconBadge bg="#E8F1FF">
+                  <Headphones size={18} color="#1D4ED8" />
+                </IconBadge>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.rowTitle}>Contact admin & help</Text>
+                  <Text style={styles.rowSub}>Ask for support or access help</Text>
+                </View>
+                <ChevronRight size={18} color={theme.colors.textSecondary} />
+              </TouchableOpacity>
+            ) : null}
           </View>
         </View>
 
-        {/* 4 & 5 & 6. HELP, PRIVACY, EMERGENCY, REPORTS & STORE */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Help and privacy</Text>
-
-          <TouchableOpacity onPress={() => setPrivacyOpen(true)} style={styles.linkRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>Privacy</Text>
-              <Text style={styles.rowSub}>What you can see and how data is used</Text>
-            </View>
-            <ChevronRight size={18} color={theme.colors.textSecondary} />
-          </TouchableOpacity>
-
-          <TouchableOpacity onPress={() => setEmergencyOpen(true)} style={[styles.linkRow, styles.rowDivider]}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>Emergency contact</Text>
-              <Text style={styles.rowSub}>Who is told in a serious event</Text>
-            </View>
-            <ChevronRight size={18} color={theme.colors.textSecondary} />
-          </TouchableOpacity>
-
-          {onOpenAdminChat ? (
-            <TouchableOpacity onPress={onOpenAdminChat} style={[styles.linkRow, styles.rowDivider]}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.rowTitle}>Contact admin</Text>
-                <Text style={styles.rowSub}>Ask for help or access</Text>
-              </View>
+        {/* 6. ACCOUNT */}
+        <View style={styles.sectionWrap}>
+          <Text style={styles.sectionHeader}>ACCOUNT</Text>
+          <View style={styles.card}>
+            <TouchableOpacity onPress={() => setPwOpen(true)} activeOpacity={0.75} style={styles.linkRow}>
+              <IconBadge bg="#F3F0FF">
+                <KeyRound size={18} color="#4520B8" />
+              </IconBadge>
+              <Text style={[styles.rowTitle, { flex: 1 }]}>Change password</Text>
               <ChevronRight size={18} color={theme.colors.textSecondary} />
             </TouchableOpacity>
-          ) : null}
 
-          {shares.reports ? (
-            <TouchableOpacity onPress={onOpenReports} style={[styles.linkRow, styles.rowDivider]}>
+            <TouchableOpacity
+              onPress={() => setConfirmLeave(true)}
+              activeOpacity={0.75}
+              style={[styles.linkRow, styles.rowDivider]}
+            >
+              <IconBadge bg="#FCEAEA">
+                <UserMinus size={18} color="#B42332" />
+              </IconBadge>
               <View style={{ flex: 1 }}>
-                <Text style={styles.rowTitle}>Visit reports</Text>
-                <Text style={styles.rowSub}>View completed reports and PDFs</Text>
+                <Text style={[styles.rowTitle, { color: "#B42332" }]}>Leave this care circle</Text>
+                <Text style={styles.rowSub}>{firstName} will be notified</Text>
               </View>
-              <ChevronRight size={18} color={theme.colors.textSecondary} />
+              <ChevronRight size={18} color="#B42332" />
             </TouchableOpacity>
-          ) : null}
 
-          {onOpenStore ? (
-            <TouchableOpacity onPress={onOpenStore} style={[styles.linkRow, styles.rowDivider]}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.rowTitle}>Store</Text>
-                <Text style={styles.rowSub}>Shop home care items and view orders</Text>
-              </View>
-              <ChevronRight size={18} color={theme.colors.textSecondary} />
+            <TouchableOpacity
+              onPress={() => setConfirmLogout(true)}
+              activeOpacity={0.75}
+              style={[styles.linkRow, styles.rowDivider]}
+            >
+              <IconBadge bg="#FCEAEA">
+                <LogOut size={18} color="#B42332" />
+              </IconBadge>
+              <Text style={[styles.rowTitle, { color: "#B42332", flex: 1 }]}>Log out</Text>
+              <ChevronRight size={18} color="#B42332" />
             </TouchableOpacity>
-          ) : null}
+          </View>
         </View>
 
-        {/* 7. ACCOUNT */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Account</Text>
-
-          <TouchableOpacity onPress={() => setPwOpen(true)} style={styles.linkRow}>
-            <Text style={[styles.rowTitle, { flex: 1 }]}>Change password</Text>
-            <ChevronRight size={18} color={theme.colors.textSecondary} />
-          </TouchableOpacity>
-
-          <TouchableOpacity onPress={() => setConfirmLeave(true)} style={[styles.linkRow, styles.rowDivider]}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.rowTitle, { color: "#B42332" }]}>Leave this care circle</Text>
-              <Text style={styles.rowSub}>{firstName} will be told</Text>
-            </View>
-            <ChevronRight size={18} color="#B42332" />
-          </TouchableOpacity>
-
-          <TouchableOpacity onPress={() => setConfirmLogout(true)} style={[styles.linkRow, styles.rowDivider]}>
-            <Text style={[styles.rowTitle, { color: "#B42332", flex: 1 }]}>Log out</Text>
-            <ChevronRight size={18} color="#B42332" />
-          </TouchableOpacity>
-        </View>
-
-        {/* 8. APP VERSION */}
+        {/* 7. APP VERSION */}
         <Text style={styles.versionText}>VivoQuest · Version 1.0</Text>
       </ScrollView>
 
@@ -384,7 +542,7 @@ export default function FamilyMoreScreen({
               </TouchableOpacity>
             </View>
             <Text style={styles.dialogBody}>
-              • <Text style={{ fontWeight: "700" }}>What you can see:</Text> Only the categories {firstName} has enabled above, plus urgent alerts and your shared Care Circle Chat.
+              • <Text style={{ fontWeight: "700" }}>What you can see:</Text> Only the categories {firstName} has enabled, plus urgent alerts and your shared Care Circle Chat.
             </Text>
             <Text style={styles.dialogBody}>
               • <Text style={{ fontWeight: "700" }}>How your data is used:</Text> Your name and relation are shown to the Care Circle. Your email, phone, and payment details are never shared with other members.
@@ -503,6 +661,9 @@ export default function FamilyMoreScreen({
 
 const styles = StyleSheet.create({
   toastBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
     backgroundColor: theme.colors.successBg,
     borderColor: theme.colors.successBorder,
     borderWidth: 1,
@@ -520,14 +681,31 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: theme.colors.border,
     padding: 16,
+    gap: 14,
+    shadowColor: "#1E1636",
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 2,
+  },
+  profileTopRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 14,
   },
+  avatarRing: {
+    width: 62,
+    height: 62,
+    borderRadius: 31,
+    borderWidth: 2,
+    borderColor: "#D5C8FF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   avatarCircle: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
     backgroundColor: "#4520B8",
     alignItems: "center",
     justifyContent: "center",
@@ -538,52 +716,113 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
   },
   profileName: {
-    fontSize: 19,
+    fontSize: 20,
     fontWeight: "800",
     color: theme.colors.textPrimary,
   },
-  profileSub: {
-    fontSize: 14.5,
-    color: theme.colors.textSecondary,
-    marginTop: 2,
+  profileRolePill: {
+    alignSelf: "flex-start",
+    backgroundColor: "#F0ECFF",
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+    marginTop: 5,
   },
-  profileRole: {
-    fontSize: 14,
-    color: theme.colors.textSecondary,
-    marginTop: 1,
+  profileRolePillText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#4520B8",
+  },
+  linkedBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    backgroundColor: "#F6F3FF",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#E5DDFF",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  linkedIconWrap: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: "#E9E2FF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  linkedLabel: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#6D42E8",
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+  },
+  linkedName: {
+    fontSize: 15,
+    fontWeight: "800",
+    color: theme.colors.textPrimary,
+  },
+  shareCountPill: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: "#DDD3FF",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  shareCountText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: "#4520B8",
+  },
+  sectionWrap: {
+    gap: 8,
+  },
+  sectionHeader: {
+    fontSize: 12.5,
+    fontWeight: "800",
+    color: "#6D42E8",
+    letterSpacing: 0.7,
+    paddingHorizontal: 4,
   },
   card: {
     backgroundColor: "#FFFFFF",
     borderRadius: 20,
     borderWidth: 1,
     borderColor: theme.colors.border,
-    padding: 16,
-    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+    shadowColor: "#1E1636",
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
-  cardTitle: {
-    fontSize: 17,
-    fontWeight: "800",
-    color: theme.colors.textPrimary,
-    marginBottom: 4,
+  iconBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
   },
   rowItem: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
     gap: 12,
-    paddingVertical: 10,
+    paddingVertical: 12,
   },
   linkRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
     gap: 12,
     paddingVertical: 12,
-    minHeight: 48,
+    minHeight: 54,
   },
   rowDivider: {
     borderTopWidth: 1,
-    borderTopColor: "#EFEBF8",
+    borderTopColor: "#F0ECF8",
   },
   rowTitle: {
     fontSize: 15,
@@ -591,27 +830,41 @@ const styles = StyleSheet.create({
     color: theme.colors.textPrimary,
   },
   rowSub: {
-    fontSize: 14,
+    fontSize: 13.5,
     color: theme.colors.textSecondary,
-    marginTop: 2,
+    marginTop: 1,
   },
-  pill: {
-    paddingHorizontal: 12,
+  statusPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 999,
+    borderWidth: 1,
   },
-  pillText: {
-    fontSize: 14,
+  statusPillText: {
+    fontSize: 12.5,
     fontWeight: "700",
   },
+  cardFooterNote: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    borderTopWidth: 1,
+    borderTopColor: "#F0ECF8",
+    paddingVertical: 10,
+    paddingHorizontal: 2,
+  },
   footnote: {
-    fontSize: 14,
+    fontSize: 13,
     color: theme.colors.textSecondary,
-    marginTop: 4,
+    flex: 1,
   },
   versionText: {
     textAlign: "center",
-    fontSize: 14,
+    fontSize: 13.5,
+    fontWeight: "600",
     color: theme.colors.textSecondary,
     marginTop: 4,
   },

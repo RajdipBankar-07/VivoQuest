@@ -5035,6 +5035,22 @@ def _resolve_care_circle_chat_access(
     raise HTTPException(status_code=403, detail="Only Care Circle members can access messages")
 
 
+def _build_nurse_public_profile(db: Session, nurse_user: User) -> dict:
+    """Public, non-sensitive Care Circle profile fields for a nurse (no phone/email/home_address)."""
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse_user.id).first()
+    if not prof:
+        return {}
+    return {
+        "city": (prof.city or "").strip(),
+        "gender": (prof.gender or "").strip().capitalize(),
+        "skills": list(prof.skills or []),
+        "languages": list(prof.languages or []),
+        "service_zones": list(prof.service_zones or []),
+        "staff_type": (prof.staff_type or "nursing").strip(),
+        "verified": (prof.id_verification_status or "").upper() == "VERIFIED",
+    }
+
+
 def _build_care_circle_members(
     db: Session,
     patient: Patient,
@@ -5042,14 +5058,58 @@ def _build_care_circle_members(
     assigned_nurse: User | None,
     active_cover_nurse: User | None = None,
 ) -> list[dict]:
-    """Return Care Circle members (names + roles + relation only; never email or phone)."""
+    """Return Care Circle members with non-private profile details (never email or phone)."""
     members: list[dict] = []
     if pat_user:
-        members.append({"id": pat_user.id, "full_name": pat_user.full_name, "role": "patient"})
+        pat_age: int | None = None
+        pat_gender = ""
+        pat_condition = ""
+        try:
+            care_pat = care_client.get_patient(patient.care_patient_id)
+            raw_g = str(care_pat.get("gender") or "").strip()
+            if raw_g:
+                pat_gender = raw_g.capitalize()
+            yob = care_pat.get("year_of_birth")
+            if yob is not None and str(yob).strip().isdigit():
+                calc = datetime.now(CLINIC_TZ).year - int(str(yob).strip())
+                if 0 < calc < 130:
+                    pat_age = calc
+        except httpx.HTTPError:
+            pass
+        try:
+            t_ids = json.loads(patient.template_ids_json or "[]")
+            if isinstance(t_ids, list) and t_ids:
+                tmpl = db.query(CareTemplate).filter(CareTemplate.id == int(t_ids[0])).first()
+                if tmpl and tmpl.name:
+                    pat_condition = tmpl.name.strip()
+        except (ValueError, TypeError, json.JSONDecodeError):
+            pass
+        members.append({
+            "id": pat_user.id,
+            "full_name": pat_user.full_name,
+            "role": "patient",
+            "profile": {
+                "age": pat_age,
+                "gender": pat_gender,
+                "city": (patient.city or "").strip(),
+                "condition": pat_condition,
+                "service_zone": (patient.service_zone or "").strip(),
+            },
+        })
     if assigned_nurse:
-        members.append({"id": assigned_nurse.id, "full_name": assigned_nurse.full_name, "role": "nurse"})
+        members.append({
+            "id": assigned_nurse.id,
+            "full_name": assigned_nurse.full_name,
+            "role": "nurse",
+            "profile": _build_nurse_public_profile(db, assigned_nurse),
+        })
     if active_cover_nurse and (not assigned_nurse or active_cover_nurse.id != assigned_nurse.id):
-        members.append({"id": active_cover_nurse.id, "full_name": f"{active_cover_nurse.full_name} (Cover)", "role": "nurse"})
+        members.append({
+            "id": active_cover_nurse.id,
+            "full_name": f"{active_cover_nurse.full_name} (Cover)",
+            "role": "nurse",
+            "profile": _build_nurse_public_profile(db, active_cover_nurse),
+        })
     fam_rows = (
         db.query(FamilyConsent, User)
         .join(User, FamilyConsent.family_user_id == User.id)
@@ -5062,11 +5122,18 @@ def _build_care_circle_members(
         .all()
     )
     for c, u in fam_rows:
+        j_dt = c.chat_joined_at or c.created_at
         members.append({
             "id": u.id,
             "full_name": u.full_name,
             "role": "family",
             "relation": getattr(c, "relation", "Other") or "Other",
+            "profile": {
+                "relation": getattr(c, "relation", "Other") or "Other",
+                "is_emergency_contact": bool(getattr(c, "is_emergency_contact", False)),
+                "is_legal_guardian": bool(getattr(c, "is_legal_guardian", False)),
+                "joined_at": j_dt.isoformat() if j_dt else None,
+            },
         })
     return members
 

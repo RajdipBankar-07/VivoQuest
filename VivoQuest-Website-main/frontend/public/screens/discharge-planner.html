@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<script src="../assets/react.production.min.js"></script>
+<script src="../assets/react-dom.production.min.js"></script>
+
+<meta charset="utf-8">
+<title>VivoQuest Discharge planner</title>
+<script src="../assets/941b1661-351b-4081-985a-7b8bf6450b35.js"></script><script src="../assets/8ece5b2a-508e-43d8-a638-ecccd38dd8c8.js"></script>
+<script id="vq-auth-guard">(function(){if(window.top===window){try{var s=localStorage.getItem("vq_session")||sessionStorage.getItem("vq_session");if(!s&&window.location.pathname.indexOf("landing")===-1){window.location.replace("/signin");}}catch(e){}}})();</script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Poppins:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,600&display=swap" rel="stylesheet">
+
+<style>
+*{box-sizing:border-box}body{margin:0;background:#F7F5FF;font-family:'Manrope','Poppins',system-ui,sans-serif;color:#17143A}
+button,input,textarea{font:inherit;color:inherit}button{cursor:pointer;border:0;background:none;padding:0;text-align:left}
+:focus-visible{outline:3px solid #6D42E8;outline-offset:2px}
+.ic{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.app{display:flex;width:100%;height:1000px;background:#F7F5FF}
+.side{width:280px;flex:none;background:#fff;border-right:1px solid #E6E2F0;padding:20px 16px;display:flex;flex-direction:column;gap:20px}
+.nav{display:flex;flex-direction:column;gap:4px;flex:1}
+.navb{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 14px;border-radius:14px;font-weight:700;font-size:15px;color:#4B5565}
+.navb:hover{background:#F7F5FF}.navb.on{background:#EAE4FF;color:#4520B8}
+.cnt{margin-left:auto;background:#B42332;color:#fff;border-radius:99px;font-size:12px;padding:2px 8px}
+.main{flex:1;min-width:0;overflow:auto;padding:32px 40px}
+.top{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:24px;gap:16px}
+.h1{margin:0;font-size:32px;font-weight:800;letter-spacing:-.02em}.eyebrow{font-size:12px;font-weight:800;letter-spacing:.08em;color:#4520B8}
+.sub{color:#667085}.row{display:flex;align-items:center;gap:12px}.col{display:flex;flex-direction:column;gap:12px}
+.grid{display:grid;gap:20px}.g4{grid-template-columns:repeat(4,1fr)}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:1.4fr 1fr}
+.card{background:#fff;border-radius:20px;padding:24px;box-shadow:0 1px 2px rgba(23,20,58,.05),0 10px 28px rgba(69,32,184,.07)}
+.card h2{margin:0 0 14px;font-size:18px;font-weight:800}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 22px;border-radius:14px;font-weight:700;font-size:15px;background:#4520B8;color:#fff}
+.btn:hover{background:#3A1A9C}.btn.g{background:#fff;color:#17143A;box-shadow:inset 0 0 0 1.5px #E6E2F0}.btn.s{background:#EAE4FF;color:#4520B8}.btn.d{background:#B42332}
+.item{display:flex;align-items:center;gap:14px;width:100%;padding:14px 16px;border-radius:14px;box-shadow:inset 0 0 0 1.5px #E6E2F0;background:#fff;font-weight:700}
+.item:hover{box-shadow:inset 0 0 0 1.5px #6D42E8}.item.on{background:#EAE4FF;box-shadow:inset 0 0 0 2px #4520B8;color:#4520B8}
+.chk{width:26px;height:26px;border-radius:8px;border:2px solid #C9C3DD;display:flex;align-items:center;justify-content:center;color:#fff;flex:none}.on .chk{background:#18845B;border-color:#18845B}
+.avatar{width:42px;height:42px;border-radius:99px;background:#EAE4FF;color:#4520B8;font-weight:800;display:flex;align-items:center;justify-content:center;flex:none}
+.pill{display:inline-block;padding:4px 10px;border-radius:99px;font-size:12px;font-weight:800;background:#EAE4FF;color:#4520B8}.pill.bad{background:#FBE4E7;color:#B42332}.pill.warn{background:#FDEFD6;color:#A96513}.pill.ok{background:#DDF3EA;color:#18845B}
+.switch{width:52px;height:30px;border-radius:99px;background:#C9C3DD;position:relative;flex:none}.switch i{position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:99px;background:#fff;transition:left .15s}.switch.on{background:#4520B8}.switch.on i{left:25px}
+.input{width:100%;min-height:52px;border-radius:14px;border:1.5px solid #E6E2F0;background:#fff;padding:12px 16px;font-size:15px;font-weight:600}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#17143A;color:#fff;padding:14px 22px;border-radius:14px;font-weight:700;z-index:20}
+.dlgbg{position:fixed;inset:0;background:rgba(23,20,58,.45);display:flex;align-items:center;justify-content:center;z-index:10}.dlg{background:#fff;border-radius:22px;padding:28px;width:440px}
+.rowline{display:flex;align-items:center;gap:14px;padding:14px 0;border-bottom:1px solid #E6E2F0}.rowline:last-child{border:0}
+.bar{display:flex;align-items:flex-end;gap:14px;height:170px}.bar>div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:8px;height:100%;font-size:12px;font-weight:700;color:#667085}.bar i{display:block;width:100%;border-radius:10px 10px 4px 4px;background:#6D42E8}.bar i.lt{background:#EAE4FF}
+.prog{height:10px;border-radius:99px;background:#EAE4FF;overflow:hidden}.prog i{display:block;height:100%;background:#4520B8;border-radius:99px}
+.top2{display:flex;justify-content:space-between;align-items:center;padding:16px 40px;background:#fff;border-bottom:1px solid #E6E2F0}
+.pg{height:1000px;display:flex;flex-direction:column;background:#F7F5FF}.pg .main{flex:1}
+.warnbox{display:flex;gap:12px;align-items:center;padding:14px 18px;border-radius:14px;background:#FDEFD6;color:#7A4A0B;font-weight:700;font-size:14px}
+
+:lang(mr),[lang="mr"],.mr,[data-lang="mr"]{font-family:'Poppins',sans-serif!important}
+:lang(en),[lang="en"],.en{font-family:'Manrope',system-ui,sans-serif!important}
+:lang(mr),[lang="mr"],.mr,[data-lang="mr"]{font-family:'Poppins',sans-serif!important}</style>
+</helmet>
+<div class="pg"><header class="top2"><div class="row">
+<button class="vq-back-btn" title="Go back to previous page" type="button" style="margin-right:8px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg><span>Back</span></button>
+<div style="width:44px;height:44px;border-radius:14px;background:#4520B8;color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 18px rgba(69,32,184,.3)"><svg class="ic" sc-camel-view-box="0 0 24 24" style="width:28px;height:28px"><path d="M3.5 11 12 3.5 20.5 11V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19z"></path><path d="M12 17.2c-2.4-1.6-3.6-2.8-3.6-4.2a1.9 1.9 0 0 1 3.6-.8 1.9 1.9 0 0 1 3.6.8c0 1.4-1.2 2.6-3.6 4.2z" fill="#fff" stroke="none"></path></svg></div><div><div style="font-size:20px;font-weight:800">VivoQuest</div><div class="sub" style="font-size:12px;font-weight:700">Discharge planner portal</div></div></div><span class="pill">Sample data</span></header>
+<main class="main"><div class="top"><div><div class="eyebrow">TRANSITION OF CARE</div><h1 class="h1">From discharge summary to home care plan</h1><div class="sub">One upload sets up nursing, equipment, nutrition and support.</div></div><div class="row"><button class="btn s" onclick="{{ a.dl }}">Download discharge summary (PDF)</button><span class="pill {{ st.cls }}">{{ st.label }}</span></div></div>
+<div class="warnbox" style="margin-bottom:20px"><svg class="ic" sc-camel-view-box="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"></path></svg>Every item stays a draft until a remote nurse approves it. Reminders, scheduling and orders run on fixed rules, not AI guesses.</div>
+<div class="grid g3"><div class="card"><h2>Discharge summary</h2><div class="item on" style="margin-bottom:14px"><svg class="ic" sc-camel-view-box="0 0 24 24"><path d="M7 3h7l5 5v13H7zM14 3v5h5"></path></svg><div><div>Discharge_Kamal_Deshmukh.pdf</div><div class="sub" style="font-size:12px;font-weight:600">Read by the Discharge Synthesizer</div></div></div><div class="col" style="gap:8px;font-size:14px"><div><b>Patient</b> Kamal Deshmukh, 72, M</div><div><b>Admission</b> Heart failure with a slow-healing foot wound</div><div><b>Discharged</b> 19 Oct, to home in Pune</div><div><b>Caregiver</b> Rahul Deshmukh (son)</div></div><div style="margin-top:20px"><button class="btn" style="width:100%" onclick="{{ a.next }}">{{ btn }}</button></div></div>
+<div class="card"><h2>Home care blueprint</h2><sc-for list="{{ blocks }}" as="b"><div class="rowline" style="align-items:flex-start"><div class="avatar">{{ b.i }}</div><div style="flex:1"><div style="font-weight:800">{{ b.n }}</div><div class="sub" style="font-size:13px">{{ b.a }}</div><div style="font-size:14px;margin-top:4px">{{ b.d }}</div></div><span class="pill {{ st.cls }}">{{ st.short }}</span></div></sc-for></div></div></main><sc-if value="{{ toast }}" hint-placeholder-val="{{ false }}"><div role="status" style="position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#17143A;color:#fff;padding:14px 22px;border-radius:14px;font-weight:700;z-index:20">{{ toast }}</div></sc-if></div>
+<script type="text/x-dc" data-dc-script="" data-props="{&quot;$preview&quot;:{&quot;width&quot;:1440,&quot;height&quot;:1000}}">
+const ST=[{label:'Draft',short:'Draft',cls:'warn',btn:'Send to remote nurse'},{label:'Waiting for nurse approval',short:'Pending',cls:'',btn:'Record nurse approval (demo)'},{label:'Approved and live',short:'Approved',cls:'ok',btn:'Start over'}];
+const B=[{i:'Rx',n:'Medicines',a:'Discharge Synthesizer',d:'4 medicines found. Reminders set for morning and evening.'},{i:'Cal',n:'Follow-ups and visits',a:'Care Logistics Coordinator',d:'Cardiology within 72 hours. Nurse visit tomorrow 10:00. Rahul covers Thursday.'},{i:'Eq',n:'Equipment and nutrition',a:'Supply Chain Specialist',d:'Oxygen concentrator ordered. Low-salt meals, 7 days.'},{i:'Sup',n:'Support needs',a:'Resource and Support Agent',d:'Medicaid enrolment advisor suggested. Caregiver check-in in week 1.'}];
+class Component extends DCLogic {
+  state={s:0,toast:''};say=(m)=>{this.setState({toast:m});clearTimeout(this._t);this._t=setTimeout(()=>this.setState({toast:''}),2800);};
+  renderVals(){const s=this.state.s;return {toast:this.state.toast,st:ST[s],btn:ST[s].btn,blocks:B,a:{dl:()=>VQApp.run((m)=>this.say(m),'discharge','pdf',{}),next:()=>this.setState({s:(s+1)%3})}};}
+}
+</script>
+
+
+</x-dc>
+<script>
+window.addEventListener('click', function(e) {
+  const target = e.target.closest('a, button');
+  if (!target) return;
+  const href = target.getAttribute('href');
+  const txt = (target.textContent || '').trim();
+  if (href === '/signin' || href === '#auth' || txt === 'Sign in' || txt === 'साइन इन') {
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: 'NAVIGATE', path: '/signin' }, '*');
+    }
+  }
+  if (txt === 'Get started' || txt === 'सुरू करा') {
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: 'NAVIGATE', path: '/signin' }, '*');
+    }
+  }
+  if (href === '/patient' || txt === 'Patient or Family' || txt === 'रुग्ण किंवा कुटुंब') {
+    if (window.parent !== window) window.parent.postMessage({ type: 'NAVIGATE', path: '/patient' }, '*');
+  }
+}, true);
+</script>
+
+
+
+
+
+
+
+
+
+<!-- VivoQuest Resilient Sidebar & Back Controller -->
+
+
+
+<!-- VivoQuest Resilient Sidebar & Back Controller -->
+<script id="vq-sidebar-system-js">
+(function() {
+  function initSidebar() {
+    var isCol = false;
+    try { isCol = localStorage.getItem('vivoquest_sidebar_collapsed') === 'true'; } catch(e) {}
+    var aside = document.querySelector('aside.side, aside.side2, aside.av-side, aside');
+    if (aside && isCol) {
+      aside.classList.add('collapsed');
+      var chev = aside.querySelector('.vq-chevron-icon');
+      if (chev) chev.style.transform = 'rotate(180deg)';
+      var minBtn = aside.querySelector('.vq-minimize-btn');
+      if (minBtn) minBtn.title = 'Expand sidebar';
+    }
+  }
+
+  function goBack() {
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: 'NAVIGATE_BACK' }, '*');
+    }
+    if (window.history && window.history.length > 1) {
+      window.history.back();
+    } else {
+      if (window.parent !== window) {
+        window.parent.postMessage({ type: 'NAVIGATE', path: '/' }, '*');
+      } else {
+        window.location.href = '/';
+      }
+    }
+  }
+
+  document.addEventListener('click', function(e) {
+    var b = e.target.closest('.vq-back-btn, .vq-header-back-btn');
+    if (b) {
+      e.preventDefault();
+      e.stopPropagation();
+      goBack();
+      return;
+    }
+    var m = e.target.closest('.vq-minimize-btn');
+    if (m) {
+      e.preventDefault();
+      e.stopPropagation();
+      var aside = document.querySelector('aside.side, aside.side2, aside.av-side, aside');
+      if (aside) {
+        var willCol = !aside.classList.contains('collapsed');
+        if (willCol) {
+          aside.classList.add('collapsed');
+        } else {
+          aside.classList.remove('collapsed');
+        }
+        try { localStorage.setItem('vivoquest_sidebar_collapsed', willCol ? 'true' : 'false'); } catch(err) {}
+        var chev = aside.querySelector('.vq-chevron-icon');
+        if (chev) chev.style.transform = willCol ? 'rotate(180deg)' : 'rotate(0deg)';
+        m.title = willCol ? 'Expand sidebar' : 'Minimize sidebar';
+      }
+      return;
+    }
+  }, true);
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initSidebar);
+  } else {
+    initSidebar();
+  }
+})();
+</script>
+</body></html>

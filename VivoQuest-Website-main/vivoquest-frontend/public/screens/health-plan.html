@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<script src="../assets/react.production.min.js"></script>
+<script src="../assets/react-dom.production.min.js"></script>
+
+<meta charset="utf-8">
+<title>VivoQuest Health plan and ACO</title>
+<script src="../assets/a3bd3aa2-d04d-440e-97c6-23377f7be85e.js"></script><script src="../assets/f1bd834f-9a31-49c7-8a58-3f92305b796e.js"></script>
+<script id="vq-auth-guard">(function(){if(window.top===window){try{var s=localStorage.getItem("vq_session")||sessionStorage.getItem("vq_session");if(!s&&window.location.pathname.indexOf("landing")===-1){window.location.replace("/signin");}}catch(e){}}})();</script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Poppins:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,600&display=swap" rel="stylesheet">
+
+<style>
+*{box-sizing:border-box}body{margin:0;background:#F7F5FF;font-family:'Manrope','Poppins',system-ui,sans-serif;color:#17143A}
+button,input,textarea{font:inherit;color:inherit}button{cursor:pointer;border:0;background:none;padding:0;text-align:left}
+:focus-visible{outline:3px solid #6D42E8;outline-offset:2px}
+.ic{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.app{display:flex;width:100%;height:1000px;background:#F7F5FF}
+.side{width:280px;flex:none;background:#fff;border-right:1px solid #E6E2F0;padding:20px 16px;display:flex;flex-direction:column;gap:20px}
+.nav{display:flex;flex-direction:column;gap:4px;flex:1}
+.navb{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 14px;border-radius:14px;font-weight:700;font-size:15px;color:#4B5565}
+.navb:hover{background:#F7F5FF}.navb.on{background:#EAE4FF;color:#4520B8}
+.cnt{margin-left:auto;background:#B42332;color:#fff;border-radius:99px;font-size:12px;padding:2px 8px}
+.main{flex:1;min-width:0;overflow:auto;padding:32px 40px}
+.top{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:24px;gap:16px}
+.h1{margin:0;font-size:32px;font-weight:800;letter-spacing:-.02em}.eyebrow{font-size:12px;font-weight:800;letter-spacing:.08em;color:#4520B8}
+.sub{color:#667085}.row{display:flex;align-items:center;gap:12px}.col{display:flex;flex-direction:column;gap:12px}
+.grid{display:grid;gap:20px}.g4{grid-template-columns:repeat(4,1fr)}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:1.4fr 1fr}
+.card{background:#fff;border-radius:20px;padding:24px;box-shadow:0 1px 2px rgba(23,20,58,.05),0 10px 28px rgba(69,32,184,.07)}
+.card h2{margin:0 0 14px;font-size:18px;font-weight:800}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 22px;border-radius:14px;font-weight:700;font-size:15px;background:#4520B8;color:#fff}
+.btn:hover{background:#3A1A9C}.btn.g{background:#fff;color:#17143A;box-shadow:inset 0 0 0 1.5px #E6E2F0}.btn.s{background:#EAE4FF;color:#4520B8}.btn.d{background:#B42332}
+.item{display:flex;align-items:center;gap:14px;width:100%;padding:14px 16px;border-radius:14px;box-shadow:inset 0 0 0 1.5px #E6E2F0;background:#fff;font-weight:700}
+.item:hover{box-shadow:inset 0 0 0 1.5px #6D42E8}.item.on{background:#EAE4FF;box-shadow:inset 0 0 0 2px #4520B8;color:#4520B8}
+.chk{width:26px;height:26px;border-radius:8px;border:2px solid #C9C3DD;display:flex;align-items:center;justify-content:center;color:#fff;flex:none}.on .chk{background:#18845B;border-color:#18845B}
+.avatar{width:42px;height:42px;border-radius:99px;background:#EAE4FF;color:#4520B8;font-weight:800;display:flex;align-items:center;justify-content:center;flex:none}
+.pill{display:inline-block;padding:4px 10px;border-radius:99px;font-size:12px;font-weight:800;background:#EAE4FF;color:#4520B8}.pill.bad{background:#FBE4E7;color:#B42332}.pill.warn{background:#FDEFD6;color:#A96513}.pill.ok{background:#DDF3EA;color:#18845B}
+.switch{width:52px;height:30px;border-radius:99px;background:#C9C3DD;position:relative;flex:none}.switch i{position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:99px;background:#fff;transition:left .15s}.switch.on{background:#4520B8}.switch.on i{left:25px}
+.input{width:100%;min-height:52px;border-radius:14px;border:1.5px solid #E6E2F0;background:#fff;padding:12px 16px;font-size:15px;font-weight:600}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#17143A;color:#fff;padding:14px 22px;border-radius:14px;font-weight:700;z-index:20}
+.dlgbg{position:fixed;inset:0;background:rgba(23,20,58,.45);display:flex;align-items:center;justify-content:center;z-index:10}.dlg{background:#fff;border-radius:22px;padding:28px;width:440px}
+.rowline{display:flex;align-items:center;gap:14px;padding:14px 0;border-bottom:1px solid #E6E2F0}.rowline:last-child{border:0}
+.bar{display:flex;align-items:flex-end;gap:14px;height:170px}.bar>div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:8px;height:100%;font-size:12px;font-weight:700;color:#667085}.bar i{display:block;width:100%;border-radius:10px 10px 4px 4px;background:#6D42E8}.bar i.lt{background:#EAE4FF}
+.prog{height:10px;border-radius:99px;background:#EAE4FF;overflow:hidden}.prog i{display:block;height:100%;background:#4520B8;border-radius:99px}
+.top2{display:flex;justify-content:space-between;align-items:center;padding:16px 40px;background:#fff;border-bottom:1px solid #E6E2F0}
+.pg{height:1000px;display:flex;flex-direction:column;background:#F7F5FF}.pg .main{flex:1}
+.warnbox{display:flex;gap:12px;align-items:center;padding:14px 18px;border-radius:14px;background:#FDEFD6;color:#7A4A0B;font-weight:700;font-size:14px}
+
+:lang(mr),[lang="mr"],.mr,[data-lang="mr"]{font-family:'Poppins',sans-serif!important}
+:lang(en),[lang="en"],.en{font-family:'Manrope',system-ui,sans-serif!important}
+:lang(mr),[lang="mr"],.mr,[data-lang="mr"]{font-family:'Poppins',sans-serif!important}</style>
+</helmet>
+<div class="pg"><header class="top2"><div class="row">
+<button class="vq-back-btn" title="Go back to previous page" type="button" style="margin-right:8px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg><span>Back</span></button>
+<div style="width:44px;height:44px;border-radius:14px;background:#4520B8;color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 18px rgba(69,32,184,.3)"><svg class="ic" sc-camel-view-box="0 0 24 24" style="width:28px;height:28px"><path d="M3.5 11 12 3.5 20.5 11V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19z"></path><path d="M12 17.2c-2.4-1.6-3.6-2.8-3.6-4.2a1.9 1.9 0 0 1 3.6-.8 1.9 1.9 0 0 1 3.6.8c0 1.4-1.2 2.6-3.6 4.2z" fill="#fff" stroke="none"></path></svg></div><div><div style="font-size:20px;font-weight:800">VivoQuest</div><div class="sub" style="font-size:12px;font-weight:700">Health plan and ACO workspace</div></div></div><span class="pill">Sample data</span></header>
+<main class="main"><div class="top"><div><div class="eyebrow">MEDICARE ADVANTAGE · MANAGED MEDICAID · ACO</div><h1 class="h1">Readmissions and care gaps</h1><div class="sub">Proof that home recovery is lowering cost and lifting quality scores.</div></div><div class="row"><sc-for list="{{ ranges }}" as="g"><button class="item {{ g.cls }}" style="width:auto;padding:8px 16px" onclick="{{ g.tap }}">{{ g.label }}</button></sc-for><button class="btn s" style="min-height:40px;padding:0 16px" onclick="{{ dlp }}">Download PDF report</button><button class="btn s" style="min-height:40px;padding:0 16px" onclick="{{ dlx }}">Download Excel report</button></div></div>
+<div class="grid g4" style="margin-bottom:20px"><div class="card"><div class="eyebrow sub">READMISSIONS AVOIDED</div><div style="font-size:34px;font-weight:800">{{ k.avoid }}</div><div class="sub" style="font-size:13px">vs. matched baseline</div></div><div class="card"><div class="eyebrow sub">COST AVOIDED</div><div style="font-size:34px;font-weight:800;color:#18845B">{{ k.save }}</div><div class="sub" style="font-size:13px">at $16.3K per readmission</div></div><div class="card"><div class="eyebrow sub">OPEN CARE GAPS CLOSED</div><div style="font-size:34px;font-weight:800">{{ k.gaps }}%</div><div class="sub" style="font-size:13px">target 80–90%</div></div><div class="card"><div class="eyebrow sub">MEMBERS RECOVERING AT HOME</div><div style="font-size:34px;font-weight:800">{{ k.mem }}</div><div class="sub" style="font-size:13px">after discharge</div></div></div>
+<div class="grid g3" style="margin-bottom:20px"><div class="card"><h2>30-day readmission rate</h2><div class="bar"><sc-for list="{{ bars }}" as="b"><div><span>{{ b.v }}%</span><i class="{{ b.cls }}" style="height:{{ b.h }}%"></i><span>{{ b.m }}</span></div></sc-for></div><div class="row sub" style="margin-top:14px;font-size:13px"><i style="width:12px;height:12px;border-radius:4px;background:#EAE4FF"></i>Before VivoQuest<i style="width:12px;height:12px;border-radius:4px;background:#6D42E8;margin-left:12px"></i>With VivoQuest</div></div>
+<div class="card"><h2>Care gaps closed</h2><div class="col" style="gap:18px"><sc-for list="{{ gaps }}" as="p"><div><div class="row" style="justify-content:space-between;font-weight:700;font-size:14px;margin-bottom:6px"><span>{{ p.n }}</span><span>{{ p.v }}%</span></div><div class="prog"><i style="width:{{ p.v }}%"></i></div></div></sc-for></div></div></div>
+<div class="grid g2"><div class="card"><h2>How value is shared</h2><sc-for list="{{ rev }}" as="r"><div class="rowline"><div><div style="font-weight:800">{{ r.n }}</div><div class="sub" style="font-size:13px">{{ r.d }}</div></div><span class="pill" style="margin-left:auto">{{ r.t }}</span></div></sc-for></div>
+<div class="card"><h2>Members needing attention</h2><sc-for list="{{ mem }}" as="m"><div class="rowline"><div class="avatar">{{ m.i }}</div><div><div style="font-weight:800">{{ m.n }}</div><div class="sub" style="font-size:13px">{{ m.d }}</div></div><span class="pill {{ m.c }}" style="margin-left:auto">{{ m.t }}</span></div></sc-for></div></div></main><sc-if value="{{ toast }}" hint-placeholder-val="{{ false }}"><div role="status" style="position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#17143A;color:#fff;padding:14px 22px;border-radius:14px;font-weight:700;z-index:20">{{ toast }}</div></sc-if></div>
+<script type="text/x-dc" data-dc-script="" data-props="{&quot;$preview&quot;:{&quot;width&quot;:1440,&quot;height&quot;:1000}}">
+const R={'30':{avoid:'38',save:'$619K',gaps:86,mem:'412',v:[18,17,15,13,12,11]},'60':{avoid:'71',save:'$1.16M',gaps:84,mem:'655',v:[18,16,14,12,11,10]},'90':{avoid:'109',save:'$1.78M',gaps:82,mem:'903',v:[19,16,14,12,10,9]}};
+const M=['May','Jun','Jul','Aug','Sep','Oct'];
+class Component extends DCLogic {
+  state={r:'30',toast:''};say=(m)=>{this.setState({toast:m});clearTimeout(this._t);this._t=setTimeout(()=>this.setState({toast:''}),2800);};
+  renderVals(){const r=this.state.r;const D=R[r];
+    return {toast:this.state.toast,dlp:()=>VQApp.run((m)=>this.say(m),'outcomes','pdf',{periodSlug:'Last-'+r+'-days'}),dlx:()=>VQApp.run((m)=>this.say(m),'outcomes','xlsx',{periodSlug:'Last-'+r+'-days'}),k:D,ranges:[['30','30 days'],['60','60 days'],['90','90 days']].map(([k,l])=>({label:l,cls:r===k?'on':'',tap:()=>this.setState({r:k})})),
+      bars:D.v.map((v,i)=>({v,m:M[i],h:v*4.5,cls:i<2?'lt':''})),
+      gaps:[{n:'Annual wellness exams',v:D.gaps+4},{n:'Medication refills',v:D.gaps+7},{n:'Lab and diagnostic tests',v:D.gaps-3},{n:'Post-discharge follow-ups',v:D.gaps+1}],
+      rev:[{n:'Per-member-per-month fee',d:'Platform and AI triage for enrolled members',t:'PMPM'},{n:'Care delivery visits',d:'Nurse, therapy and lab draws billed per visit',t:'Fee-for-service'},{n:'Shared bonus',d:'Share of quality and readmission savings',t:'Value-based'},{n:'Marketplace commission',d:'Equipment and nutrition orders',t:'Take rate'}],
+      mem:[{i:'KD',n:'Kamal Deshmukh',d:'Cardiology follow-up due in 2 days',t:'Due soon',c:'warn'},{i:'SP',n:'Sunita Patil',d:'Two missed medicine reminders',t:'At risk',c:'bad'},{i:'RJ',n:'Ramesh Jadhav',d:'Wellness exam overdue',t:'Open gap',c:''}]};}
+}
+</script>
+
+
+</x-dc>
+<script>
+window.addEventListener('click', function(e) {
+  const target = e.target.closest('a, button');
+  if (!target) return;
+  const href = target.getAttribute('href');
+  const txt = (target.textContent || '').trim();
+  if (href === '/signin' || href === '#auth' || txt === 'Sign in' || txt === 'साइन इन') {
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: 'NAVIGATE', path: '/signin' }, '*');
+    }
+  }
+  if (txt === 'Get started' || txt === 'सुरू करा') {
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: 'NAVIGATE', path: '/signin' }, '*');
+    }
+  }
+  if (href === '/patient' || txt === 'Patient or Family' || txt === 'रुग्ण किंवा कुटुंब') {
+    if (window.parent !== window) window.parent.postMessage({ type: 'NAVIGATE', path: '/patient' }, '*');
+  }
+}, true);
+</script>
+
+
+
+
+
+
+
+
+
+<!-- VivoQuest Resilient Sidebar & Back Controller -->
+
+
+
+<!-- VivoQuest Resilient Sidebar & Back Controller -->
+<script id="vq-sidebar-system-js">
+(function() {
+  function initSidebar() {
+    var isCol = false;
+    try { isCol = localStorage.getItem('vivoquest_sidebar_collapsed') === 'true'; } catch(e) {}
+    var aside = document.querySelector('aside.side, aside.side2, aside.av-side, aside');
+    if (aside && isCol) {
+      aside.classList.add('collapsed');
+      var chev = aside.querySelector('.vq-chevron-icon');
+      if (chev) chev.style.transform = 'rotate(180deg)';
+      var minBtn = aside.querySelector('.vq-minimize-btn');
+      if (minBtn) minBtn.title = 'Expand sidebar';
+    }
+  }
+
+  function goBack() {
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: 'NAVIGATE_BACK' }, '*');
+    }
+    if (window.history && window.history.length > 1) {
+      window.history.back();
+    } else {
+      if (window.parent !== window) {
+        window.parent.postMessage({ type: 'NAVIGATE', path: '/' }, '*');
+      } else {
+        window.location.href = '/';
+      }
+    }
+  }
+
+  document.addEventListener('click', function(e) {
+    var b = e.target.closest('.vq-back-btn, .vq-header-back-btn');
+    if (b) {
+      e.preventDefault();
+      e.stopPropagation();
+      goBack();
+      return;
+    }
+    var m = e.target.closest('.vq-minimize-btn');
+    if (m) {
+      e.preventDefault();
+      e.stopPropagation();
+      var aside = document.querySelector('aside.side, aside.side2, aside.av-side, aside');
+      if (aside) {
+        var willCol = !aside.classList.contains('collapsed');
+        if (willCol) {
+          aside.classList.add('collapsed');
+        } else {
+          aside.classList.remove('collapsed');
+        }
+        try { localStorage.setItem('vivoquest_sidebar_collapsed', willCol ? 'true' : 'false'); } catch(err) {}
+        var chev = aside.querySelector('.vq-chevron-icon');
+        if (chev) chev.style.transform = willCol ? 'rotate(180deg)' : 'rotate(0deg)';
+        m.title = willCol ? 'Expand sidebar' : 'Minimize sidebar';
+      }
+      return;
+    }
+  }, true);
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initSidebar);
+  } else {
+    initSidebar();
+  }
+})();
+</script>
+</body></html>

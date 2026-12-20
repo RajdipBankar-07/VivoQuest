@@ -64,6 +64,9 @@ from app.models import (
     ClinicalThresholdConfig,
     CoverRequest,
     DeviceToken,
+    EarlyAccessLead,
+    PasswordResetOTP,
+    RateLimitEvent,
     DoctorNote,
     ExtraCareMatchingConfig,
     ExtraCarePayment,
@@ -6059,6 +6062,242 @@ def auth_change_password(
         ip_address=request.client.host if request.client else "",
     )
     return {"ok": True}
+
+
+def _check_db_rate_limit(db: Session, bucket_key: str, limit: int, window: timedelta, now: datetime) -> bool:
+    cutoff = now - window
+    cnt = (
+        db.query(RateLimitEvent)
+        .filter(RateLimitEvent.bucket_key == bucket_key, RateLimitEvent.created_at >= cutoff)
+        .count()
+    )
+    if cnt >= limit:
+        return False
+    db.add(RateLimitEvent(bucket_key=bucket_key, created_at=now))
+    db.flush()
+    return True
+
+
+def _otp_keyed_hmac(email_norm: str, otp_code: str) -> str:
+    return hmac.new(
+        settings.jwt_secret.encode("utf-8"),
+        f"{email_norm}:{otp_code}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+_RESET_MAX_ATTEMPTS = 5
+_RESET_RATE_WINDOW = timedelta(minutes=15)
+_RESET_MAX_PER_EMAIL = 5
+_RESET_MAX_PER_IP = 10
+
+
+class ForgotPasswordBody(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordBody(BaseModel):
+    email: EmailStr
+    otp_code: str
+    new_password: str
+
+
+@app.post("/auth/forgot-password")
+def auth_forgot_password(
+    body: ForgotPasswordBody,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Initiate password reset with DB-backed keyed-HMAC single-use 15-min OTP."""
+    from .email_service import send_password_reset_email
+
+    email_norm = body.email.strip().lower()
+    ip_addr = request.client.host if request.client else "unknown"
+    now = datetime.now(timezone.utc)
+
+    if not _check_db_rate_limit(db, f"reset:ip:{ip_addr}", _RESET_MAX_PER_IP, _RESET_RATE_WINDOW, now):
+        raise HTTPException(status_code=429, detail="Too many password reset requests. Please try again later.")
+    if not _check_db_rate_limit(db, f"reset:email:{email_norm}", _RESET_MAX_PER_EMAIL, _RESET_RATE_WINDOW, now):
+        raise HTTPException(status_code=429, detail="Too many reset requests for this email. Please try again later.")
+
+    user = db.query(User).filter(User.email == email_norm, User.is_active.is_(True)).first()
+    if user:
+        otp_code = f"{secrets.randbelow(900000) + 100000}"
+        otp_hmac = _otp_keyed_hmac(email_norm, otp_code)
+        # Invalidate any previous unused OTPs for this email
+        (
+            db.query(PasswordResetOTP)
+            .filter(PasswordResetOTP.email == email_norm, PasswordResetOTP.used_at.is_(None))
+            .update({"used_at": now}, synchronize_session=False)
+        )
+        db.add(
+            PasswordResetOTP(
+                email=email_norm,
+                otp_hmac=otp_hmac,
+                expires_at=now + timedelta(minutes=15),
+                attempts=0,
+            )
+        )
+        db.commit()
+        send_password_reset_email(to_email=email_norm, otp_code=otp_code, expires_minutes=15)
+        log_audit(
+            db,
+            action="password_reset_requested",
+            user_id=user.id,
+            resource=f"user:{user.id}",
+            ip_address=ip_addr,
+        )
+    else:
+        db.commit()
+    return {
+        "ok": True,
+        "message": "If an account exists for that email, a 6-digit reset code has been sent.",
+    }
+
+
+@app.post("/auth/reset-password")
+def auth_reset_password(
+    body: ResetPasswordBody,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Complete password reset using DB-backed keyed-HMAC single-use OTP (max 5 attempts)."""
+    email_norm = body.email.strip().lower()
+    if len(body.new_password or "") < 8:
+        raise HTTPException(status_code=422, detail="New password must be at least 8 characters")
+    now = datetime.now(timezone.utc)
+    entry = (
+        db.query(PasswordResetOTP)
+        .filter(PasswordResetOTP.email == email_norm, PasswordResetOTP.used_at.is_(None))
+        .order_by(PasswordResetOTP.id.desc())
+        .first()
+    )
+    if not entry:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset code")
+    exp = entry.expires_at if entry.expires_at.tzinfo else entry.expires_at.replace(tzinfo=timezone.utc)
+    if now > exp:
+        entry.used_at = now
+        db.commit()
+        raise HTTPException(status_code=400, detail="Reset code has expired. Please request a new one.")
+
+    actual_hmac = _otp_keyed_hmac(email_norm, body.otp_code.strip())
+    if not hmac.compare_digest(actual_hmac, entry.otp_hmac):
+        entry.attempts = int(entry.attempts or 0) + 1
+        if entry.attempts >= _RESET_MAX_ATTEMPTS:
+            entry.used_at = now
+            db.commit()
+            raise HTTPException(status_code=400, detail="Too many wrong attempts. Please request a new reset code.")
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invalid reset code")
+
+    user = db.query(User).filter(User.email == email_norm, User.is_active.is_(True)).first()
+    if not user:
+        entry.used_at = now
+        db.commit()
+        raise HTTPException(status_code=404, detail="Account not found")
+
+    user.password_hash = hash_password(body.new_password)
+    user.token_version = int(getattr(user, "token_version", 0)) + 1
+    entry.used_at = now
+    db.commit()
+    log_audit(
+        db,
+        action="password_reset_completed",
+        user_id=user.id,
+        resource=f"user:{user.id}",
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"ok": True, "message": "Password updated. You can now sign in."}
+
+
+class EarlyAccessLeadBody(BaseModel):
+    name: str
+    email: EmailStr
+    phone: str = ""
+    message: str = ""
+    website: str = ""  # honeypot spam trap (must stay empty)
+
+
+@app.post("/public/early-access", status_code=status.HTTP_201_CREATED)
+def submit_early_access_lead(
+    body: EarlyAccessLeadBody,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Save public Early Access lead in our DB (no Firebase), with honeypot & DB rate limit."""
+    if (body.website or "").strip():
+        # Silent success for bots hitting honeypot
+        return {"ok": True, "message": "Thank you! We will be in touch soon."}
+
+    ip_addr = request.client.host if request.client else "unknown"
+    now = datetime.now(timezone.utc)
+    if not _check_db_rate_limit(db, f"early_access:ip:{ip_addr}", 5, timedelta(hours=1), now):
+        raise HTTPException(status_code=429, detail="Too many submissions. Please try again later.")
+
+    name_clean = (body.name or "").strip()
+    if not name_clean:
+        raise HTTPException(status_code=422, detail="Name is required")
+
+    lead = EarlyAccessLead(
+        name=name_clean[:160],
+        email=body.email.strip().lower(),
+        phone=(body.phone or "").strip()[:32],
+        message=(body.message or "").strip()[:2000],
+        ip_address=ip_addr[:64],
+    )
+    db.add(lead)
+    db.commit()
+    db.refresh(lead)
+    return {"ok": True, "id": lead.id, "message": "Thank you! We will be in touch soon."}
+
+
+@app.get("/admin/early-access")
+def admin_list_early_access_leads(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: list Early Access leads submitted from the landing page."""
+    rows = db.query(EarlyAccessLead).order_by(EarlyAccessLead.created_at.desc(), EarlyAccessLead.id.desc()).all()
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "email": r.email,
+            "phone": r.phone,
+            "message": r.message,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+@app.get("/admin/early-access/export-csv")
+def admin_export_early_access_csv(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: export Early Access leads as CSV."""
+    import csv
+    import io
+
+    rows = db.query(EarlyAccessLead).order_by(EarlyAccessLead.created_at.desc(), EarlyAccessLead.id.desc()).all()
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["ID", "Name", "Email", "Phone", "Message", "Date"])
+    for r in rows:
+        writer.writerow([
+            r.id,
+            r.name,
+            r.email,
+            r.phone,
+            r.message,
+            r.created_at.isoformat() if r.created_at else "",
+        ])
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=early_access_leads.csv"},
+    )
 
 
 @app.get("/family/home")

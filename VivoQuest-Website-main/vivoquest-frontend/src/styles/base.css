@@ -1,0 +1,29 @@
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Poppins:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,600&display=swap');
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg, #F7F5FF);
+  font-family: var(--font-sans, 'Manrope', 'Poppins', system-ui, sans-serif);
+  color: var(--ink, #17143A);
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; border: 0; background: none; padding: 0; text-align: left; }
+a { text-decoration: none; color: inherit; }
+:focus-visible { outline: 3px solid #6D42E8; outline-offset: 2px; }
+.ic {
+  width: 22px; height: 22px; fill: none; stroke: currentColor;
+  stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex: none;
+}
+
+/* English text uses Manrope */
+:lang(en), [lang="en"], .en {
+  font-family: 'Manrope', system-ui, sans-serif !important;
+}
+
+/* Marathi & Devanagari text uses Poppins */
+:lang(mr), [lang="mr"], .mr, .marathi, [data-lang="mr"] {
+  font-family: 'Poppins', sans-serif !important;
+}

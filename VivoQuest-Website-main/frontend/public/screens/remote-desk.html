@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<script src="../assets/react.production.min.js"></script>
+<script src="../assets/react-dom.production.min.js"></script>
+
+<meta charset="utf-8">
+<title>VivoQuest Remote care desk</title>
+<script src="../assets/b80ed1eb-4633-40ec-bb90-393d63d798f2.js"></script>
+<script id="vq-auth-guard">(function(){if(window.top===window){try{var s=localStorage.getItem("vq_session")||sessionStorage.getItem("vq_session");if(!s&&window.location.pathname.indexOf("landing")===-1){window.location.replace("/signin");}}catch(e){}}})();</script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Poppins:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,600&display=swap" rel="stylesheet">
+
+<style>
+*{box-sizing:border-box}body{margin:0;background:#F7F5FF;font-family:'Manrope','Poppins',system-ui,sans-serif;color:#17143A}
+button,input,textarea{font:inherit;color:inherit}button{cursor:pointer;border:0;background:none;padding:0;text-align:left}
+:focus-visible{outline:3px solid #6D42E8;outline-offset:2px}
+.ic{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.app{display:flex;width:100%;height:1000px;background:#F7F5FF}
+.side{width:280px;flex:none;background:#fff;border-right:1px solid #E6E2F0;padding:20px 16px;display:flex;flex-direction:column;gap:20px}
+.nav{display:flex;flex-direction:column;gap:4px;flex:1}
+.navb{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 14px;border-radius:14px;font-weight:700;font-size:15px;color:#4B5565}
+.navb:hover{background:#F7F5FF}.navb.on{background:#EAE4FF;color:#4520B8}
+.cnt{margin-left:auto;background:#B42332;color:#fff;border-radius:99px;font-size:12px;padding:2px 8px}
+.main{flex:1;min-width:0;overflow:auto;padding:32px 40px}
+.top{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:24px;gap:16px}
+.h1{margin:0;font-size:32px;font-weight:800;letter-spacing:-.02em}.eyebrow{font-size:12px;font-weight:800;letter-spacing:.08em;color:#4520B8}
+.sub{color:#667085}.row{display:flex;align-items:center;gap:12px}.col{display:flex;flex-direction:column;gap:12px}
+.grid{display:grid;gap:20px}.g4{grid-template-columns:repeat(4,1fr)}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:1.4fr 1fr}
+.card{background:#fff;border-radius:20px;padding:24px;box-shadow:0 1px 2px rgba(23,20,58,.05),0 10px 28px rgba(69,32,184,.07)}
+.card h2{margin:0 0 14px;font-size:18px;font-weight:800}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 22px;border-radius:14px;font-weight:700;font-size:15px;background:#4520B8;color:#fff}
+.btn:hover{background:#3A1A9C}.btn.g{background:#fff;color:#17143A;box-shadow:inset 0 0 0 1.5px #E6E2F0}.btn.s{background:#EAE4FF;color:#4520B8}.btn.d{background:#B42332}
+.item{display:flex;align-items:center;gap:14px;width:100%;padding:14px 16px;border-radius:14px;box-shadow:inset 0 0 0 1.5px #E6E2F0;background:#fff;font-weight:700}
+.item:hover{box-shadow:inset 0 0 0 1.5px #6D42E8}.item.on{background:#EAE4FF;box-shadow:inset 0 0 0 2px #4520B8;color:#4520B8}
+.chk{width:26px;height:26px;border-radius:8px;border:2px solid #C9C3DD;display:flex;align-items:center;justify-content:center;color:#fff;flex:none}.on .chk{background:#18845B;border-color:#18845B}
+.avatar{width:42px;height:42px;border-radius:99px;background:#EAE4FF;color:#4520B8;font-weight:800;display:flex;align-items:center;justify-content:center;flex:none}
+.pill{display:inline-block;padding:4px 10px;border-radius:99px;font-size:12px;font-weight:800;background:#EAE4FF;color:#4520B8}.pill.bad{background:#FBE4E7;color:#B42332}.pill.warn{background:#FDEFD6;color:#A96513}.pill.ok{background:#DDF3EA;color:#18845B}
+.switch{width:52px;height:30px;border-radius:99px;background:#C9C3DD;position:relative;flex:none}.switch i{position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:99px;background:#fff;transition:left .15s}.switch.on{background:#4520B8}.switch.on i{left:25px}
+.input{width:100%;min-height:52px;border-radius:14px;border:1.5px solid #E6E2F0;background:#fff;padding:12px 16px;font-size:15px;font-weight:600}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#17143A;color:#fff;padding:14px 22px;border-radius:14px;font-weight:700;z-index:20}
+.dlgbg{position:fixed;inset:0;background:rgba(23,20,58,.45);display:flex;align-items:center;justify-content:center;z-index:10}.dlg{background:#fff;border-radius:22px;padding:28px;width:440px}
+.rowline{display:flex;align-items:center;gap:14px;padding:14px 0;border-bottom:1px solid #E6E2F0}.rowline:last-child{border:0}
+.bar{display:flex;align-items:flex-end;gap:14px;height:170px}.bar>div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:8px;height:100%;font-size:12px;font-weight:700;color:#667085}.bar i{display:block;width:100%;border-radius:10px 10px 4px 4px;background:#6D42E8}.bar i.lt{background:#EAE4FF}
+.prog{height:10px;border-radius:99px;background:#EAE4FF;overflow:hidden}.prog i{display:block;height:100%;background:#4520B8;border-radius:99px}
+.top2{display:flex;justify-content:space-between;align-items:center;padding:16px 40px;background:#fff;border-bottom:1px solid #E6E2F0}
+.pg{height:1000px;display:flex;flex-direction:column;background:#F7F5FF}.pg .main{flex:1}
+.warnbox{display:flex;gap:12px;align-items:center;padding:14px 18px;border-radius:14px;background:#FDEFD6;color:#7A4A0B;font-weight:700;font-size:14px}
+
+:lang(mr),[lang="mr"],.mr,[data-lang="mr"]{font-family:'Poppins',sans-serif!important}
+:lang(en),[lang="en"],.en{font-family:'Manrope',system-ui,sans-serif!important}
+:lang(mr),[lang="mr"],.mr,[data-lang="mr"]{font-family:'Poppins',sans-serif!important}</style>
+</helmet>
+<div class="pg"><header class="top2"><div class="row">
+<button class="vq-back-btn" title="Go back to previous page" type="button" style="margin-right:8px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg><span>Back</span></button>
+<div style="width:44px;height:44px;border-radius:14px;background:#4520B8;color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 18px rgba(69,32,184,.3)"><svg class="ic" sc-camel-view-box="0 0 24 24" style="width:28px;height:28px"><path d="M3.5 11 12 3.5 20.5 11V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19z"></path><path d="M12 17.2c-2.4-1.6-3.6-2.8-3.6-4.2a1.9 1.9 0 0 1 3.6-.8 1.9 1.9 0 0 1 3.6.8c0 1.4-1.2 2.6-3.6 4.2z" fill="#fff" stroke="none"></path></svg></div><div><div style="font-size:20px;font-weight:800">VivoQuest</div><div class="sub" style="font-size:12px;font-weight:700">Remote care desk</div></div></div><span class="pill">Sample data</span></header>
+<main class="main"><div class="top"><div><div class="eyebrow">EXCEPTION-BASED TRIAGE</div><h1 class="h1">Only the readings that changed</h1><div class="sub">Home devices stream vitals. You see a patient only when they leave their own normal for 48 hours.</div></div><span class="pill ok">{{ live }} patients monitored</span></div>
+<div class="card" style="margin-bottom:20px;padding:24px"><div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:16px;margin-bottom:16px"><div><div class="eyebrow" style="color:#4520B8;font-weight:800;font-size:12px;letter-spacing:.08em;margin-bottom:4px">MAHARASHTRA FIELD TELEMETRY</div><h2 style="margin:0 0 4px;font-size:22px;font-weight:800;color:#17143A">Region performance · Maharashtra</h2><div class="sub" style="font-size:13px;color:#667085">Visits completed on time. Live GPS tracking simulated across districts.</div></div><div class="row" style="gap:14px"><div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700"><span style="width:10px;height:10px;border-radius:50%;background:#4520B8;display:inline-block"></span>96%+</div><div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700"><span style="width:10px;height:10px;border-radius:50%;background:#6D42E8;display:inline-block"></span>93–95%</div><div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700"><span style="width:10px;height:10px;border-radius:50%;background:#8E5CFF;display:inline-block"></span>90–92%</div><div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700"><span style="width:10px;height:10px;border-radius:50%;background:#B9A3FF;display:inline-block"></span>Below 90%</div></div></div><div style="display:grid;grid-template-columns:1.2fr 1fr;gap:24px;align-items:center"><div style="position:relative;width:100%;max-width:580px;background:transparent;border:none;padding:0;overflow:visible"><svg viewBox="10 80 3070 2180" style="width:100%;height:auto;display:block"><image href="/maharashtra-themed.svg" x="10" y="80" width="3070" height="2180" preserveAspectRatio="xMidYMid meet" /><g stroke="#4520B8" stroke-width="8" stroke-dasharray="18 12" opacity="0.45" fill="none"><path d="M120,1261 L477,1048 L686,1319"></path><path d="M686,1319 L731,1647 L740,2073"></path><path d="M120,1261 L717,764 L900,496 L1177,550"></path><path d="M686,1319 L869,1047 L1029,856 L1363,936"></path><path d="M1029,856 L1457,690 L1714,590 L1866,510 L2237,610 L2391,447"></path></g><g><circle r="36" fill="#10B981" stroke="#fff" stroke-width="8"><animateMotion path="M120,1261 L477,1048 L686,1319" dur="9s" repeatCount="indefinite"></animateMotion></circle><circle r="50" fill="none" stroke="#10B981" stroke-width="6"><animateMotion path="M120,1261 L477,1048 L686,1319" dur="9s" repeatCount="indefinite"></animateMotion><animate attributeName="r" values="30;85;30" dur="2s" repeatCount="indefinite"></animate><animate attributeName="opacity" values="0.9;0;0.9" dur="2s" repeatCount="indefinite"></animate></circle></g><g><circle r="38" fill="#EF4444" stroke="#fff" stroke-width="8"><animateMotion path="M686,1319 L731,1647 L740,2073" dur="11s" repeatCount="indefinite"></animateMotion></circle><circle r="50" fill="none" stroke="#EF4444" stroke-width="6"><animateMotion path="M686,1319 L731,1647 L740,2073" dur="11s" repeatCount="indefinite"></animateMotion><animate attributeName="r" values="30;90;30" dur="1.6s" repeatCount="indefinite"></animate><animate attributeName="opacity" values="1;0;1" dur="1.6s" repeatCount="indefinite"></animate></circle></g><g><circle r="36" fill="#3B82F6" stroke="#fff" stroke-width="8"><animateMotion path="M1029,856 L1457,690 L1714,590 L1866,510 L2237,610 L2391,447" dur="14s" repeatCount="indefinite"></animateMotion></circle><circle r="50" fill="none" stroke="#3B82F6" stroke-width="6"><animateMotion path="M1029,856 L1457,690 L1714,590 L1866,510 L2237,610 L2391,447" dur="14s" repeatCount="indefinite"></animateMotion><animate attributeName="r" values="30;80;30" dur="2s" repeatCount="indefinite"></animate><animate attributeName="opacity" values="0.9;0;0.9" dur="2s" repeatCount="indefinite"></animate></circle></g><g transform="translate(120,1261)"><circle r="14" fill="#fff" stroke="#17143A" stroke-width="4"></circle></g><g transform="translate(686,1319)"><circle r="14" fill="#fff" stroke="#17143A" stroke-width="4"></circle></g><g transform="translate(717,764)"><circle r="14" fill="#fff" stroke="#17143A" stroke-width="4"></circle></g><g transform="translate(1029,856)"><circle r="14" fill="#fff" stroke="#17143A" stroke-width="4"></circle></g><g transform="translate(740,2073)"><circle r="14" fill="#fff" stroke="#17143A" stroke-width="4"></circle></g><g transform="translate(2391,447)"><circle r="14" fill="#fff" stroke="#17143A" stroke-width="4"></circle></g></svg></div><div style="display:flex;flex-direction:column;gap:14px"><div style="background:#F7F5FF;border-radius:16px;padding:18px;border:1px solid #ECE7FB"><div class="eyebrow" style="color:#4520B8;font-size:12px;font-weight:800;letter-spacing:.06em">WESTERN MAHARASHTRA</div><div style="display:flex;align-items:baseline;gap:8px;margin:4px 0 10px"><span style="font-size:36px;font-weight:800;color:#17143A">97%</span><span class="sub" style="font-size:14px;color:#667085">visits on time</span></div><div class="row" style="gap:16px;padding-bottom:10px;border-bottom:1px solid #EAE4FF"><div><div class="sub" style="font-size:11px">Visits today</div><b>412</b></div><div><div class="sub" style="font-size:11px">Members</div><b>4,820</b></div><div><div class="sub" style="font-size:11px">Response</div><b>3.6 min</b></div></div><div class="sub" style="font-size:12px;margin-top:10px">Pune, Satara, Sangli, Kolhapur, Solapur, Ahmednagar</div></div><div style="display:flex;flex-direction:column;gap:6px"><div><div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:3px"><span>Western Maharashtra</span><span>97%</span></div><div class="prog"><i style="width:97%;background:#4520B8"></i></div></div><div><div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:3px"><span>Konkan</span><span>96%</span></div><div class="prog"><i style="width:96%;background:#4520B8"></i></div></div><div><div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:3px"><span>North Maharashtra</span><span>92%</span></div><div class="prog"><i style="width:92%;background:#8E5CFF"></i></div></div><div><div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:3px"><span>Vidarbha</span><span>91%</span></div><div class="prog"><i style="width:91%;background:#8E5CFF"></i></div></div><div><div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:3px"><span>Marathwada</span><span>89%</span></div><div class="prog"><i style="width:89%;background:#B9A3FF"></i></div></div></div></div></div></div>
+<div class="grid" style="grid-template-columns:1fr 1.5fr 1fr"><div class="card"><h2>Exceptions</h2><div class="col"><sc-for list="{{ ex }}" as="e"><button class="item {{ e.cls }}" onclick="{{ e.tap }}"><div class="avatar">{{ e.i }}</div><div style="flex:1"><div>{{ e.n }}</div><div class="sub" style="font-size:12px;font-weight:600">{{ e.w }}</div></div><span class="pill {{ e.lc }}">{{ e.l }}</span></button></sc-for></div></div>
+<div class="card"><h2>{{ cur.n }}</h2><div class="sub" style="margin:-8px 0 12px;font-size:14px">{{ cur.m }}</div><svg sc-camel-view-box="0 0 400 170" style="width:100%;height:auto"><rect x="0" y="70" width="400" height="40" rx="8" fill="#EAE4FF"></rect><polyline sc-camel-points="{{ cur.pts }}" fill="none" stroke="#4520B8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></polyline><text x="6" y="64" font-size="11" fill="#667085" font-weight="700">Personal normal range</text><text x="6" y="166" font-size="11" fill="#667085" font-weight="700">48 hours ago</text><text x="360" y="166" font-size="11" fill="#667085" font-weight="700">Now</text></svg>
+<div class="card" style="background:#F7F5FF;box-shadow:none;padding:16px;margin-top:12px"><div class="eyebrow">SUMMARY FOR THE NURSE</div><div style="font-size:14px;margin-top:4px">{{ cur.s }}</div></div><div class="row" style="margin-top:14px"><button class="btn g" onclick="{{ a.call }}">Call patient</button><button class="btn s" onclick="{{ a.eq }}">Swap equipment</button></div></div>
+<div class="card"><h2>Nearest field staff</h2><div class="col"><sc-for list="{{ wk }}" as="w"><button class="item {{ w.cls }}" onclick="{{ w.tap }}"><div style="flex:1"><div>{{ w.n }}</div><div class="sub" style="font-size:12px;font-weight:600">{{ w.d }} away · {{ w.e }}</div></div></button></sc-for></div><button class="btn" style="width:100%;margin-top:16px" onclick="{{ a.go }}">{{ goLabel }}</button><div class="sub" style="font-size:12px;margin-top:10px">Staff see the 30-second summary, recent readings and the reason for the visit before they arrive.</div></div></div></main>
+<sc-if value="{{ toast }}" hint-placeholder-val="{{ false }}"><div class="toast">{{ toast }}</div></sc-if></div>
+<script type="text/x-dc" data-dc-script="" data-props="{&quot;$preview&quot;:{&quot;width&quot;:1440,&quot;height&quot;:1000}}">
+const EX=[{i:'KD',n:'Kamal Deshmukh',w:'Weight up 2.1 kg in 48h',l:'Level 1',lc:'bad',m:'Rapid weight gain: possible fluid build-up (heart failure)',s:'Weight rose 2.1 kg in 2 days against his own average. Blood pressure steady. Suggest a blood draw (BNP, electrolytes) at home today before symptoms start.',pts:'0,95 60,92 120,96 180,90 240,80 300,52 360,30 400,22',tp:'Phlebotomist'},{i:'SP',n:'Sunita Patil',w:'Walking slower for 3 days',l:'Level 2',lc:'warn',m:'Slower movement at home: higher fall risk',s:'Motion sensors show slower walking since discharge. Two reminders missed. Suggest a physical therapist home check.',pts:'0,60 60,64 120,70 180,80 240,92 300,100 360,108 400,112',tp:'Physical therapist'},{i:'RJ',n:'Ramesh Jadhav',w:'Missed medicines twice',l:'Level 2',lc:'warn',m:'Missed medicine reminders and signs of money worry',s:'Two medicine reminders missed. Messages mention costs. Suggest a gentle wellness visit and Medicaid help.',pts:'0,90 60,88 120,92 180,86 240,90 300,84 360,88 400,86',tp:'Social care worker'}];
+const WK=[{n:'Asha Kulkarni, Phlebotomist',d:'1.8 km',e:'arrives in 35 min'},{n:'Vikram Rao, Physical therapist',d:'3.4 km',e:'tomorrow 9:00'},{n:'Neha Shinde, Social care worker',d:'5.2 km',e:'tomorrow 14:00'}];
+class Component extends DCLogic {
+  state={e:0,w:0,toast:''};
+  say=(m)=>{this.setState({toast:m});clearTimeout(this._t);this._t=setTimeout(()=>this.setState({toast:''}),2600);};
+  renderVals(){const st=this.state;const cur=EX[st.e];
+    return {live:'412',cur,toast:st.toast,goLabel:'Dispatch field visit',
+      ex:EX.map((e,i)=>({...e,cls:i===st.e?'on':'',tap:()=>this.setState({e:i,w:i})})),
+      wk:WK.map((w,i)=>({...w,cls:i===st.w?'on':'',tap:()=>this.setState({w:i})})),
+      a:{call:()=>this.say('Calling the patient (simulated)'),eq:()=>this.say('Equipment swap requested (simulated)'),go:()=>this.say('Visit sent to '+WK[st.w].n.split(',')[0]+'. Calendars updated.')}};}
+}
+</script>
+
+
+</x-dc>
+<script>
+window.addEventListener('click', function(e) {
+  const target = e.target.closest('a, button');
+  if (!target) return;
+  const href = target.getAttribute('href');
+  const txt = (target.textContent || '').trim();
+  if (href === '/signin' || href === '#auth' || txt === 'Sign in' || txt === 'साइन इन') {
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: 'NAVIGATE', path: '/signin' }, '*');
+    }
+  }
+  if (txt === 'Get started' || txt === 'सुरू करा') {
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: 'NAVIGATE', path: '/signin' }, '*');
+    }
+  }
+  if (href === '/patient' || txt === 'Patient or Family' || txt === 'रुग्ण किंवा कुटुंब') {
+    if (window.parent !== window) window.parent.postMessage({ type: 'NAVIGATE', path: '/patient' }, '*');
+  }
+}, true);
+</script>
+
+
+
+
+
+
+
+
+
+<!-- VivoQuest Resilient Sidebar & Back Controller -->
+
+
+
+<!-- VivoQuest Resilient Sidebar & Back Controller -->
+<script id="vq-sidebar-system-js">
+(function() {
+  function initSidebar() {
+    var isCol = false;
+    try { isCol = localStorage.getItem('vivoquest_sidebar_collapsed') === 'true'; } catch(e) {}
+    var aside = document.querySelector('aside.side, aside.side2, aside.av-side, aside');
+    if (aside && isCol) {
+      aside.classList.add('collapsed');
+      var chev = aside.querySelector('.vq-chevron-icon');
+      if (chev) chev.style.transform = 'rotate(180deg)';
+      var minBtn = aside.querySelector('.vq-minimize-btn');
+      if (minBtn) minBtn.title = 'Expand sidebar';
+    }
+  }
+
+  function goBack() {
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: 'NAVIGATE_BACK' }, '*');
+    }
+    if (window.history && window.history.length > 1) {
+      window.history.back();
+    } else {
+      if (window.parent !== window) {
+        window.parent.postMessage({ type: 'NAVIGATE', path: '/' }, '*');
+      } else {
+        window.location.href = '/';
+      }
+    }
+  }
+
+  document.addEventListener('click', function(e) {
+    var b = e.target.closest('.vq-back-btn, .vq-header-back-btn');
+    if (b) {
+      e.preventDefault();
+      e.stopPropagation();
+      goBack();
+      return;
+    }
+    var m = e.target.closest('.vq-minimize-btn');
+    if (m) {
+      e.preventDefault();
+      e.stopPropagation();
+      var aside = document.querySelector('aside.side, aside.side2, aside.av-side, aside');
+      if (aside) {
+        var willCol = !aside.classList.contains('collapsed');
+        if (willCol) {
+          aside.classList.add('collapsed');
+        } else {
+          aside.classList.remove('collapsed');
+        }
+        try { localStorage.setItem('vivoquest_sidebar_collapsed', willCol ? 'true' : 'false'); } catch(err) {}
+        var chev = aside.querySelector('.vq-chevron-icon');
+        if (chev) chev.style.transform = willCol ? 'rotate(180deg)' : 'rotate(0deg)';
+        m.title = willCol ? 'Expand sidebar' : 'Minimize sidebar';
+      }
+      return;
+    }
+  }, true);
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initSidebar);
+  } else {
+    initSidebar();
+  }
+})();
+</script>
+</body></html>

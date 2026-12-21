@@ -3,7 +3,7 @@
 import React from "react";
 import Link from "next/link";
 import { ArrowLeft, Calendar, Clock, Video } from "lucide-react";
-import { LandingNavbar } from "@/components/landing/LandingNavbar";
+import { SiteHeader } from "@/components/landing/SiteHeader";
 
 const WEBINARS = [
   {
@@ -23,7 +23,7 @@ const WEBINARS = [
 export default function WebinarPage() {
   return (
     <div className="min-h-screen bg-[#0B261B] text-white">
-      <LandingNavbar />
+      <SiteHeader />
 
       <main className="max-w-5xl mx-auto px-6 lg:px-8 pt-28 pb-20">
         <Link

@@ -64,6 +64,7 @@ from app.models import (
     ClinicalThresholdConfig,
     CoverRequest,
     DeviceToken,
+    ConcernReport,
     EarlyAccessLead,
     PasswordResetOTP,
     RateLimitEvent,
@@ -6249,6 +6250,106 @@ def submit_early_access_lead(
     db.commit()
     db.refresh(lead)
     return {"ok": True, "id": lead.id, "message": "Thank you! We will be in touch soon."}
+
+
+class ConcernReportBody(BaseModel):
+    reporter_name: str
+    contact: str
+    city: str = ""
+    category: str
+    description: str
+    website: str = ""  # honeypot spam trap (must stay empty)
+
+
+class ConcernStatusUpdateBody(BaseModel):
+    status: str
+
+
+@app.post("/public/concerns", status_code=status.HTTP_201_CREATED)
+def submit_concern_report(
+    body: ConcernReportBody,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Save a public Safety & Trust concern report with honeypot & DB rate limit."""
+    if (body.website or "").strip():
+        return {"ok": True, "reference_number": "VQ-CON-00000000-0000"}
+
+    ip_addr = request.client.host if request.client else "unknown"
+    now = datetime.now(timezone.utc)
+    if not _check_db_rate_limit(db, f"concern_report:ip:{ip_addr}", 5, timedelta(hours=1), now):
+        raise HTTPException(status_code=429, detail="Too many submissions. Please try again later.")
+
+    name_clean = (body.reporter_name or "").strip()
+    contact_clean = (body.contact or "").strip()
+    category_clean = (body.category or "").strip()
+    desc_clean = (body.description or "").strip()
+    if not name_clean or not contact_clean or not category_clean or len(desc_clean) < 5:
+        raise HTTPException(status_code=422, detail="Please complete all required fields.")
+
+    ref_suffix = secrets.token_hex(2).upper()
+    ref_number = f"VQ-CON-{now.strftime('%Y%m%d')}-{ref_suffix}"
+    row = ConcernReport(
+        reference_number=ref_number,
+        reporter_name=name_clean[:160],
+        contact=contact_clean[:255],
+        city=(body.city or "").strip()[:100],
+        category=category_clean[:100],
+        description=desc_clean[:4000],
+        status="open",
+        ip_address=ip_addr[:64],
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {
+        "ok": True,
+        "id": row.id,
+        "reference_number": row.reference_number,
+    }
+
+
+@app.get("/admin/concerns")
+def admin_list_concerns(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: list Safety & Trust concern reports."""
+    rows = db.query(ConcernReport).order_by(ConcernReport.created_at.desc(), ConcernReport.id.desc()).all()
+    return [
+        {
+            "id": r.id,
+            "reference_number": r.reference_number,
+            "reporter_name": r.reporter_name,
+            "contact": r.contact,
+            "city": r.city,
+            "category": r.category,
+            "description": r.description,
+            "status": r.status,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+@app.patch("/admin/concerns/{concern_id}")
+def admin_update_concern_status(
+    concern_id: int,
+    body: ConcernStatusUpdateBody,
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: update a concern report status."""
+    allowed = {"open", "in_review", "resolved"}
+    next_status = (body.status or "").strip().lower()
+    if next_status not in allowed:
+        raise HTTPException(status_code=422, detail="Invalid status")
+    row = db.query(ConcernReport).filter(ConcernReport.id == concern_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Concern report not found")
+    row.status = next_status
+    db.commit()
+    return {"ok": True, "id": row.id, "status": row.status}
 
 
 @app.get("/admin/early-access")

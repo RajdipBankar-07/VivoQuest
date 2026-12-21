@@ -1215,3 +1215,21 @@ class EarlyAccessLead(Base):
     ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
+
+class ConcernReport(Base):
+    """Safety & trust concern report submitted on /safety."""
+
+    __tablename__ = "concern_reports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    reference_number: Mapped[str] = mapped_column(String(40), unique=True, index=True, nullable=False)
+    reporter_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    contact: Mapped[str] = mapped_column(String(255), nullable=False)
+    city: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    category: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="open", nullable=False, index=True)
+    ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+

@@ -1,0 +1,189 @@
+{
+  "brand": {
+    "name": "VivoQuest",
+    "tagline": "Care, closer to home"
+  },
+  "header": {
+    "cityLabel": "Select city",
+    "cities": ["Pune", "Mumbai", "Bengaluru", "Hyderabad", "Delhi NCR", "Solapur"],
+    "searchPlaceholder": "Search services, care plans, or workspaces...",
+    "phone": "+91 80 4123 4567",
+    "langSwitch": "मराठी",
+    "myAccount": "My Account",
+    "signIn": "Sign in",
+    "nav": {
+      "services": "Services",
+      "workspaces": "Workspaces",
+      "safety": "Safety & Trust",
+      "store": "Care Store",
+      "webinars": "Webinars"
+    },
+    "servicesMenu": [
+      {
+        "title": "Long-Term Care",
+        "desc": "Dedicated daily nursing and chronic care at home",
+        "href": "/services/long-term-care"
+      },
+      {
+        "title": "Home Visit",
+        "desc": "Single-visit nursing, injections, vitals, and wound care",
+        "href": "/services/home-visit"
+      },
+      {
+        "title": "Hospital Discharge",
+        "desc": "Seamless recovery plans for the first 30 days after discharge",
+        "href": "/services/hospital-discharge"
+      },
+      {
+        "title": "Vaccination at Home",
+        "desc": "Adult and senior immunisations delivered safely at home",
+        "href": "/coming-soon?page=vaccination"
+      }
+    ]
+  },
+  "hero": {
+    "eyebrow": "Home Healthcare Platform",
+    "title": "Hospital-grade care, right where your family feels safest.",
+    "subtitle": "Connect patients, families, verified nurses, and physicians in one calm, transparent workspace — from hospital discharge to everyday recovery.",
+    "ctaPrimary": "Get started",
+    "ctaSecondary": "I already have an account",
+    "ctaExplore": "Explore workspaces",
+    "trustItems": [
+      "Verified nurses & clinicians",
+      "Live family updates & reports",
+      "24/7 clinical escalation support"
+    ]
+  },
+  "services": {
+    "eyebrow": "Care Services",
+    "title": "Thoughtful care designed around your home",
+    "subtitle": "Whether you need a single nursing visit or continuous post-discharge recovery support, VivoQuest coordinates every step.",
+    "learnMore": "Learn more",
+    "cards": [
+      {
+        "id": "ltc",
+        "badge": "Continuous Care",
+        "title": "Long-Term Care",
+        "desc": "Structured daily or weekly care plans for seniors and chronic conditions, backed by a dedicated nurse and doctor oversight.",
+        "href": "/services/long-term-care",
+        "image": "/landing/photo-1.png"
+      },
+      {
+        "id": "hv",
+        "badge": "On-Demand",
+        "title": "Home Visit",
+        "desc": "Book a verified nurse for vitals checks, injections, catheter care, dressing changes, and quick post-procedure check-ins.",
+        "href": "/services/home-visit",
+        "image": "/landing/photo-3.png"
+      },
+      {
+        "id": "hd",
+        "badge": "Post-Hospital",
+        "title": "Hospital Discharge",
+        "desc": "A guided recovery pathway from hospital bed to home — medication schedules, vitals tracking, and early warning alerts.",
+        "href": "/services/hospital-discharge",
+        "image": "/landing/photo-2.png"
+      }
+    ]
+  },
+  "roles": {
+    "eyebrow": "Workspaces",
+    "title": "One platform, tailored for every role",
+    "subtitle": "Explore the dedicated workspace built for each member of your care circle.",
+    "openWorkspace": "Sign in to workspace",
+    "items": [
+      {
+        "role": "Patient",
+        "desc": "View today's visits, medicines, vitals, and reach your care team in one tap.",
+        "tag": "Personal Health"
+      },
+      {
+        "role": "Family",
+        "desc": "Stay informed from anywhere with real-time visit reports, photos, and alerts.",
+        "tag": "Care Circle"
+      },
+      {
+        "role": "Nurse",
+        "desc": "Clear visit schedules, digital checklists, vitals capture, and doctor handoffs.",
+        "tag": "Field Clinical"
+      },
+      {
+        "role": "Doctor",
+        "desc": "Approve care plans, monitor recovery trends, and respond to clinical escalations.",
+        "tag": "Oversight"
+      },
+      {
+        "role": "Coordinator / Admin",
+        "desc": "Assign verified nurses, manage billing, support requests, and safety reports.",
+        "tag": "Operations"
+      }
+    ]
+  },
+  "safety": {
+    "eyebrow": "Safety & Trust",
+    "title": "Built for clinical safety and family peace of mind",
+    "subtitle": "Every nurse is background-verified and credential-checked. Every visit is logged with timestamps, vitals, and family-visible notes.",
+    "cta": "Visit Safety & Trust",
+    "reportCta": "Report a concern",
+    "pillars": [
+      {
+        "title": "Verified Credentials",
+        "desc": "Nursing council registration, ID verification, and reference checks before any first visit."
+      },
+      {
+        "title": "Visit Handshake & Logs",
+        "desc": "Arrival confirmation, structured vitals entry, and clear post-visit reports shared immediately."
+      },
+      {
+        "title": "Fast Escalation",
+        "desc": "Abnormal vitals or urgent concerns automatically flag the supervising doctor and care desk."
+      }
+    ],
+    "form": {
+      "title": "Report a concern",
+      "subtitle": "If something felt unsafe or needs urgent attention, share it here. Our safety team reviews every report promptly.",
+      "name": "Your name",
+      "contact": "Phone number or email",
+      "city": "City",
+      "category": "Category",
+      "categories": [
+        "Patient safety",
+        "Nurse conduct",
+        "Billing or payment",
+        "Missed or late visit",
+        "Privacy / data concern",
+        "Other"
+      ],
+      "description": "What happened?",
+      "descriptionPlaceholder": "Share relevant details such as date, visit ID, or what needs review...",
+      "submit": "Submit report",
+      "submitting": "Submitting...",
+      "successTitle": "Report received",
+      "successBody": "Thank you for letting us know. Please keep your reference number for follow-up:",
+      "another": "Submit another report"
+    }
+  },
+  "footer": {
+    "summary": "VivoQuest brings structured, hospital-grade home healthcare to families, nurses, and doctors across India.",
+    "cols": {
+      "services": "Services",
+      "platform": "Platform",
+      "support": "Support"
+    },
+    "links": {
+      "ltc": "Long-Term Care",
+      "hv": "Home Visit",
+      "hd": "Hospital Discharge",
+      "vaccination": "Vaccination at Home",
+      "workspaces": "Workspaces",
+      "store": "Care Store",
+      "webinars": "Webinars",
+      "signIn": "Sign in",
+      "safety": "Safety & Trust",
+      "report": "Report a concern",
+      "help": "Help Center",
+      "privacy": "Privacy Policy"
+    },
+    "rights": "© 2026 VivoQuest Healthcare. All rights reserved."
+  }
+}

@@ -10,6 +10,7 @@ import {
   Card,
   Drawer,
   Input,
+  PageHeader,
   Skeleton,
   Tabs,
   Toast,
@@ -230,7 +231,7 @@ export default function AdminCatalogsPage() {
                   >
                     <div>
                       <div className="flex items-center gap-2">
-                        <FlaskConical className="h-4 w-4 text-teal-700" />
+                        <FlaskConical className="h-4 w-4 text-[#4520B8]" />
                         <span className="font-bold text-slate-900">{t.name}</span>
                         <Badge tone={t.is_active ? "success" : "warning"}>
                           {t.is_active ? "Active" : "Draft / Inactive"}

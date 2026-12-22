@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { BarChart3 } from "lucide-react";
+import { BarChart3, Download } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -16,8 +16,9 @@ import {
   YAxis,
 } from "recharts";
 import AppShell from "@/components/AppShell";
-import { Badge, Card, EmptyState, Input, Select, Skeleton } from "@/components/ui";
+import { Badge, Card, ChartCard, EmptyState, ErrorState, Input, PageHeader, Select, Skeleton } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
+import { csvSafeCell } from "@/lib/formatters";
 
 interface ReportsData {
   visits_per_week: {
@@ -86,6 +87,25 @@ export default function AdminReportsPage() {
     loadReports(sess.token);
   }, [loadReports, router]);
 
+  const filteredVisits = completedVisits.filter((v) => {
+    if (searchPatient.trim() && !v.patient_name.toLowerCase().includes(searchPatient.trim().toLowerCase())) return false;
+    if (nurseFilter !== "ALL" && v.nurse_name !== nurseFilter) return false;
+    return true;
+  });
+
+  function handleExportVisitsCsv() {
+    const header = ["Visit ID", "Patient", "Nurse", "Date", "Time"];
+    const rows = filteredVisits.map((v) => [v.id, v.patient_name, v.nurse_name || "", v.visit_date, v.visit_time]);
+    const csv = [header, ...rows].map((r) => r.map(csvSafeCell).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "vivoquest_completed_visits.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <AppShell
       title="Reports & Analytics"
@@ -93,11 +113,31 @@ export default function AdminReportsPage() {
       role="admin"
       onLogout={() => clearSessionAndRedirect(router)}
     >
+      <PageHeader
+        eyebrow="INSIGHT"
+        title="Reports"
+        subtitle="Weekly visit trends, store clicks, and patient registrations (IST)"
+        action={
+          <button
+            type="button"
+            disabled={filteredVisits.length === 0}
+            onClick={handleExportVisitsCsv}
+            className="inline-flex items-center gap-2 rounded-xl bg-[#4520B8] px-4 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#3A1A9C] disabled:opacity-50 cursor-pointer"
+          >
+            <Download className="h-4 w-4" />
+            Export Visits CSV
+          </button>
+        }
+      />
       <div className="space-y-6">
         {error && (
-          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">
-            {error}
-          </div>
+          <ErrorState
+            message={error}
+            onRetry={() => {
+              const sess = getAdminSession();
+              if (sess) loadReports(sess.token);
+            }}
+          />
         )}
 
         {loading ? (
@@ -114,15 +154,15 @@ export default function AdminReportsPage() {
                 <div className="h-72 w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={data!.visits_per_week}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                      <XAxis dataKey="week" stroke="#64748B" />
-                      <YAxis allowDecimals={false} stroke="#64748B" />
+                      <CartesianGrid strokeDasharray="3 3" stroke="#EFEAFE" />
+                      <XAxis dataKey="week" stroke="#667085" />
+                      <YAxis allowDecimals={false} stroke="#667085" />
                       <Tooltip />
                       <Legend />
-                      <Bar dataKey="COMPLETED" stackId="a" fill="#15803D" name="Completed" />
-                      <Bar dataKey="CONFIRMED" stackId="a" fill="#1D4ED8" name="Confirmed" />
-                      <Bar dataKey="PROPOSED" stackId="a" fill="#D97706" name="Proposed" />
-                      <Bar dataKey="UNASSIGNED" stackId="a" fill="#64748B" name="Unassigned" />
+                      <Bar dataKey="COMPLETED" stackId="a" fill="#18845B" name="Completed" />
+                      <Bar dataKey="CONFIRMED" stackId="a" fill="#4520B8" name="Confirmed" />
+                      <Bar dataKey="PROPOSED" stackId="a" fill="#8A4B00" name="Proposed" />
+                      <Bar dataKey="UNASSIGNED" stackId="a" fill="#9E77ED" name="Unassigned" />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -137,11 +177,11 @@ export default function AdminReportsPage() {
                   <div className="h-64 w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={data!.store_clicks_by_product}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                        <XAxis dataKey="name" stroke="#64748B" />
-                        <YAxis allowDecimals={false} stroke="#64748B" />
+                        <CartesianGrid strokeDasharray="3 3" stroke="#EFEAFE" />
+                        <XAxis dataKey="name" stroke="#667085" />
+                        <YAxis allowDecimals={false} stroke="#667085" />
                         <Tooltip />
-                        <Bar dataKey="clicks" fill="#0F766E" name="Clicks" />
+                        <Bar dataKey="clicks" fill="#4520B8" name="Clicks" radius={[6, 6, 0, 0]} />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -155,11 +195,11 @@ export default function AdminReportsPage() {
                   <div className="h-64 w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <LineChart data={data!.new_patients_per_month}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                        <XAxis dataKey="month" stroke="#64748B" />
-                        <YAxis allowDecimals={false} stroke="#64748B" />
+                        <CartesianGrid strokeDasharray="3 3" stroke="#EFEAFE" />
+                        <XAxis dataKey="month" stroke="#667085" />
+                        <YAxis allowDecimals={false} stroke="#667085" />
                         <Tooltip />
-                        <Line type="monotone" dataKey="count" stroke="#0F766E" strokeWidth={2.5} name="New Patients" />
+                        <Line type="monotone" dataKey="count" stroke="#6D42E8" strokeWidth={2.5} name="New Patients" />
                       </LineChart>
                     </ResponsiveContainer>
                   </div>
@@ -189,22 +229,16 @@ export default function AdminReportsPage() {
                 />
               </div>
               <div className="space-y-2">
-                {completedVisits
-                  .filter((v) => {
-                    if (searchPatient.trim() && !v.patient_name.toLowerCase().includes(searchPatient.trim().toLowerCase())) return false;
-                    if (nurseFilter !== "ALL" && v.nurse_name !== nurseFilter) return false;
-                    return true;
-                  })
-                  .map((v) => {
+                {filteredVisits.map((v) => {
                     const etCount = extraTests.filter((t) => t.visit_id === v.id).length;
                     const eiList = extraItems.filter((i) => i.visit_id === v.id);
                     return (
-                      <div key={v.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-sm">
+                      <div key={v.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E8E3F7] bg-[#FAF9FE] p-3.5 text-sm">
                         <div>
-                          <div className="font-bold text-slate-900">
+                          <div className="font-bold text-[#17143A]">
                             {v.patient_name} · {v.visit_date} ({v.visit_time})
                           </div>
-                          <div className="text-xs text-slate-600">Nurse: {v.nurse_name || "—"}</div>
+                          <div className="text-xs text-[#667085]">Nurse: {v.nurse_name || "—"}</div>
                         </div>
                         <div className="flex flex-wrap gap-2">
                           {etCount > 0 ? <Badge tone="info">Extra tests ({etCount})</Badge> : null}

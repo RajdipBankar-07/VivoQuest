@@ -28,6 +28,7 @@ uploads/
 media/
 *.sqlite3
 *.db
+*.dump
 pgdata/
 postgres-data/
 vivoquest_pgdata/

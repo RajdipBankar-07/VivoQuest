@@ -13,6 +13,7 @@ import {
   Drawer,
   EmptyState,
   Input,
+  PageHeader,
   Select,
   Skeleton,
   StatusChip,
@@ -476,6 +477,11 @@ export default function AdminNursesPage() {
       role="admin"
       onLogout={() => clearSessionAndRedirect(router)}
     >
+      <PageHeader
+        eyebrow="MANAGE"
+        title="Nurses"
+        subtitle="Nurse profiles, leave requests, weekly availability, and ID verification"
+      />
       <div className="space-y-6">
         {tempCredsBanner && (
           <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-5 py-4 text-sm font-semibold text-emerald-900">

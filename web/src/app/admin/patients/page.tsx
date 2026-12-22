@@ -12,7 +12,9 @@ import {
   Column,
   Drawer,
   EmptyState,
+  ErrorState,
   Input,
+  PageHeader,
   SearchBox,
   Select,
   Skeleton,
@@ -210,16 +212,30 @@ export default function AdminPatientsPage() {
       role="admin"
       onLogout={() => clearSessionAndRedirect(router)}
     >
+      <PageHeader
+        eyebrow="MANAGE"
+        title="Patients"
+        subtitle="Search, filter, or register a patient in CARE EMR"
+        action={
+          <Button variant="primary" onClick={() => setDrawerOpen(true)}>
+            <UserPlus className="h-4 w-4" />
+            Register Patient
+          </Button>
+        }
+      />
       <div className="space-y-6">
+        {error && (
+          <ErrorState
+            message={error}
+            onRetry={() => {
+              const sess = getAdminSession();
+              if (sess) loadPatients(sess.token);
+            }}
+          />
+        )}
         <Card
           title="Registered Patients"
-          subtitle="Search, filter, or register a new patient in CARE EMR"
-          action={
-            <Button variant="primary" onClick={() => setDrawerOpen(true)}>
-              <UserPlus className="h-4 w-4" />
-              Register Patient
-            </Button>
-          }
+          subtitle="All active patient records"
         >
           <div className="mb-4 flex flex-wrap items-center gap-3">
             <SearchBox

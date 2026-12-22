@@ -23,10 +23,10 @@ def verify_password(password: str, password_hash: str) -> bool:
     return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
 
 
-def create_access_token(user_id: int, role: str, token_version: int = 0) -> str:
+def create_access_token(user_id: int, role: str, token_version: int = 0, scope: str = "web") -> str:
     """Create a signed JWT access token."""
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes)
-    payload = {"sub": str(user_id), "role": role, "tv": token_version, "exp": expire}
+    payload = {"sub": str(user_id), "role": role, "tv": token_version, "scope": scope, "exp": expire}
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
@@ -96,17 +96,24 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session revoked",
         )
+    user._token_scope = str(payload.get("scope", "web"))
     return user
 
 
 def require_roles(*allowed_roles: str):
-    """Dependency that enforces the user has one of the allowed roles."""
+    """Dependency that enforces the user has one of the allowed roles and valid token scope."""
 
     def _checker(current_user: User = Depends(get_current_user)) -> User:
         if current_user.role.name not in allowed_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Role '{current_user.role.name}' is not allowed for this action",
+            )
+        token_scope = getattr(current_user, "_token_scope", "web")
+        if token_scope == "mobile" and set(allowed_roles).issubset({"admin", "doctor"}):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Mobile tokens cannot access web-only clinical or admin APIs",
             )
         return current_user
 

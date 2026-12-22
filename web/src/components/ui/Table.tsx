@@ -15,7 +15,7 @@ export function Table<T>({
   columns,
   rows,
   rowKey,
-  maxHeight = "max-h-[420px]",
+  maxHeight = "max-h-[460px]",
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -23,25 +23,25 @@ export function Table<T>({
   maxHeight?: string;
 }) {
   return (
-    <div className={`overflow-auto rounded-lg border border-slate-200 ${maxHeight}`}>
+    <div className={`overflow-auto rounded-2xl border border-[#E8E3F7] bg-white ${maxHeight}`}>
       <table className="w-full border-collapse text-left text-sm">
-        <thead className="sticky top-0 z-10 bg-slate-50 shadow-[inset_0_-1px_0_#E2E8F0]">
+        <thead className="sticky top-0 z-10 bg-[#F7F5FF] shadow-[inset_0_-1px_0_#E8E3F7]">
           <tr>
             {columns.map((c) => (
               <th
                 key={c.key}
-                className={`px-4 py-3 text-sm font-semibold text-slate-600 ${c.className || ""}`}
+                className={`px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#667085] ${c.className || ""}`}
               >
                 {c.header}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-200 bg-white">
+        <tbody className="divide-y divide-[#F1EEFA] bg-white">
           {rows.map((row, idx) => (
-            <tr key={rowKey(row, idx)} className="transition-colors hover:bg-slate-50/80">
+            <tr key={rowKey(row, idx)} className="transition-colors hover:bg-[#FAF9FE]">
               {columns.map((c) => (
-                <td key={c.key} className={`px-4 py-3 text-[15px] text-slate-800 ${c.className || ""}`}>
+                <td key={c.key} className={`px-4 py-3 text-sm text-[#17143A] ${c.className || ""}`}>
                   {c.render(row)}
                 </td>
               ))}
@@ -53,6 +53,8 @@ export function Table<T>({
   );
 }
 
+export const DataTable = Table;
+
 export function Pagination({
   page,
   totalPages,
@@ -63,10 +65,10 @@ export function Pagination({
   onPageChange: (next: number) => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 pt-2 text-sm text-slate-600">
+    <div className="flex items-center justify-between gap-4 pt-3 text-sm text-[#667085]">
       <span>
-        Page <strong className="text-slate-900">{page}</strong> of{" "}
-        <strong className="text-slate-900">{Math.max(1, totalPages)}</strong>
+        Page <strong className="text-[#17143A]">{page}</strong> of{" "}
+        <strong className="text-[#17143A]">{Math.max(1, totalPages)}</strong>
       </span>
       <div className="flex items-center gap-2">
         <Button

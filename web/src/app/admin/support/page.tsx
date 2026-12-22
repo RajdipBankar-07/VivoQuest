@@ -8,8 +8,11 @@ import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
+  ErrorState,
   Input,
+  PageHeader,
   Skeleton,
   StatusChip,
   Toast,
@@ -59,6 +62,8 @@ export default function AdminSupportInboxPage() {
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
     open: false,
     msg: "",
@@ -67,6 +72,7 @@ export default function AdminSupportInboxPage() {
 
   const loadThreads = useCallback(async (token: string, mode: "all" | "open" | "charge") => {
     setLoading(true);
+    setError("");
     try {
       const qs = new URLSearchParams();
       if (mode === "open") qs.set("status", "OPEN");
@@ -77,7 +83,13 @@ export default function AdminSupportInboxPage() {
         clearSessionAndRedirect(router);
         return;
       }
-      if (res.ok) setThreads(await res.json());
+      if (!res.ok) {
+        setError("Could not load support threads.");
+        return;
+      }
+      setThreads(await res.json());
+    } catch {
+      setError("Could not reach backend.");
     } finally {
       setLoading(false);
     }
@@ -193,19 +205,19 @@ export default function AdminSupportInboxPage() {
                 <Skeleton className="h-32 w-full" />
               ) : threads.length === 0 ? (
                 <EmptyState
-                  icon={<MessageSquare className="h-6 w-6 text-teal-600" />}
+                  icon={<MessageSquare className="h-6 w-6 text-[#4520B8]" />}
                   title="No support threads"
                   description="Patient support messages and charge questions appear here."
                 />
               ) : (
-                <div className="divide-y divide-slate-200">
+                <div className="divide-y divide-[#F1EEFA]">
                   {threads.map((th) => (
                     <button
                       key={th.id}
                       type="button"
                       onClick={() => openThread(th)}
                       className={`w-full text-left py-3 px-2 rounded-lg transition-colors cursor-pointer ${
-                        selectedThread?.id === th.id ? "bg-teal-50" : "hover:bg-slate-50"
+                        selectedThread?.id === th.id ? "bg-[#F3EFFE]" : "hover:bg-[#FAF9FE]"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -218,16 +230,16 @@ export default function AdminSupportInboxPage() {
                         </div>
                       </div>
                       {th.linked_item_context ? (
-                        <div className="mt-1 text-xs font-semibold text-teal-700">
+                        <div className="mt-1 text-xs font-semibold text-[#4520B8]">
                           Charge: {th.linked_item_context.name} (₹{th.linked_item_context.total})
                         </div>
                       ) : th.visit_id ? (
-                        <div className="mt-1 text-xs font-semibold text-slate-600">
+                        <div className="mt-1 text-xs font-semibold text-[#667085]">
                           Visit #{th.visit_id}
                         </div>
                       ) : null}
                       {th.last_message ? (
-                        <div className="mt-1 text-xs text-slate-600 line-clamp-2">
+                        <div className="mt-1 text-xs text-[#667085] line-clamp-2">
                           {th.last_message.text}
                         </div>
                       ) : null}
@@ -248,7 +260,7 @@ export default function AdminSupportInboxPage() {
             >
               {!selectedThread ? (
                 <EmptyState
-                  icon={<MessageSquare className="h-6 w-6 text-teal-600" />}
+                  icon={<MessageSquare className="h-6 w-6 text-[#4520B8]" />}
                   title="No thread selected"
                   description="Pick a thread from the left to view context and reply."
                 />
@@ -256,13 +268,13 @@ export default function AdminSupportInboxPage() {
                 <Skeleton className="h-40 w-full" />
               ) : (
                 <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF9FE] p-3 text-xs">
                     <div className="space-y-1">
-                      <div className="font-bold text-slate-800">
+                      <div className="font-bold text-[#17143A]">
                         Topic: {selectedThread.topic} · Status: {selectedThread.status}
                       </div>
                       {selectedThread.linked_item_context ? (
-                        <div className="text-slate-600">
+                        <div className="text-[#667085]">
                           Linked item: <strong>{selectedThread.linked_item_context.name}</strong> (₹
                           {selectedThread.linked_item_context.total}, {selectedThread.linked_item_context.status})
                           {selectedThread.linked_item_context.admin_note
@@ -270,7 +282,7 @@ export default function AdminSupportInboxPage() {
                             : ""}
                         </div>
                       ) : selectedThread.visit_id ? (
-                        <div className="text-slate-600">Linked Visit #{selectedThread.visit_id}</div>
+                        <div className="text-[#667085]">Linked Visit #{selectedThread.visit_id}</div>
                       ) : null}
                     </div>
                     {selectedThread.status === "OPEN" ? (
@@ -279,7 +291,7 @@ export default function AdminSupportInboxPage() {
                         variant="secondary"
                         disabled={busyKey !== null}
                         loading={busyKey === "close"}
-                        onClick={handleCloseThread}
+                        onClick={() => setConfirmCloseOpen(true)}
                       >
                         <XCircle className="h-4 w-4 mr-1" />
                         Close Thread
@@ -293,8 +305,8 @@ export default function AdminSupportInboxPage() {
                         key={m.id}
                         className={`rounded-xl px-3.5 py-2.5 text-sm ${
                           m.sender === "ADMIN"
-                            ? "ml-8 bg-teal-600 text-white"
-                            : "mr-8 border border-slate-200 bg-white text-slate-900"
+                            ? "ml-8 bg-[#4520B8] text-white"
+                            : "mr-8 border border-[#E8E3F7] bg-white text-[#17143A]"
                         }`}
                       >
                         <div className="text-[11px] font-bold opacity-80">
@@ -335,6 +347,20 @@ export default function AdminSupportInboxPage() {
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmCloseOpen}
+        title="Close support thread?"
+        message="This will mark the support thread as closed. The patient will no longer see it as open."
+        confirmLabel="Close Thread"
+        danger
+        loading={busyKey === "close"}
+        onCancel={() => setConfirmCloseOpen(false)}
+        onConfirm={async () => {
+          setConfirmCloseOpen(false);
+          await handleCloseThread();
+        }}
+      />
 
       <Toast
         open={toast.open}

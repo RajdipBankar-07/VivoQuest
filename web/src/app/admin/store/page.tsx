@@ -9,15 +9,18 @@ import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   Drawer,
   EmptyState,
   Input,
+  PageHeader,
   Select,
   Skeleton,
   Textarea,
   Toast,
 } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
+import { formatInr, validateRupeeAmount } from "@/lib/formatters";
 
 const CATEGORIES = ["Beds", "Chairs", "Nutrition", "Mobility", "Monitoring"];
 
@@ -220,6 +223,11 @@ export default function AdminStorePage() {
       role="admin"
       onLogout={() => clearSessionAndRedirect(router)}
     >
+      <PageHeader
+        eyebrow="COMMERCE AND INSIGHTS"
+        title="Store management"
+        subtitle="Manage home-care equipment and nutrition products in INR"
+      />
       <div className="space-y-6">
         <Card
           title="Store Products"
@@ -296,7 +304,7 @@ export default function AdminStorePage() {
                       <span className="text-lg font-bold text-slate-900">
                         ₹{p.price_inr.toLocaleString("en-IN")}
                       </span>
-                      <span className="text-sm font-semibold text-teal-700">
+                      <span className="text-sm font-semibold text-[#4520B8]">
                         {p.click_count} click{p.click_count === 1 ? "" : "s"}
                       </span>
                     </div>
@@ -394,7 +402,7 @@ export default function AdminStorePage() {
               type="checkbox"
               checked={isActive}
               onChange={(e) => setIsActive(e.target.checked)}
-              className="h-4 w-4 accent-teal-700"
+              className="h-4 w-4 accent-[#4520B8]"
             />
             Active (visible to patients &amp; family)
           </label>
@@ -416,14 +424,14 @@ export default function AdminStorePage() {
                   Image Preview
                 </div>
               )}
-              <div className="text-xs font-semibold text-teal-700">{category}</div>
+              <div className="text-xs font-semibold text-[#4520B8]">{category}</div>
               <div className="mt-0.5 text-base font-bold text-slate-900">{name || "Product Name"}</div>
               <div className="mt-1 text-sm text-slate-600">{shortDesc || "Short product description..."}</div>
               <div className="mt-3 flex items-center justify-between">
                 <span className="text-lg font-bold text-slate-900">
                   ₹{priceInr ? Number(priceInr).toLocaleString("en-IN") : "0"}
                 </span>
-                <span className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white">Buy</span>
+                <span className="rounded-lg bg-[#4520B8] px-3 py-1.5 text-xs font-semibold text-white">Buy</span>
               </div>
             </div>
           </div>

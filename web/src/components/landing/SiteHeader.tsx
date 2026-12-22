@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   ChevronDown,
   FlaskConical,
@@ -12,52 +12,157 @@ import {
   Menu,
   Phone,
   Search,
+  ShoppingBag,
   ShoppingCart,
+  Trash2,
   Upload,
   User,
   X,
 } from "lucide-react";
 import { useLanguage } from "@/i18n/LanguageContext";
+import { API_URL, getAdminSession, getRoleHomePath } from "@/lib/adminAuth";
+import { SITE_CONFIG } from "@/lib/siteConfig";
+import {
+  clearCart,
+  getCartEntries,
+  LandingCartEntry,
+  PublicStoreProduct,
+  removeFromCart,
+} from "@/lib/landingCart";
+
+type MenuKey = "city" | "help" | "lang" | "services" | "cart" | null;
+
+function extractFirstName(fullName: string): string {
+  const cleaned = (fullName || "").trim();
+  if (!cleaned || cleaned.includes("@")) return "User";
+  return cleaned.split(/\s+/)[0];
+}
 
 export function SiteHeader() {
   const { lang, setLang, t } = useLanguage();
   const router = useRouter();
+  const pathname = usePathname();
+  const headerRef = useRef<HTMLElement>(null);
+
   const [city, setCity] = useState("Select city");
-  const [cityOpen, setCityOpen] = useState(false);
-  const [langOpen, setLangOpen] = useState(false);
-  const [servicesOpen, setServicesOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [cartEntries, setCartEntries] = useState<LandingCartEntry[]>([]);
+  const [catalogMap, setCatalogMap] = useState<Record<number, PublicStoreProduct>>({});
+  const [session, setSession] = useState<{ firstName: string; role: string } | null>(null);
+
+  const isMr = lang === "mr";
+
+  useEffect(() => {
+    const sess = getAdminSession();
+    if (sess) {
+      setSession({ firstName: extractFirstName(sess.name), role: sess.role });
+    } else {
+      setSession(null);
+    }
+  }, [pathname]);
+
+  useEffect(() => {
+    setCartEntries(getCartEntries());
+    const syncCart = () => setCartEntries(getCartEntries());
+    window.addEventListener("vq-cart-updated", syncCart);
+    return () => window.removeEventListener("vq-cart-updated", syncCart);
+  }, []);
+
+  useEffect(() => {
+    if (openMenu !== "cart" || cartEntries.length === 0) return;
+    let cancelled = false;
+    fetch(`${API_URL}/public/store/products?limit=50`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.items) return;
+        const next: Record<number, PublicStoreProduct> = {};
+        for (const p of data.items as PublicStoreProduct[]) {
+          next[p.id] = p;
+        }
+        setCatalogMap(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [openMenu, cartEntries.length]);
+
+  useEffect(() => {
+    function handleOutside(e: MouseEvent) {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpenMenu(null);
+    }
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, []);
+
+  const cartCount = cartEntries.reduce((sum, item) => sum + item.qty, 0);
+  const cartTotal = cartEntries.reduce((sum, entry) => {
+    const p = catalogMap[entry.id];
+    return sum + (p ? p.price * entry.qty : 0);
+  }, 0);
+
+  function toggleMenu(key: MenuKey) {
+    setOpenMenu((prev) => (prev === key ? null : key));
+  }
 
   function handleSearch(e: React.FormEvent) {
     e.preventDefault();
-    const q = query.trim().toLowerCase();
+    const q = query.trim();
     if (!q) return;
-    if (q.includes("long") || q.includes("ltc") || q.includes("दीर्घ")) {
+    const low = q.toLowerCase();
+    if (low.includes("long") || low.includes("ltc") || low.includes("दीर्घ")) {
       router.push("/services/long-term-care");
-    } else if (q.includes("visit") || q.includes("home") || q.includes("होम")) {
+    } else if (low.includes("visit") || low.includes("home") || low.includes("होम")) {
       router.push("/services/home-visit");
-    } else if (q.includes("discharge") || q.includes("hospital") || q.includes("डिस्चार्ज")) {
+    } else if (low.includes("discharge") || low.includes("hospital") || low.includes("डिस्चार्ज")) {
       router.push("/services/hospital-discharge");
-    } else if (q.includes("safe") || q.includes("trust") || q.includes("report") || q.includes("सुरक्षा")) {
+    } else if (low.includes("safe") || low.includes("trust") || low.includes("सुरक्षा")) {
       router.push("/safety");
-    } else if (q.includes("role") || q.includes("workspace") || q.includes("nurse") || q.includes("doctor")) {
-      router.push("/#workspaces");
     } else {
-      router.push(`/coming-soon?page=${encodeURIComponent(query.trim())}`);
+      router.push(`/store?q=${encodeURIComponent(q.slice(0, 100))}`);
     }
     setMobileOpen(false);
+    setOpenMenu(null);
   }
+
+  const navLabels = {
+    ourServices: isMr ? "आमच्या सेवा" : "Our Services",
+    longTermCare: isMr ? "दीर्घकालीन काळजी" : "Long Term Care",
+    homeVisit: isMr ? "होम व्हिजिट" : "Home Visit",
+    store: isMr ? "स्टोअर" : "Store",
+    diagnostics: isMr ? "तपासणी" : "Diagnostics",
+    vaccination: isMr ? "लसीकरण" : "Adult Vaccination",
+    safety: isMr ? "सुरक्षा आणि विश्वास" : "Safety and trust",
+    uploadRx: isMr ? "प्रिस्क्रिप्शन अपलोड" : "Upload Prescription",
+    labReport: isMr ? "लॅब रिपोर्ट" : "Lab Report",
+    cart: isMr ? "कार्ट" : "Cart",
+    login: isMr ? "लॉगिन" : "Login",
+    dashboard: isMr ? "डॅशबोर्डवर जा" : "Go to dashboard",
+    needHelp: isMr ? "मदत हवी?" : "Need help?",
+    searchPlaceholder: isMr ? "सेवा, केअर प्लॅन किंवा स्टोअर शोधा" : "Search services, care plans, store items",
+    selectCity: city === "Select city" && isMr ? "शहर निवडा" : city,
+  };
 
   return (
     <header
+      ref={headerRef}
       className="sticky top-0 z-50 bg-white shadow-sm"
       style={{ fontFamily: "var(--font-manrope), sans-serif" }}
     >
-      {/* Top white utility bar — matches design .hd-in (height: 62px) */}
-      <div className="mx-auto flex h-[62px] max-w-none items-center justify-between gap-5 px-4 sm:px-6 lg:px-[28px]">
-        {/* Left: Brand + Select city */}
-        <div className="flex items-center gap-6">
+      {/* Top white utility bar */}
+      <div className="mx-auto flex h-[62px] max-w-none items-center justify-between gap-4 px-4 sm:px-6 lg:px-[28px]">
+        <div className="flex items-center gap-5">
           <Link href="/" className="flex shrink-0 items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-[#6D42E8] to-[#4520B8] text-white shadow-sm">
               <svg viewBox="0 0 24 24" className="h-4.5 w-4.5" fill="none" stroke="currentColor" strokeWidth="2">
@@ -85,13 +190,14 @@ export function SiteHeader() {
           <div className="relative hidden sm:block">
             <button
               type="button"
-              onClick={() => setCityOpen((v) => !v)}
+              onClick={() => toggleMenu("city")}
               className="flex items-center gap-1.5 text-sm font-medium text-[#17143A] transition hover:text-[#5B2FD6]"
             >
               <MapPin className="h-4 w-4 text-[#4A4766]" />
-              <span>{city}</span>
+              <span>{navLabels.selectCity}</span>
+              <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
-            {cityOpen && (
+            {openMenu === "city" && (
               <div className="absolute left-0 top-full z-50 mt-2 w-44 rounded-xl border border-[#E8E3F7] bg-white py-1 text-[#17143A] shadow-xl">
                 {t.header.cities.map((c) => (
                   <button
@@ -99,7 +205,7 @@ export function SiteHeader() {
                     type="button"
                     onClick={() => {
                       setCity(c);
-                      setCityOpen(false);
+                      setOpenMenu(null);
                     }}
                     className="flex w-full items-center px-3.5 py-2 text-left text-xs font-medium hover:bg-[#F5F2FF] hover:text-[#5B2FD6]"
                   >
@@ -112,13 +218,14 @@ export function SiteHeader() {
         </div>
 
         {/* Center: Search bar */}
-        <form onSubmit={handleSearch} className="hidden flex-1 max-w-md lg:flex">
+        <form onSubmit={handleSearch} className="hidden max-w-md flex-1 lg:flex">
           <div className="relative w-full">
             <input
               type="search"
+              maxLength={100}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search for services, care plans"
+              placeholder={navLabels.searchPlaceholder}
               className="w-full rounded-lg border border-[#E2DAF8] bg-[#FAF9FE] py-2 pl-4 pr-10 text-sm text-[#17143A] placeholder:text-[#7D7896] focus:border-[#5B2FD6] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#5B2FD6]/15"
             />
             <button
@@ -131,28 +238,62 @@ export function SiteHeader() {
           </div>
         </form>
 
-        {/* Right: Phone, Need Help, EN switch */}
-        <div className="hidden items-center gap-5 text-sm md:flex">
+        {/* Right: Phone, Need help?, Language */}
+        <div className="hidden items-center gap-4 text-sm md:flex">
           <a
-            href="tel:9240299624"
+            href={`tel:${SITE_CONFIG.HELP_PHONE}`}
             className="flex items-center gap-1.5 font-medium text-[#17143A] hover:text-[#5B2FD6]"
           >
             <Phone className="h-4 w-4 text-[#4A4766]" />
-            <span>9240299624</span>
+            <span>{SITE_CONFIG.HELP_PHONE}</span>
           </a>
-
-          <Link
-            href="/safety#report-concern"
-            className="flex items-center gap-1.5 font-medium text-[#17143A] hover:text-[#5B2FD6]"
-          >
-            <Headphones className="h-4 w-4 text-[#4A4766]" />
-            <span>Need Help?</span>
-          </Link>
 
           <div className="relative">
             <button
               type="button"
-              onClick={() => setLangOpen((v) => !v)}
+              onClick={() => toggleMenu("help")}
+              className="flex items-center gap-1.5 font-medium text-[#17143A] hover:text-[#5B2FD6]"
+            >
+              <Headphones className="h-4 w-4 text-[#4A4766]" />
+              <span>{navLabels.needHelp}</span>
+            </button>
+            {openMenu === "help" && (
+              <div className="absolute right-0 top-full z-50 mt-2 w-56 rounded-2xl border border-[#E8E3F7] bg-white p-2 text-[#17143A] shadow-xl">
+                <a
+                  href={`tel:${SITE_CONFIG.HELP_PHONE}`}
+                  onClick={() => setOpenMenu(null)}
+                  className="block rounded-xl px-3.5 py-2 hover:bg-[#F5F2FF]"
+                >
+                  <div className="text-xs font-bold text-[#1B0A5C]">Call {SITE_CONFIG.HELP_PHONE}</div>
+                  <div className="text-[11px] text-[#6B6785]">Care helpline</div>
+                </a>
+                {SITE_CONFIG.HELP_WHATSAPP_URL && (
+                  <a
+                    href={SITE_CONFIG.HELP_WHATSAPP_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setOpenMenu(null)}
+                    className="block rounded-xl px-3.5 py-2 hover:bg-[#F5F2FF]"
+                  >
+                    <div className="text-xs font-bold text-[#15803D]">WhatsApp Support</div>
+                  </a>
+                )}
+                <Link
+                  href="/safety#report-concern"
+                  onClick={() => setOpenMenu(null)}
+                  className="block rounded-xl px-3.5 py-2 hover:bg-[#F5F2FF]"
+                >
+                  <div className="text-xs font-bold text-[#1B0A5C]">Report a Concern</div>
+                  <div className="text-[11px] text-[#6B6785]">Safety &amp; trust desk</div>
+                </Link>
+              </div>
+            )}
+          </div>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => toggleMenu("lang")}
               className="flex items-center gap-1.5 rounded-full border border-[#DDD6F3] bg-white px-3 py-1 text-xs font-semibold text-[#17143A] transition hover:border-[#A78BFF]"
               aria-label="Switch language"
             >
@@ -160,13 +301,13 @@ export function SiteHeader() {
               <span>{lang === "mr" ? "MR" : "EN"}</span>
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
-            {langOpen && (
+            {openMenu === "lang" && (
               <div className="absolute right-0 top-full z-50 mt-1.5 w-28 rounded-xl border border-[#E8E3F7] bg-white py-1 shadow-xl">
                 <button
                   type="button"
                   onClick={() => {
                     setLang("en");
-                    setLangOpen(false);
+                    setOpenMenu(null);
                   }}
                   className={`block w-full px-3.5 py-1.5 text-left text-xs ${
                     lang === "en" ? "font-bold text-[#3A1A9C]" : "text-[#4A4766]"
@@ -178,7 +319,7 @@ export function SiteHeader() {
                   type="button"
                   onClick={() => {
                     setLang("mr");
-                    setLangOpen(false);
+                    setOpenMenu(null);
                   }}
                   className={`block w-full px-3.5 py-1.5 text-left text-xs ${
                     lang === "mr" ? "font-bold text-[#3A1A9C]" : "text-[#4A4766]"
@@ -202,109 +343,200 @@ export function SiteHeader() {
         </button>
       </div>
 
-      {/* Bottom purple navigation bar — matches design .nb-in (height: 60px, font 15px bold) */}
+      {/* Bottom purple navigation bar */}
       <div className="hidden bg-gradient-to-r from-[#3A1A9C] via-[#4520B8] to-[#3A1A9C] text-white md:block">
-        <div className="mx-auto flex h-[60px] max-w-none items-center justify-between gap-6 px-[19px] pr-[40px] text-[15px] font-bold">
-          <nav className="flex items-center gap-5">
-            <div
-              className="relative"
-              onMouseEnter={() => setServicesOpen(true)}
-              onMouseLeave={() => setServicesOpen(false)}
-            >
+        <div className="mx-auto flex h-[56px] max-w-none items-center justify-between gap-4 px-4 text-[13.5px] font-semibold tracking-[-0.01em] sm:px-6 lg:px-[28px] xl:text-[14.5px]">
+          <nav className="flex items-center gap-4 lg:gap-5 xl:gap-6">
+            {/* Our Services */}
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => setServicesOpen((v) => !v)}
-                className="flex items-center gap-1 py-0.5 font-semibold text-white/95 hover:text-white"
+                onClick={() => toggleMenu("services")}
+                className="flex items-center gap-1 whitespace-nowrap text-white/95 transition hover:text-white"
               >
-                Our Services
+                <span>{navLabels.ourServices}</span>
                 <ChevronDown className="h-3.5 w-3.5 opacity-80" />
               </button>
-              {servicesOpen && (
-                <div className="absolute left-0 top-full z-50 w-72 pt-2">
-                  <div className="rounded-2xl border border-[#E8E3F7] bg-white p-2 text-[#17143A] shadow-xl">
-                    {t.header.servicesMenu.map((item) => (
-                      <Link
-                        key={item.href}
-                        href={item.href}
-                        onClick={() => setServicesOpen(false)}
-                        className="block rounded-xl px-3.5 py-2.5 transition hover:bg-[#F5F2FF]"
-                      >
-                        <div className="text-sm font-semibold text-[#1B0A5C]">{item.title}</div>
-                        <div className="mt-0.5 text-xs text-[#6B6785]">{item.desc}</div>
-                      </Link>
-                    ))}
-                  </div>
+              {openMenu === "services" && (
+                <div className="absolute left-0 top-full z-50 mt-3 w-72 rounded-2xl border border-[#E8E3F7] bg-white p-2 text-[#17143A] shadow-xl">
+                  {t.header.servicesMenu.map((item) => (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => setOpenMenu(null)}
+                      className="block rounded-xl px-3.5 py-2.5 transition hover:bg-[#F5F2FF]"
+                    >
+                      <div className="text-sm font-semibold text-[#1B0A5C]">{item.title}</div>
+                      <div className="mt-0.5 text-xs text-[#6B6785]">{item.desc}</div>
+                    </Link>
+                  ))}
                 </div>
               )}
             </div>
 
-            <Link
-              href="/services/long-term-care"
-              className="flex items-center gap-1 text-white/90 hover:text-white"
-            >
-              Long Term Care <ChevronDown className="h-3 w-3 opacity-70" />
+            <Link href="/services/long-term-care" className="whitespace-nowrap text-white/90 transition hover:text-white">
+              {navLabels.longTermCare}
+            </Link>
+            <Link href="/services/home-visit" className="whitespace-nowrap text-white/90 transition hover:text-white">
+              {navLabels.homeVisit}
             </Link>
             <Link
-              href="/services/home-visit"
-              className="flex items-center gap-1 text-white/90 hover:text-white"
+              href="/store"
+              className={`whitespace-nowrap rounded-lg px-2.5 py-1 transition ${
+                pathname?.startsWith("/store")
+                  ? "bg-white/20 text-white"
+                  : "text-white/90 hover:bg-white/10 hover:text-white"
+              }`}
             >
-              Home Visit <ChevronDown className="h-3 w-3 opacity-70" />
+              {navLabels.store}
             </Link>
-            <Link
-              href="/coming-soon?page=marketplace"
-              className="flex items-center gap-1 text-white/90 hover:text-white"
-            >
-              Marketplace <ChevronDown className="h-3 w-3 opacity-70" />
+            <Link href="/coming-soon?page=diagnostics" className="whitespace-nowrap text-white/90 transition hover:text-white">
+              {navLabels.diagnostics}
             </Link>
-            <Link
-              href="/coming-soon?page=diagnostics"
-              className="hidden items-center gap-1 text-white/90 hover:text-white lg:flex"
-            >
-              Diagnostics <ChevronDown className="h-3 w-3 opacity-70" />
+            <Link href="/coming-soon?page=vaccination" className="hidden whitespace-nowrap text-white/90 transition hover:text-white xl:inline">
+              {navLabels.vaccination}
             </Link>
-            <Link
-              href="/coming-soon?page=vaccination"
-              className="hidden items-center gap-1 text-white/90 hover:text-white xl:flex"
-            >
-              Adult Vaccination <ChevronDown className="h-3 w-3 opacity-70" />
-            </Link>
-            <Link href="/safety" className="text-white/90 hover:text-white">
-              Safety and trust
+            <Link href="/safety" className="whitespace-nowrap text-white/90 transition hover:text-white">
+              {navLabels.safety}
             </Link>
           </nav>
 
-          <div className="flex items-center gap-4">
+          <div className="flex shrink-0 items-center gap-4 xl:gap-5">
             <Link
               href="/coming-soon?page=upload-prescription"
-              className="hidden items-center gap-1.5 text-white/90 hover:text-white xl:flex"
+              className="hidden items-center gap-1.5 whitespace-nowrap text-white/90 transition hover:text-white xl:flex"
             >
-              <Upload className="h-3.5 w-3.5" />
-              <span>Upload Prescription</span>
+              <Upload className="h-4 w-4" />
+              <span>{navLabels.uploadRx}</span>
             </Link>
             <Link
               href="/coming-soon?page=lab-report"
-              className="hidden items-center gap-1.5 text-white/90 hover:text-white lg:flex"
+              className="hidden items-center gap-1.5 whitespace-nowrap text-white/90 transition hover:text-white lg:flex"
             >
-              <FlaskConical className="h-3.5 w-3.5" />
-              <span>Lab Report</span>
+              <FlaskConical className="h-4 w-4" />
+              <span>{navLabels.labReport}</span>
             </Link>
-            <Link
-              href="/login"
-              className="flex items-center gap-1.5 font-semibold text-white hover:text-[#E0D7FF]"
-            >
-              <User className="h-3.5 w-3.5" />
-              <span>My Account</span>
-            </Link>
-            <Link
-              href="/coming-soon?page=cart"
-              className="relative flex items-center text-white hover:text-[#E0D7FF]"
-              aria-label="Cart"
-            >
-              <ShoppingCart className="h-4 w-4" />
-              <span className="absolute -right-2 -top-2 flex h-4 w-4 items-center justify-center rounded-full bg-white text-[10px] font-bold text-[#3A1A9C]">
-                0
-              </span>
-            </Link>
+
+            {/* Cart */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => toggleMenu("cart")}
+                className="relative flex items-center gap-1.5 whitespace-nowrap text-white/95 transition hover:text-white"
+                aria-label="Cart"
+              >
+                <span className="relative inline-flex items-center">
+                  <ShoppingCart className="h-4 w-4" />
+                  <span className="absolute -right-2 -top-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-white px-1 text-[10px] font-bold text-[#3A1A9C] shadow-xs">
+                    {cartCount}
+                  </span>
+                </span>
+                <span className="hidden pl-1 lg:inline">{navLabels.cart}</span>
+              </button>
+              {openMenu === "cart" && (
+                <div className="absolute right-0 top-full z-50 mt-3 w-80 rounded-2xl border border-[#E8E3F7] bg-white p-4 text-[#17143A] shadow-2xl">
+                  <div className="flex items-center justify-between border-b border-[#F1EEFA] pb-2.5">
+                    <span className="text-sm font-bold text-[#1B0A5C]">
+                      {navLabels.cart} ({cartCount})
+                    </span>
+                    {cartEntries.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setCartEntries(clearCart())}
+                        className="text-[11px] font-semibold text-[#6B6785] hover:text-red-600"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  {cartEntries.length === 0 ? (
+                    <div className="py-6 text-center">
+                      <ShoppingBag className="mx-auto h-7 w-7 text-[#A78BFF]" />
+                      <p className="mt-2 text-xs font-medium text-[#6B6785]">
+                        {isMr ? "तुमचे कार्ट रिकामे आहे." : "Your cart is empty."}
+                      </p>
+                      <Link
+                        href="/store"
+                        onClick={() => setOpenMenu(null)}
+                        className="mt-3 inline-block rounded-full bg-[#4520B8] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#3A1A9C]"
+                      >
+                        {isMr ? "स्टोअर पहा" : "Browse Store"}
+                      </Link>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="mt-3 max-h-56 space-y-2.5 overflow-y-auto">
+                        {cartEntries.map((entry) => {
+                          const p = catalogMap[entry.id];
+                          return (
+                            <div
+                              key={entry.id}
+                              className="flex items-center justify-between gap-2 rounded-xl bg-[#FAF9FE] px-3 py-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-bold text-[#17143A]">
+                                  {p ? p.name : `Product #${entry.id}`}
+                                </div>
+                                <div className="text-[11px] text-[#6B6785]">
+                                  {p ? `₹${p.price.toLocaleString("en-IN")}` : "Live price at checkout"} × {entry.qty}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setCartEntries(removeFromCart(entry.id))}
+                                className="rounded-lg p-1 text-[#6B6785] hover:bg-white hover:text-red-600"
+                                aria-label="Remove item"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {cartTotal > 0 && (
+                        <div className="mt-3 flex items-center justify-between border-t border-[#F1EEFA] pt-3">
+                          <span className="text-xs font-semibold text-[#6B6785]">Estimated Total</span>
+                          <span className="text-sm font-extrabold text-[#1B0A5C]">
+                            ₹{cartTotal.toLocaleString("en-IN")}
+                          </span>
+                        </div>
+                      )}
+                      <Link
+                        href="/store?checkout=1"
+                        onClick={() => setOpenMenu(null)}
+                        className="mt-3 block w-full rounded-xl bg-[#4520B8] px-3 py-2 text-center text-xs font-bold text-white hover:bg-[#3A1A9C]"
+                      >
+                        {isMr ? "चेकआउटसाठी स्टोअरवर जा" : "Review Cart & Checkout"}
+                      </Link>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Login OR First name + Go to dashboard */}
+            {session ? (
+              <div className="flex items-center gap-2">
+                <span className="hidden items-center gap-1 text-xs font-semibold text-white/95 lg:inline-flex">
+                  <User className="h-3.5 w-3.5" />
+                  {session.firstName}
+                </span>
+                <Link
+                  href={getRoleHomePath(session.role)}
+                  className="rounded-lg bg-white px-3.5 py-1.5 text-xs font-bold text-[#3A1A9C] shadow-xs transition hover:bg-[#F3EFFE]"
+                >
+                  {navLabels.dashboard}
+                </Link>
+              </div>
+            ) : (
+              <Link
+                href="/login"
+                className="rounded-lg bg-white px-4 py-1.5 text-xs font-bold text-[#3A1A9C] shadow-xs transition hover:bg-[#F3EFFE]"
+              >
+                {navLabels.login}
+              </Link>
+            )}
           </div>
         </div>
       </div>
@@ -317,9 +549,10 @@ export function SiteHeader() {
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B6785]" />
               <input
                 type="search"
+                maxLength={100}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search for services, care plans"
+                placeholder={navLabels.searchPlaceholder}
                 className="w-full rounded-lg border border-[#DDD6F3] bg-[#F8F6FE] py-2 pl-9 pr-4 text-sm text-[#17143A]"
               />
             </div>
@@ -337,18 +570,46 @@ export function SiteHeader() {
               </Link>
             ))}
             <Link
-              href="/#workspaces"
+              href="/store"
               onClick={() => setMobileOpen(false)}
               className="block rounded-xl px-3 py-2 text-sm font-semibold text-[#1B0A5C] hover:bg-[#F5F2FF]"
             >
-              Role workspaces
+              {navLabels.store} ({cartCount})
+            </Link>
+            <Link
+              href="/coming-soon?page=diagnostics"
+              onClick={() => setMobileOpen(false)}
+              className="block rounded-xl px-3 py-2 text-sm font-semibold text-[#1B0A5C] hover:bg-[#F5F2FF]"
+            >
+              {navLabels.diagnostics}
+            </Link>
+            <Link
+              href="/coming-soon?page=vaccination"
+              onClick={() => setMobileOpen(false)}
+              className="block rounded-xl px-3 py-2 text-sm font-semibold text-[#1B0A5C] hover:bg-[#F5F2FF]"
+            >
+              {navLabels.vaccination}
             </Link>
             <Link
               href="/safety"
               onClick={() => setMobileOpen(false)}
               className="block rounded-xl px-3 py-2 text-sm font-semibold text-[#1B0A5C] hover:bg-[#F5F2FF]"
             >
-              Safety and trust
+              {navLabels.safety}
+            </Link>
+            <Link
+              href="/coming-soon?page=upload-prescription"
+              onClick={() => setMobileOpen(false)}
+              className="block rounded-xl px-3 py-2 text-sm font-semibold text-[#1B0A5C] hover:bg-[#F5F2FF]"
+            >
+              {navLabels.uploadRx}
+            </Link>
+            <Link
+              href="/coming-soon?page=lab-report"
+              onClick={() => setMobileOpen(false)}
+              className="block rounded-xl px-3 py-2 text-sm font-semibold text-[#1B0A5C] hover:bg-[#F5F2FF]"
+            >
+              {navLabels.labReport}
             </Link>
           </div>
 
@@ -360,12 +621,23 @@ export function SiteHeader() {
             >
               {lang === "en" ? "मराठी" : "English"}
             </button>
-            <Link
-              href="/login"
-              className="flex-1 rounded-full bg-[#5B2FD6] px-4 py-2 text-center text-sm font-semibold text-white"
-            >
-              My Account
-            </Link>
+            {session ? (
+              <Link
+                href={getRoleHomePath(session.role)}
+                onClick={() => setMobileOpen(false)}
+                className="flex-1 rounded-full bg-[#5B2FD6] px-4 py-2 text-center text-sm font-semibold text-white"
+              >
+                {session.firstName} · {navLabels.dashboard}
+              </Link>
+            ) : (
+              <Link
+                href="/login"
+                onClick={() => setMobileOpen(false)}
+                className="flex-1 rounded-full bg-[#5B2FD6] px-4 py-2 text-center text-sm font-semibold text-white"
+              >
+                {navLabels.login}
+              </Link>
+            )}
           </div>
         </div>
       )}

@@ -14,7 +14,7 @@ export function Tabs({
   onChange: (key: string) => void;
 }) {
   return (
-    <div className="flex flex-wrap gap-1 border-b border-slate-200">
+    <div className="flex flex-wrap gap-1 border-b border-[#E8E3F7]">
       {tabs.map((t) => {
         const active = t.key === activeKey;
         return (
@@ -22,10 +22,10 @@ export function Tabs({
             key={t.key}
             type="button"
             onClick={() => onChange(t.key)}
-            className={`border-b-2 px-4 py-2.5 text-[15px] font-semibold transition-colors cursor-pointer ${
+            className={`border-b-2 px-4 py-2.5 text-sm font-bold transition-colors cursor-pointer ${
               active
-                ? "border-teal-700 text-teal-700"
-                : "border-transparent text-slate-600 hover:text-slate-900"
+                ? "border-[#4520B8] text-[#4520B8]"
+                : "border-transparent text-[#667085] hover:text-[#17143A]"
             }`}
           >
             {t.label}
@@ -57,21 +57,21 @@ export function Modal({
       aria-modal="true"
       aria-label={title}
     >
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-          <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
+      <div className="w-full max-w-lg rounded-[20px] border border-[#E8E3F7] bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-[#F1EEFA] px-6 py-4">
+          <h3 className="text-lg font-bold text-[#17143A]">{title}</h3>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+            className="rounded-lg p-1.5 text-[#667085] hover:bg-[#F7F5FF] hover:text-[#17143A] cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="px-6 py-5 text-[15px] text-slate-700">{children}</div>
+        <div className="px-6 py-5 text-sm text-[#4A4766]">{children}</div>
         {footer && (
-          <div className="flex justify-end gap-3 border-t border-slate-200 px-6 py-4">
+          <div className="flex justify-end gap-3 border-t border-[#F1EEFA] px-6 py-4">
             {footer}
           </div>
         )}

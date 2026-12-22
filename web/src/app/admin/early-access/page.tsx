@@ -1,8 +1,23 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { Download, RefreshCw } from "lucide-react";
-import { API_URL, getAdminSession } from "@/lib/adminAuth";
+import React, { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Download, RefreshCw, Trash2, Users } from "lucide-react";
+import AppShell from "@/components/AppShell";
+import {
+  Button,
+  Card,
+  Column,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  PageHeader,
+  SearchBox,
+  Skeleton,
+  Table,
+  Toast,
+} from "@/components/ui";
+import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
 
 interface LeadRow {
   id: number;
@@ -14,31 +29,55 @@ interface LeadRow {
 }
 
 export default function AdminEarlyAccessPage() {
+  const router = useRouter();
+  const [userName, setUserName] = useState("VivoQuest Admin");
   const [leads, setLeads] = useState<LeadRow[]>([]);
+  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<LeadRow | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
+    open: false,
+    msg: "",
+    tone: "success",
+  });
 
-  async function loadLeads() {
-    const s = getAdminSession();
-    if (!s) return;
-    setLoading(true);
-    setError("");
-    try {
-      const res = await fetch(`${API_URL}/admin/early-access`, {
-        headers: { Authorization: `Bearer ${s.token}` },
-      });
-      if (!res.ok) throw new Error("Failed to load leads");
-      setLeads(await res.json());
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not load leads");
-    } finally {
-      setLoading(false);
-    }
-  }
+  const loadLeads = useCallback(
+    async (token: string) => {
+      setLoading(true);
+      setError("");
+      try {
+        const res = await fetch(`${API_URL}/admin/early-access`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401 || res.status === 403) {
+          clearSessionAndRedirect(router);
+          return;
+        }
+        if (!res.ok) {
+          setError("Failed to load early access leads.");
+          return;
+        }
+        setLeads(await res.json());
+      } catch {
+        setError("Could not load leads.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [router]
+  );
 
   useEffect(() => {
-    loadLeads();
-  }, []);
+    const s = getAdminSession();
+    if (!s) {
+      router.replace("/login");
+      return;
+    }
+    setUserName(s.name);
+    loadLeads(s.token);
+  }, [loadLeads, router]);
 
   async function handleExportCsv() {
     const s = getAdminSession();
@@ -56,79 +95,169 @@ export default function AdminEarlyAccessPage() {
     URL.revokeObjectURL(url);
   }
 
+  async function handleDeleteLead(lead: LeadRow) {
+    const s = getAdminSession();
+    if (!s) return;
+    setBusyId(lead.id);
+    try {
+      const res = await fetch(`${API_URL}/admin/early-access/${lead.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${s.token}` },
+      });
+      if (!res.ok) {
+        setToast({ open: true, msg: "Could not delete lead.", tone: "error" });
+        return;
+      }
+      setLeads((prev) => prev.filter((l) => l.id !== lead.id));
+      setToast({ open: true, msg: `Deleted lead #${lead.id}.`, tone: "success" });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const filtered = leads.filter((l) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      l.name.toLowerCase().includes(q) ||
+      l.email.toLowerCase().includes(q) ||
+      l.phone.toLowerCase().includes(q) ||
+      l.message.toLowerCase().includes(q)
+    );
+  });
+
+  const cols: Column<LeadRow>[] = [
+    {
+      key: "name",
+      header: "Name",
+      render: (l) => <span className="font-bold text-[#17143A]">{l.name}</span>,
+    },
+    {
+      key: "email",
+      header: "Email",
+      render: (l) => <span className="text-sm text-[#4A4766]">{l.email}</span>,
+    },
+    {
+      key: "phone",
+      header: "Phone",
+      render: (l) => <span className="text-sm text-[#4A4766]">{l.phone || "—"}</span>,
+    },
+    {
+      key: "message",
+      header: "Message",
+      render: (l) => <span className="text-xs text-[#667085]">{l.message || "—"}</span>,
+    },
+    {
+      key: "date",
+      header: "Submitted (IST)",
+      render: (l) => (
+        <span className="text-xs text-[#667085]">
+          {l.created_at ? new Date(l.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "—"}
+        </span>
+      ),
+    },
+    {
+      key: "action",
+      header: "Action",
+      render: (l) => (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={busyId === l.id}
+          onClick={() => setDeleteTarget(l)}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          Delete
+        </Button>
+      ),
+    },
+  ];
+
   return (
-    <div className="min-h-screen bg-[#F4F7FA] p-6 sm:p-10">
-      <div className="max-w-6xl mx-auto space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900">Early Access Leads</h1>
-            <p className="text-sm text-slate-600">
-              Submitted from the public landing page (stored in VivoQuest database).
-            </p>
-          </div>
-          <div className="flex gap-2">
-            <button
-              onClick={loadLeads}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+    <AppShell title="Early Access Leads" userName={userName} role="admin" onLogout={() => clearSessionAndRedirect(router)}>
+      <PageHeader
+        eyebrow="GOVERN"
+        title="Early access leads"
+        subtitle="Leads submitted from the public landing page"
+        action={
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                const s = getAdminSession();
+                if (s) loadLeads(s.token);
+              }}
             >
-              <RefreshCw className="w-4 h-4" /> Refresh
-            </button>
-            <button
-              onClick={handleExportCsv}
-              className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
-            >
-              <Download className="w-4 h-4" /> Export CSV
-            </button>
+              <RefreshCw className="h-4 w-4" />
+              Refresh
+            </Button>
+            <Button variant="primary" size="sm" disabled={leads.length === 0} onClick={handleExportCsv}>
+              <Download className="h-4 w-4" />
+              Export CSV
+            </Button>
           </div>
+        }
+      />
+
+      {error && (
+        <div className="mb-6">
+          <ErrorState
+            message={error}
+            onRetry={() => {
+              const s = getAdminSession();
+              if (s) loadLeads(s.token);
+            }}
+          />
+        </div>
+      )}
+
+      <Card>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <SearchBox
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search by name, email, phone, or message..."
+            className="w-full sm:w-80"
+          />
+          <span className="text-xs font-semibold text-[#667085]">
+            Showing {filtered.length} of {leads.length}
+          </span>
         </div>
 
-        {error && (
-          <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-            {error}
-          </div>
+        {loading ? (
+          <Skeleton className="h-40 w-full" />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            icon={<Users className="h-6 w-6" />}
+            title="No early access leads"
+            description="Leads submitted from the public landing page will appear here."
+          />
+        ) : (
+          <Table columns={cols} rows={filtered} rowKey={(l) => l.id} />
         )}
+      </Card>
 
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-600">
-              <tr>
-                <th className="px-4 py-3">Date</th>
-                <th className="px-4 py-3">Name</th>
-                <th className="px-4 py-3">Email</th>
-                <th className="px-4 py-3">Phone</th>
-                <th className="px-4 py-3">Message</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loading ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
-                    Loading leads...
-                  </td>
-                </tr>
-              ) : leads.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
-                    No early access leads yet.
-                  </td>
-                </tr>
-              ) : (
-                leads.map((lead) => (
-                  <tr key={lead.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 whitespace-nowrap text-slate-600">
-                      {lead.created_at ? new Date(lead.created_at).toLocaleDateString() : "—"}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-slate-900">{lead.name}</td>
-                    <td className="px-4 py-3 text-slate-700">{lead.email}</td>
-                    <td className="px-4 py-3 text-slate-700">{lead.phone || "—"}</td>
-                    <td className="px-4 py-3 text-slate-600 max-w-xs">{lead.message || "—"}</td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="Delete this lead?"
+        message={
+          deleteTarget
+            ? `Permanently delete early access lead from ${deleteTarget.name} (${deleteTarget.email})?`
+            : ""
+        }
+        confirmLabel="Delete Lead"
+        danger
+        loading={busyId !== null}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          const target = deleteTarget;
+          setDeleteTarget(null);
+          if (target) await handleDeleteLead(target);
+        }}
+      />
+
+      <Toast open={toast.open} message={toast.msg} tone={toast.tone} onClose={() => setToast((t) => ({ ...t, open: false }))} />
+    </AppShell>
   );
 }

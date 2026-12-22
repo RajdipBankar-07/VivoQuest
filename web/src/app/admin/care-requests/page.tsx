@@ -11,6 +11,7 @@ import {
   EmptyState,
   Input,
   Modal,
+  PageHeader,
   Select,
   Skeleton,
   Textarea,
@@ -321,7 +322,7 @@ export default function AdminCareRequestsPage() {
                             onClick={() =>
                               setShowOriginalMap((prev) => ({ ...prev, [r.id]: !prev[r.id] }))
                             }
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline"
+                            className="inline-flex items-center gap-1 text-xs font-bold text-[#4520B8] hover:underline"
                           >
                             <Languages className="h-3.5 w-3.5" />
                             {showOriginal ? "Show translation" : "Show original"}

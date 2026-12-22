@@ -1,0 +1,68 @@
+@keyframes slowDrift {
+  0%, 100% {
+    transform: scale(1.03) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.08) translate3d(-1%, -1%, 0);
+  }
+}
+
+@keyframes floatOrb {
+  0%, 100% {
+    transform: translateY(0px) translateX(0px);
+  }
+  50% {
+    transform: translateY(-14px) translateX(10px);
+  }
+}
+
+@keyframes pulseLine {
+  0% {
+    stroke-dashoffset: 640;
+    opacity: 0.15;
+  }
+  50% {
+    opacity: 0.35;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.15;
+  }
+}
+
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.bgDrift {
+  animation: slowDrift 18s ease-in-out infinite;
+}
+
+.orbFloat {
+  animation: floatOrb 9s ease-in-out infinite;
+}
+
+.orbFloatSlow {
+  animation: floatOrb 13s ease-in-out infinite reverse;
+}
+
+.ecgPath {
+  stroke-dasharray: 640;
+  animation: pulseLine 7s linear infinite;
+}
+
+.cardEnter {
+  animation: fadeUp 0.45s ease-out both;
+}
+
+.rightPattern {
+  background-image: radial-gradient(rgba(91, 47, 214, 0.08) 1.25px, transparent 1.25px);
+  background-size: 26px 26px;
+}

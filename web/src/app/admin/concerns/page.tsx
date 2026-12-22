@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ShieldAlert } from "lucide-react";
-import { API_URL, getAdminSession } from "@/lib/adminAuth";
+import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { HeartPulse, ShieldAlert } from "lucide-react";
+import AppShell from "@/components/AppShell";
+import { Badge, Card, EmptyState, ErrorState, PageHeader, Select, Skeleton, StatusChip, Toast } from "@/components/ui";
+import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
 
 interface ConcernRow {
   id: number;
@@ -13,152 +16,183 @@ interface ConcernRow {
   category: string;
   description: string;
   status: string;
+  mentions_health_details?: boolean;
   created_at: string | null;
 }
 
-const STATUS_BADGES: Record<string, string> = {
-  open: "bg-red-50 text-red-700 border-red-200",
-  in_review: "bg-amber-50 text-amber-700 border-amber-200",
-  resolved: "bg-emerald-50 text-emerald-700 border-emerald-200",
-};
-
 export default function AdminConcernsPage() {
+  const router = useRouter();
+  const [userName, setUserName] = useState("VivoQuest Admin");
   const [rows, setRows] = useState<ConcernRow[]>([]);
+  const [retentionDays, setRetentionDays] = useState(365);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("all");
+  const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
+    open: false,
+    msg: "",
+    tone: "success",
+  });
 
-  async function load() {
-    setLoading(true);
-    setError("");
-    try {
-      const token = getAdminSession()?.token;
-      const res = await fetch(`${API_URL}/admin/concerns`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        setError(d.detail || "Failed to load concern reports");
-        return;
+  const load = useCallback(
+    async (token: string) => {
+      setLoading(true);
+      setError("");
+      try {
+        const [res, setRes] = await Promise.all([
+          fetch(`${API_URL}/admin/concerns`, { headers: { Authorization: `Bearer ${token}` } }),
+          fetch(`${API_URL}/admin/settings`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+        ]);
+        if (res.status === 401 || res.status === 403) {
+          clearSessionAndRedirect(router);
+          return;
+        }
+        if (!res.ok) {
+          setError("Could not load concern reports.");
+          return;
+        }
+        setRows(await res.json());
+        if (setRes && setRes.ok) {
+          const s = await setRes.json();
+          setRetentionDays(Number(s.concern_retention_days ?? 365));
+        }
+      } catch {
+        setError("Could not connect to backend.");
+      } finally {
+        setLoading(false);
       }
-      setRows(await res.json());
-    } catch {
-      setError("Could not connect to backend");
-    } finally {
-      setLoading(false);
-    }
-  }
+    },
+    [router]
+  );
 
   useEffect(() => {
-    load();
-  }, []);
+    const sess = getAdminSession();
+    if (!sess) {
+      router.replace("/login");
+      return;
+    }
+    setUserName(sess.name);
+    load(sess.token);
+  }, [load, router]);
 
   async function updateStatus(id: number, status: string) {
+    const sess = getAdminSession();
+    if (!sess) return;
     try {
-      const token = getAdminSession()?.token;
       const res = await fetch(`${API_URL}/admin/concerns/${id}`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          Authorization: `Bearer ${sess.token}`,
         },
         body: JSON.stringify({ status }),
       });
-      if (res.ok) {
-        setRows((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
+      if (!res.ok) {
+        setToast({ open: true, msg: "Could not update concern status.", tone: "error" });
+        return;
       }
+      setRows((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
+      setToast({ open: true, msg: "Concern status updated.", tone: "success" });
     } catch {
-      // ignore
+      setToast({ open: true, msg: "Could not reach backend.", tone: "error" });
     }
   }
 
   const filtered = filter === "all" ? rows : rows.filter((r) => r.status === filter);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold text-slate-900">
-            <ShieldAlert className="h-6 w-6 text-[#5B2FD6]" />
-            Safety &amp; Trust Concern Reports
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Concerns submitted from the public /safety page.
-          </p>
-        </div>
-
-        <select
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
-        >
-          <option value="all">All statuses ({rows.length})</option>
-          <option value="open">Open</option>
-          <option value="in_review">In review</option>
-          <option value="resolved">Resolved</option>
-        </select>
-      </div>
+    <AppShell title="Concerns" userName={userName} role="admin" onLogout={() => clearSessionAndRedirect(router)}>
+      <PageHeader
+        eyebrow="GOVERN"
+        title="Safety & trust concerns"
+        subtitle={`Submitted from /safety · Retained for ${retentionDays} days (configure in Settings)`}
+        action={
+          <div className="w-44">
+            <Select
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              options={[
+                { value: "all", label: `All (${rows.length})` },
+                { value: "open", label: "Open" },
+                { value: "in_review", label: "In review" },
+                { value: "resolved", label: "Resolved" },
+              ]}
+            />
+          </div>
+        }
+      />
 
       {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
+        <div className="mb-6">
+          <ErrorState
+            message={error}
+            onRetry={() => {
+              const sess = getAdminSession();
+              if (sess) load(sess.token);
+            }}
+          />
+        </div>
       )}
 
       {loading ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-          Loading concern reports...
-        </div>
+        <Skeleton className="h-48 w-full rounded-[20px]" />
       ) : filtered.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-          No concern reports found.
-        </div>
+        <EmptyState
+          icon={<ShieldAlert className="h-6 w-6" />}
+          title="No concern reports in this view"
+          description="Concerns submitted on the public /safety page appear here."
+        />
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600">
-              <tr>
-                <th className="px-4 py-3">Reference</th>
-                <th className="px-4 py-3">Reporter</th>
-                <th className="px-4 py-3">Category</th>
-                <th className="px-4 py-3">Description</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Date</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filtered.map((r) => (
-                <tr key={r.id} className="hover:bg-slate-50">
-                  <td className="whitespace-nowrap px-4 py-3 font-mono text-xs font-semibold text-[#1B0A5C]">
-                    {r.reference_number}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="font-medium text-slate-900">{r.reporter_name}</div>
-                    <div className="text-xs text-slate-500">{r.contact}</div>
-                    {r.city && <div className="text-xs text-slate-400">{r.city}</div>}
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-slate-700">{r.category}</td>
-                  <td className="max-w-xs px-4 py-3 text-xs text-slate-600">{r.description}</td>
-                  <td className="whitespace-nowrap px-4 py-3">
-                    <select
-                      value={r.status}
-                      onChange={(e) => updateStatus(r.id, e.target.value)}
-                      className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${
-                        STATUS_BADGES[r.status] || "bg-slate-100 text-slate-700 border-slate-200"
-                      }`}
-                    >
-                      <option value="open">Open</option>
-                      <option value="in_review">In review</option>
-                      <option value="resolved">Resolved</option>
-                    </select>
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-500">
-                    {r.created_at ? new Date(r.created_at).toLocaleString() : "—"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="space-y-4">
+          {filtered.map((r) => (
+            <Card key={r.id}>
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-bold text-[#4520B8]">{r.reference_number}</span>
+                    <StatusChip status={r.status} />
+                    {r.mentions_health_details && (
+                      <Badge tone="warning">
+                        <HeartPulse className="mr-1 h-3 w-3" />
+                        Health details
+                      </Badge>
+                    )}
+                    <span className="text-xs text-[#667085]">
+                      {r.created_at
+                        ? new Date(r.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
+                        : ""}
+                    </span>
+                  </div>
+
+                  {/* All user-submitted text is rendered strictly as React text nodes (auto-escaped) */}
+                  <div className="text-sm font-bold text-[#17143A]">
+                    {r.category} — {r.reporter_name}
+                  </div>
+                  <div className="text-xs text-[#667085]">
+                    Contact: {r.contact} {r.city ? `· City: ${r.city}` : ""}
+                  </div>
+                  <p className="mt-2 rounded-xl bg-[#FAF9FE] p-3 text-sm text-[#17143A]">{r.description}</p>
+                </div>
+
+                <div className="w-40 shrink-0">
+                  <Select
+                    label="Status"
+                    value={r.status}
+                    onChange={(e) => updateStatus(r.id, e.target.value)}
+                    options={[
+                      { value: "open", label: "Open" },
+                      { value: "in_review", label: "In review" },
+                      { value: "resolved", label: "Resolved" },
+                    ]}
+                  />
+                </div>
+              </div>
+            </Card>
+          ))}
         </div>
       )}
-    </div>
+
+      <Toast open={toast.open} message={toast.msg} tone={toast.tone} onClose={() => setToast((t) => ({ ...t, open: false }))} />
+    </AppShell>
   );
 }

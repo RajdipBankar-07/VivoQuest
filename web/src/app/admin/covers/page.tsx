@@ -10,6 +10,7 @@ import {
   Card,
   EmptyState,
   Modal,
+  PageHeader,
   Select,
   Skeleton,
   Toast,
@@ -130,13 +131,18 @@ export default function AdminCoversPage() {
 
   return (
     <AppShell role="admin" userName={userName} title="Cover Requests & Assignments" onLogout={() => clearSessionAndRedirect(router)}>
+      <PageHeader
+        eyebrow="MONITOR"
+        title="Cover requests"
+        subtitle="Visits needing nurse cover and accepted single-visit covers"
+      />
       <div className="space-y-6">
         <Card title="Visits Needing Cover or Nurse">
           {loading ? (
             <Skeleton className="h-24 w-full" />
           ) : needsNurse.length === 0 ? (
             <EmptyState
-              icon={<RefreshCw className="h-6 w-6 text-teal-600" />}
+              icon={<RefreshCw className="h-6 w-6 text-[#4520B8]" />}
               title="No pending cover visits"
               description="Visits marked cover needed appear here so admin can override or assign."
             />
@@ -145,13 +151,13 @@ export default function AdminCoversPage() {
               {needsNurse.map((v) => (
                 <div
                   key={v.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E8E3F7] bg-[#FAF9FE] p-3.5"
                 >
                   <div>
-                    <div className="text-sm font-bold text-slate-900">
+                    <div className="text-sm font-bold text-[#17143A]">
                       Visit #{v.id} · {v.patient_name} ({v.visit_date} {v.visit_time})
                     </div>
-                    <div className="text-xs text-slate-600">
+                    <div className="text-xs text-[#667085]">
                       Current nurse: {v.nurse_name || "Unassigned"}
                     </div>
                   </div>

@@ -8,14 +8,18 @@ import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
+  ErrorState,
   Input,
   Modal,
+  PageHeader,
   Skeleton,
   StatusChip,
   Toast,
 } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
+import { isWithinThreeHours } from "@/lib/timeUtils";
 
 interface SupportRequestRow {
   id: number;
@@ -57,23 +61,6 @@ interface ReplacementsData {
   manually_reassigned?: { id: number; visit_id: number; from_nurse: number | null; to_nurse: number | null; reason: string; at: string }[];
 }
 
-function isWithinThreeHours(visitDate: string, visitTime: string): boolean {
-  try {
-    const m = visitTime.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
-    if (!m) return false;
-    let hr = parseInt(m[1], 10);
-    const min = parseInt(m[2], 10);
-    const ampm = (m[3] || "").toUpperCase();
-    if (ampm === "PM" && hr < 12) hr += 12;
-    if (ampm === "AM" && hr === 12) hr = 0;
-    const dt = new Date(`${visitDate}T${String(hr).padStart(2, "0")}:${String(min).padStart(2, "0")}:00+05:30`);
-    const diffHours = (dt.getTime() - Date.now()) / (1000 * 60 * 60);
-    return diffHours <= 3;
-  } catch {
-    return false;
-  }
-}
-
 export default function AdminSupportRequestsPage() {
   const router = useRouter();
   const [userName, setUserName] = useState("VivoQuest Admin");
@@ -98,6 +85,12 @@ export default function AdminSupportRequestsPage() {
   // Reschedule modal
   const [reschedVisit, setReschedVisit] = useState<VisitRow | null>(null);
   const [reschedDate, setReschedDate] = useState("");
+  const [pendingAction, setPendingAction] = useState<
+    | { kind: "assign"; nurseId: number; nurseName: string }
+    | { kind: "reschedule" }
+    | { kind: "resolve" }
+    | null
+  >(null);
   const [reschedTime, setReschedTime] = useState("");
 
   // Resolve modal
@@ -329,18 +322,18 @@ export default function AdminSupportRequestsPage() {
                       {primaryVisit?.priority === "CRITICAL" ? (
                         <Badge tone="danger">CRITICAL</Badge>
                       ) : null}
-                      <span className="text-xs font-semibold text-slate-500">
+                      <span className="text-xs font-semibold text-[#667085]">
                         Support #{sr.id}
                       </span>
                     </div>
 
-                    <div className="text-base font-bold text-slate-900">
+                    <div className="text-base font-bold text-[#17143A]">
                       {primaryVisit
                         ? `${primaryVisit.patient_name} · ${primaryVisit.visit_date} at ${primaryVisit.visit_time}`
                         : `Visit(s): ${sr.visit_ids.join(", ")}`}
                     </div>
 
-                    <div className="text-sm text-slate-600 space-y-0.5">
+                    <div className="space-y-0.5 text-sm text-[#4A4766]">
                       <div>Zone: <span className="font-semibold">{zone}</span></div>
                       <div>Original nurse: <span className="font-semibold">{nurseNameById[sr.nurse_id] || `Nurse #${sr.nurse_id}`}</span></div>
                       <div>Reason: <span className="font-semibold">{sr.reason}</span>{sr.note ? ` — ${sr.note}` : ""}</div>
@@ -456,7 +449,7 @@ export default function AdminSupportRequestsPage() {
                     <Button
                       size="sm"
                       disabled={busyKey !== null}
-                      onClick={() => handleAssignSingleVisit(n.nurse_id)}
+                      onClick={() => setPendingAction({ kind: "assign", nurseId: n.nurse_id, nurseName: n.full_name })}
                     >
                       {busyKey === `assign-${n.nurse_id}` ? "Assigning..." : "Assign"}
                     </Button>
@@ -489,7 +482,7 @@ export default function AdminSupportRequestsPage() {
             <Button variant="secondary" disabled={busyKey !== null} onClick={() => setReschedVisit(null)}>
               Cancel
             </Button>
-            <Button disabled={busyKey !== null} onClick={handleRescheduleSubmit}>
+            <Button disabled={busyKey !== null} onClick={() => setPendingAction({ kind: "reschedule" })}>
               {busyKey?.startsWith("resched-") ? "Saving..." : "Save Time"}
             </Button>
           </div>
@@ -513,12 +506,41 @@ export default function AdminSupportRequestsPage() {
             <Button variant="secondary" disabled={busyKey !== null} onClick={() => setResolveTarget(null)}>
               Cancel
             </Button>
-            <Button disabled={busyKey !== null} onClick={handleResolveSubmit}>
+            <Button disabled={busyKey !== null} onClick={() => setPendingAction({ kind: "resolve" })}>
               {busyKey?.startsWith("resolve-") ? "Resolving..." : "Mark Resolved"}
             </Button>
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={pendingAction !== null}
+        title={
+          pendingAction?.kind === "assign"
+            ? `Assign ${pendingAction.nurseName} to this visit?`
+            : pendingAction?.kind === "reschedule"
+            ? "Confirm visit reschedule?"
+            : "Mark support request as resolved?"
+        }
+        message={
+          pendingAction?.kind === "assign"
+            ? "Only this single visit will be assigned to the selected nurse."
+            : pendingAction?.kind === "reschedule"
+            ? `Update visit timing to ${reschedDate} at ${reschedTime}?`
+            : "This will mark the support escalation as resolved."
+        }
+        confirmLabel="Confirm"
+        loading={busyKey !== null}
+        onCancel={() => setPendingAction(null)}
+        onConfirm={async () => {
+          const act = pendingAction;
+          setPendingAction(null);
+          if (!act) return;
+          if (act.kind === "assign") await handleAssignSingleVisit(act.nurseId);
+          else if (act.kind === "reschedule") await handleRescheduleSubmit();
+          else if (act.kind === "resolve") await handleResolveSubmit();
+        }}
+      />
 
       <Toast
         open={toast.open}

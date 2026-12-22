@@ -4,8 +4,9 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Trash2 } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { Badge, Button, Card, Input, Skeleton, Toast } from "@/components/ui";
+import { Badge, Button, Card, ConfirmDialog, ErrorState, Input, PageHeader, Skeleton, Toast } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
+import { MAX_INR_AMOUNT } from "@/lib/formatters";
 
 interface Tier {
   min_hours_before_start: number;
@@ -21,6 +22,8 @@ export default function AdminRefundPolicyPage() {
   const [tiers, setTiers] = useState<Tier[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
+  const [deleteIdx, setDeleteIdx] = useState<number | null>(null);
   const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
     open: false,
     msg: "",
@@ -57,8 +60,26 @@ export default function AdminRefundPolicyPage() {
     load(sess.token);
   }, [load, router]);
 
-  async function handleSave(e: FormEvent) {
+  function handleRequestSave(e: FormEvent) {
     e.preventDefault();
+    for (const t of tiers) {
+      if (t.refund_percent < 0 || t.refund_percent > 100) {
+        setToast({ open: true, msg: "Refund percent must be between 0 and 100.", tone: "error" });
+        return;
+      }
+      if (t.deduction_paise < 0 || t.deduction_paise > MAX_INR_AMOUNT * 100) {
+        setToast({ open: true, msg: "Deduction amount is invalid or too large.", tone: "error" });
+        return;
+      }
+      if (t.min_hours_before_start < 0) {
+        setToast({ open: true, msg: "Min hours before start cannot be negative.", tone: "error" });
+        return;
+      }
+    }
+    setConfirmSaveOpen(true);
+  }
+
+  async function handleSave() {
     const sess = getAdminSession();
     if (!sess || saving) return;
     setSaving(true);
@@ -84,6 +105,11 @@ export default function AdminRefundPolicyPage() {
 
   return (
     <AppShell title="Cancellation & Refund Policy" userName={userName} role="admin" onLogout={() => clearSessionAndRedirect(router)}>
+      <PageHeader
+        eyebrow="COMMERCE AND INSIGHTS"
+        title="Refund policy"
+        subtitle="Cancellation & refund policy tiers shown before payment"
+      />
       <div className="space-y-6">
         <Card
           title={`Active Policy (Version ${version})`}
@@ -93,9 +119,9 @@ export default function AdminRefundPolicyPage() {
           {loading ? (
             <Skeleton className="h-24 w-full" />
           ) : (
-            <form onSubmit={handleSave} className="space-y-4">
+            <form onSubmit={handleRequestSave} className="space-y-4">
               {tiers.map((t, idx) => (
-                <div key={idx} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end rounded-xl border border-slate-200 p-3">
+                <div key={idx} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end rounded-2xl border border-[#E8E3F7] bg-[#FAF9FE] p-3.5">
                   <Input
                     label="Min Hours Before Start"
                     type="number"
@@ -141,7 +167,7 @@ export default function AdminRefundPolicyPage() {
                     variant="danger"
                     size="sm"
                     disabled={tiers.length <= 1}
-                    onClick={() => setTiers(tiers.filter((_, i) => i !== idx))}
+                    onClick={() => setDeleteIdx(idx)}
                   >
                     <Trash2 className="h-4 w-4" /> Remove
                   </Button>
@@ -168,6 +194,32 @@ export default function AdminRefundPolicyPage() {
           )}
         </Card>
       </div>
+      <ConfirmDialog
+        open={confirmSaveOpen}
+        title="Save new refund policy version?"
+        message="This will publish a new active refund policy version for all upcoming bookings."
+        confirmLabel="Save Policy"
+        loading={saving}
+        onCancel={() => setConfirmSaveOpen(false)}
+        onConfirm={async () => {
+          setConfirmSaveOpen(false);
+          await handleSave();
+        }}
+      />
+      <ConfirmDialog
+        open={deleteIdx !== null}
+        title="Remove refund tier?"
+        message="This tier will be removed from the draft policy until you save."
+        confirmLabel="Remove"
+        danger
+        onCancel={() => setDeleteIdx(null)}
+        onConfirm={() => {
+          if (deleteIdx !== null) {
+            setTiers(tiers.filter((_, i) => i !== deleteIdx));
+          }
+          setDeleteIdx(null);
+        }}
+      />
       <Toast open={toast.open} tone={toast.tone} message={toast.msg} onClose={() => setToast((t) => ({ ...t, open: false }))} />
     </AppShell>
   );

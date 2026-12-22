@@ -8,9 +8,11 @@ import VisitReportCard from "@/components/VisitReportCard";
 import {
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   Input,
   Modal,
+  PageHeader,
   Select,
   Skeleton,
   StatusChip,
@@ -78,6 +80,7 @@ export default function AdminVisitsPage() {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [assignNurseId, setAssignNurseId] = useState("");
   const [assignBusy, setAssignBusy] = useState(false);
+  const [confirmBulkAssignOpen, setConfirmBulkAssignOpen] = useState(false);
   const [historyByVisit, setHistoryByVisit] = useState<Record<number, AssignmentHistItem[]>>({});
   const [historyVisit, setHistoryVisit] = useState<VisitRow | null>(null);
   const [timelineVisit, setTimelineVisit] = useState<VisitRow | null>(null);
@@ -204,6 +207,11 @@ export default function AdminVisitsPage() {
       role="admin"
       onLogout={() => clearSessionAndRedirect(router)}
     >
+      <PageHeader
+        eyebrow="MANAGE"
+        title="Visits & assignment"
+        subtitle="Schedule, bulk nurse assignment, and visit reports"
+      />
       <div className="space-y-6">
         {/* Bulk Assignment Bar */}
         <Card title="Nurse Assignment" subtitle="Select unassigned visits of a patient below and assign a nurse">
@@ -233,7 +241,7 @@ export default function AdminVisitsPage() {
                 disabled={selectedIds.length === 0 || !assignNurseId || assignBusy}
                 loading={assignBusy}
                 loadingText="Please wait..."
-                onClick={handleBulkAssign}
+                onClick={() => setConfirmBulkAssignOpen(true)}
               >
                 <UserCheck className="h-4 w-4" />
                 Assign Nurse ({selectedIds.length})
@@ -381,7 +389,7 @@ export default function AdminVisitsPage() {
                             type="checkbox"
                             checked={selectedIds.includes(v.id)}
                             onChange={() => toggleSelect(v)}
-                            className="h-4 w-4 accent-teal-700"
+                            className="h-4 w-4 accent-[#4520B8]"
                           />
                         ) : (
                           <span className="text-slate-300">—</span>
@@ -687,6 +695,19 @@ export default function AdminVisitsPage() {
           ) : null}
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={confirmBulkAssignOpen}
+        title={`Assign ${selectedIds.length} visit(s) to selected nurse?`}
+        message="This bulk action will assign the selected nurse to all checked unassigned visits."
+        confirmLabel="Confirm Assignment"
+        loading={assignBusy}
+        onCancel={() => setConfirmBulkAssignOpen(false)}
+        onConfirm={async () => {
+          setConfirmBulkAssignOpen(false);
+          await handleBulkAssign();
+        }}
+      />
 
       <Toast open={toast.open} tone={toast.tone} message={toast.msg} onClose={() => setToast((t) => ({ ...t, open: false }))} />
     </AppShell>

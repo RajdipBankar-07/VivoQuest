@@ -39,7 +39,7 @@ export function LockedHero({ onExploreWorkspaces }: LockedHeroProps) {
 
           <div className="flex flex-wrap items-center gap-3.5">
             <Link
-              href="/login"
+              href="/get-app"
               className="inline-flex items-center gap-2 rounded-xl bg-[#5B2FD6] px-7 py-3.5 text-[15px] font-bold text-white shadow-md shadow-[#5B2FD6]/25 transition hover:bg-[#4520B8]"
             >
               {t.hero.ctaPrimary}
@@ -70,7 +70,7 @@ export function LockedHero({ onExploreWorkspaces }: LockedHeroProps) {
           </div>
 
           <Link
-            href="/login"
+            href="/get-app"
             className="inline-flex items-center gap-1 text-[14px] font-bold text-[#5B2FD6] hover:text-[#3A1A9C]"
           >
             {t.hero.ctaSecondary}

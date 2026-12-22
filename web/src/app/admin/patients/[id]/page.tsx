@@ -597,7 +597,7 @@ export default function AdminPatientDetailPage() {
                                 e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id)
                               )
                             }
-                            className="mt-1 h-4 w-4 accent-teal-700"
+                            className="mt-1 h-4 w-4 accent-[#4520B8]"
                           />
                           <div>
                             <div className="text-sm font-semibold text-slate-900">{t.name}</div>
@@ -641,10 +641,10 @@ export default function AdminPatientDetailPage() {
                         }
                       }}
                       className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition-colors ${
-                        dragOver ? "border-teal-600 bg-teal-50/50" : "border-slate-300 bg-slate-50/70"
+                        dragOver ? "border-[#4520B8] bg-[#F3EFFE]/60" : "border-[#DDD6F3] bg-[#FAF9FE]"
                       }`}
                     >
-                      <UploadCloud className="mb-2 h-8 w-8 text-teal-700" />
+                      <UploadCloud className="mb-2 h-8 w-8 text-[#4520B8]" />
                       <p className="text-sm font-semibold text-slate-800">
                         {selectedFile ? selectedFile.name : "Drop discharge summary here, or choose a file"}
                       </p>
@@ -1001,7 +1001,7 @@ export default function AdminPatientDetailPage() {
                     </div>
                     <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
                       <div className="text-xs font-semibold uppercase text-slate-500">Total Package</div>
-                      <div className="mt-1 text-xl font-bold text-teal-700">
+                      <div className="mt-1 text-xl font-bold text-[#4520B8]">
                         {patient?.total_price ? `₹${patient.total_price}` : "—"}
                       </div>
                     </div>

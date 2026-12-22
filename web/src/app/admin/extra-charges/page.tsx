@@ -11,12 +11,14 @@ import {
   EmptyState,
   Input,
   Modal,
+  PageHeader,
   Select,
   Skeleton,
   StatusChip,
   Toast,
 } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
+import { csvSafeCell } from "@/lib/formatters";
 
 interface ExtraItemRow {
   id: number;
@@ -254,7 +256,7 @@ export default function AdminExtraChargesPage() {
     const lines = approved.map((it) => {
       const vDate = visitMap[it.visit_id]?.visit_date || it.created_at.slice(0, 10);
       const nName = nurseMap[it.nurse_id] || `Nurse #${it.nurse_id}`;
-      return [it.id, it.visit_id, vDate, `"${nName}"`, `"${it.name}"`, it.quantity, it.total, `"${it.reason}"`].join(",");
+      return [it.id, it.visit_id, vDate, nName, it.name, it.quantity, it.total.toFixed(2), it.reason].map(csvSafeCell).join(",");
     });
     const csv = [header, ...lines].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -299,7 +301,7 @@ export default function AdminExtraChargesPage() {
         ) : groupedByVisit.length === 0 ? (
           <Card>
             <EmptyState
-              icon={<Receipt className="h-6 w-6 text-teal-600" />}
+              icon={<Receipt className="h-6 w-6 text-[#4520B8]" />}
               title="No extra items submitted"
               description="Extra supplies or custom charges submitted by nurses appear here."
             />
@@ -384,7 +386,7 @@ export default function AdminExtraChargesPage() {
                           {it.receipt_photo ? ` · Receipt: ${it.receipt_photo}` : ""}
                         </div>
                         {it.patient_update_note ? (
-                          <div className="text-xs text-teal-700">Patient note: {it.patient_update_note}</div>
+                          <div className="text-xs text-[#4520B8]">Patient note: {it.patient_update_note}</div>
                         ) : null}
                         {it.admin_note ? (
                           <div className="text-xs text-slate-500">Admin note: {it.admin_note}</div>
@@ -457,8 +459,8 @@ export default function AdminExtraChargesPage() {
                   ))}
 
                   {/* Patient statement history preview */}
-                  <div className="rounded-lg border border-teal-100 bg-teal-50/50 p-3 text-xs text-slate-700">
-                    <div className="font-bold text-teal-900">What the patient sees ({chargesStatus})</div>
+                  <div className="rounded-xl border border-[#DDD6F3] bg-[#FAF9FE] p-3 text-xs text-[#4A4766]">
+                    <div className="font-bold text-[#1B0A5C]">What the patient sees ({chargesStatus})</div>
                     {patientVisibleList.length === 0 ? (
                       <div className="mt-1 text-slate-500">No extra items visible to patient.</div>
                     ) : (
@@ -474,7 +476,7 @@ export default function AdminExtraChargesPage() {
                                   · Withdrawn{pv.patient_update_note ? ` (${pv.patient_update_note})` : ""}
                                 </span>
                               ) : pv.updated_by_vivoquest ? (
-                                <span className="ml-1.5 font-semibold text-teal-700">
+                                <span className="ml-1.5 font-semibold text-[#4520B8]">
                                   · Updated by VivoQuest{pv.patient_update_note ? ` (${pv.patient_update_note})` : ""}
                                 </span>
                               ) : null}

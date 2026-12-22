@@ -4,10 +4,13 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
+import ipaddress
 import json
+import logging
 from pathlib import Path
 import re
 import secrets
+import time
 from typing import Literal
 
 import httpx
@@ -366,6 +369,15 @@ def _ensure_patient_columns() -> None:
         ("patient_messages", "edited_at", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ"),
         ("patient_messages", "edit_count", "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS edit_count INTEGER NOT NULL DEFAULT 0"),
         ("notification_preferences", "chat_muted", "ALTER TABLE notification_preferences ADD COLUMN IF NOT EXISTS chat_muted BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("care_requests", "assigned_nurse_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS assigned_nurse_at TIMESTAMPTZ"),
+    ]
+    index_stmts = [
+        "CREATE INDEX IF NOT EXISTS ix_extra_care_payments_qr_id ON extra_care_payments (qr_id)",
+        "CREATE INDEX IF NOT EXISTS ix_patient_messages_conversation_id ON patient_messages (conversation_id)",
+        "CREATE INDEX IF NOT EXISTS ix_patients_patient_user_id ON patients (patient_user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_visits_main_nurse_id ON visits (main_nurse_id)",
+        "CREATE INDEX IF NOT EXISTS ix_visits_care_episode_id ON visits (care_episode_id)",
+        "CREATE INDEX IF NOT EXISTS ix_visits_care_request_id ON visits (care_request_id)",
     ]
     with engine.begin() as conn:
         existing_cols = {
@@ -380,6 +392,8 @@ def _ensure_patient_columns() -> None:
         missing = [stmt for tbl, col, stmt in col_checks if (tbl, col) not in existing_cols]
         for stmt in missing:
             conn.execute(text(stmt))
+        for idx_stmt in index_stmts:
+            conn.execute(text(idx_stmt))
         if missing:
             conn.execute(
                 text(
@@ -663,6 +677,7 @@ app.add_middleware(
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+    client: str = "app"
 
 
 class CreateUserRequest(BaseModel):
@@ -671,6 +686,44 @@ class CreateUserRequest(BaseModel):
     password: str
     role: str
     work_phone: str | None = None
+
+
+@app.exception_handler(Exception)
+async def safe_unhandled_exception_handler(request: Request, exc: Exception):
+    """Log full error on server only; never expose SQL or internal column names to clients."""
+    logging.getLogger("vivoquest").exception("Unhandled server error on %s %s", request.method, request.url.path)
+    from fastapi.responses import JSONResponse
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An unexpected server error occurred. Please try again."},
+    )
+
+
+_SIDEBAR_BADGES_CACHE: tuple[float, dict] | None = None
+
+
+@app.get("/admin/sidebar-badges")
+def admin_sidebar_badges(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: integer counts for sidebar action badges (60s cache, no patient details)."""
+    global _SIDEBAR_BADGES_CACHE
+    now_mono = time.monotonic()
+    if _SIDEBAR_BADGES_CACHE and (now_mono - _SIDEBAR_BADGES_CACHE[0]) < 60.0:
+        return _SIDEBAR_BADGES_CACHE[1]
+
+    payload = {
+        "support_queue": db.query(SupportRequest).filter(SupportRequest.status == "OPEN").count(),
+        "extra_care_requests": db.query(CareRequest)
+        .filter(CareRequest.status.in_(("paid", "matching", "unmatched")))
+        .count(),
+        "cover_requests": db.query(CoverRequest).filter(CoverRequest.status == "PENDING").count(),
+        "patient_support": db.query(SupportThread).filter(SupportThread.status == "OPEN").count(),
+        "concerns": db.query(ConcernReport).filter(func.lower(ConcernReport.status) == "open").count(),
+    }
+    _SIDEBAR_BADGES_CACHE = (now_mono, payload)
+    return payload
 
 
 @app.get("/health")
@@ -754,7 +807,8 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
 
     db.add(LoginAttempt(email=email_key, success=True))
     db.commit()
-    token = create_access_token(user.id, user.role.name, user.token_version)
+    token_scope = "mobile" if (body.client or "").strip().lower() == "mobile" else "web"
+    token = create_access_token(user.id, user.role.name, user.token_version, scope=token_scope)
     log_audit(
         db,
         action="login_success",
@@ -6103,6 +6157,103 @@ class ResetPasswordBody(BaseModel):
     new_password: str
 
 
+@app.post("/auth/web-login")
+def web_login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    """Web portal login: only doctor and admin accounts can start a web session."""
+    ip = _get_real_client_ip(request)
+    email_key = body.email.strip().lower()
+    window_start = datetime.now(timezone.utc) - timedelta(minutes=settings.login_rate_limit_window_minutes)
+
+    last_success = (
+        db.query(LoginAttempt)
+        .filter(LoginAttempt.email == email_key, LoginAttempt.success.is_(True), LoginAttempt.attempted_at >= window_start)
+        .order_by(LoginAttempt.attempted_at.desc())
+        .first()
+    )
+    since = last_success.attempted_at if last_success else window_start
+    recent_failures = (
+        db.query(LoginAttempt)
+        .filter(
+            LoginAttempt.email == email_key,
+            LoginAttempt.success.is_(False),
+            LoginAttempt.attempted_at >= since,
+        )
+        .count()
+    )
+    if recent_failures >= settings.login_rate_limit_attempts:
+        log_audit(
+            db,
+            action="login_rate_limited",
+            user_id=None,
+            resource="auth",
+            details=f"email={email_key}",
+            ip_address=ip,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed login attempts. Please try again in {settings.login_rate_limit_window_minutes} minutes.",
+        )
+
+    user = (
+        db.query(User)
+        .options(joinedload(User.role))
+        .filter(User.email == body.email)
+        .first()
+    )
+
+    if not user or not user.is_active or not verify_password(body.password, user.password_hash):
+        db.add(LoginAttempt(email=email_key, success=False))
+        db.commit()
+        log_audit(
+            db,
+            action="login_failed",
+            user_id=user.id if user else None,
+            resource="auth",
+            details=f"email={body.email}",
+            ip_address=ip,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+        )
+
+    if user.role.name not in ("doctor", "admin"):
+        log_audit(
+            db,
+            action="web_login_blocked_non_clinical",
+            user_id=user.id,
+            resource="auth",
+            details=f"role={user.role.name}",
+            ip_address=ip,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This portal is for doctors and administrators. Please download the VivoQuest app.",
+        )
+
+    db.add(LoginAttempt(email=email_key, success=True))
+    db.commit()
+    token = create_access_token(user.id, user.role.name, user.token_version, scope="web")
+    log_audit(
+        db,
+        action="login_success",
+        user_id=user.id,
+        resource="auth",
+        details=f"role={user.role.name},scope=web",
+        ip_address=ip,
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "full_name": user.full_name,
+            "role": user.role.name,
+        },
+    }
+
+
 @app.post("/auth/forgot-password")
 def auth_forgot_password(
     body: ForgotPasswordBody,
@@ -6309,13 +6460,39 @@ def submit_concern_report(
     }
 
 
+_CONCERN_RETENTION_DAYS = 365
+_HEALTH_KEYWORDS = (
+    "pain", "fever", "bleed", "breath", "bp", "blood", "sugar", "glucose",
+    "medicine", "dose", "injection", "wound", "fracture", "hospital", "icu",
+    "oxygen", "allergy", "infection", "doctor", "nurse", "symptom", "chest",
+)
+
+
+def _mentions_health_details(text_val: str) -> bool:
+    low = (text_val or "").lower()
+    return any(k in low for k in _HEALTH_KEYWORDS)
+
+
+def _csv_safe_val(val: object) -> str:
+    s = "" if val is None else str(val)
+    return f"'{s}" if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
+
+
 @app.get("/admin/concerns")
 def admin_list_concerns(
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     _admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     """Admin-only: list Safety & Trust concern reports."""
-    rows = db.query(ConcernReport).order_by(ConcernReport.created_at.desc(), ConcernReport.id.desc()).all()
+    rows = (
+        db.query(ConcernReport)
+        .order_by(ConcernReport.created_at.desc(), ConcernReport.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
     return [
         {
             "id": r.id,
@@ -6326,6 +6503,7 @@ def admin_list_concerns(
             "category": r.category,
             "description": r.description,
             "status": r.status,
+            "mentions_health_details": _mentions_health_details(f"{r.category} {r.description}"),
             "created_at": r.created_at.isoformat() if r.created_at else None,
         }
         for r in rows
@@ -6336,7 +6514,8 @@ def admin_list_concerns(
 def admin_update_concern_status(
     concern_id: int,
     body: ConcernStatusUpdateBody,
-    _admin: User = Depends(require_roles("admin")),
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     """Admin-only: update a concern report status."""
@@ -6347,18 +6526,35 @@ def admin_update_concern_status(
     row = db.query(ConcernReport).filter(ConcernReport.id == concern_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Concern report not found")
+    old_status = row.status
     row.status = next_status
     db.commit()
+    log_audit(
+        db,
+        action="concern_status_updated",
+        user_id=admin.id,
+        resource=f"concern:{row.id}",
+        details=f"old_status={old_status} -> new_status={next_status}",
+        ip_address=_get_real_client_ip(request),
+    )
     return {"ok": True, "id": row.id, "status": row.status}
 
 
 @app.get("/admin/early-access")
 def admin_list_early_access_leads(
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     _admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     """Admin-only: list Early Access leads submitted from the landing page."""
-    rows = db.query(EarlyAccessLead).order_by(EarlyAccessLead.created_at.desc(), EarlyAccessLead.id.desc()).all()
+    rows = (
+        db.query(EarlyAccessLead)
+        .order_by(EarlyAccessLead.created_at.desc(), EarlyAccessLead.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
     return [
         {
             "id": r.id,
@@ -6388,17 +6584,41 @@ def admin_export_early_access_csv(
     for r in rows:
         writer.writerow([
             r.id,
-            r.name,
-            r.email,
-            r.phone,
-            r.message,
-            r.created_at.isoformat() if r.created_at else "",
+            _csv_safe_val(r.name),
+            _csv_safe_val(r.email),
+            _csv_safe_val(r.phone),
+            _csv_safe_val(r.message),
+            r.created_at.astimezone(CLINIC_TZ).isoformat() if r.created_at else "",
         ])
     return Response(
         content=buf.getvalue(),
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=early_access_leads.csv"},
     )
+
+
+@app.delete("/admin/early-access/{lead_id}")
+def admin_delete_early_access_lead(
+    lead_id: int,
+    request: Request,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: delete an Early Access lead on user request."""
+    lead = db.query(EarlyAccessLead).filter(EarlyAccessLead.id == lead_id).first()
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    db.delete(lead)
+    db.commit()
+    log_audit(
+        db,
+        action="early_access_lead_deleted",
+        user_id=admin.id,
+        resource=f"early_access:{lead_id}",
+        details=f"deleted lead #{lead_id}",
+        ip_address=_get_real_client_ip(request),
+    )
+    return {"ok": True, "id": lead_id}
 
 
 @app.get("/family/home")
@@ -8143,6 +8363,189 @@ def _serialize_product(p: Product, click_count: int | None = None) -> dict:
     return out
 
 
+_PUBLIC_STORE_CACHE: dict[tuple, tuple[float, dict]] = {}
+_PUBLIC_STORE_CACHE_TTL_SEC = 60.0
+_PUBLIC_STORE_RATE_LIMIT = 60
+_PUBLIC_STORE_RATE_WINDOW = timedelta(minutes=1)
+
+
+def _invalidate_public_store_cache() -> None:
+    _PUBLIC_STORE_CACHE.clear()
+
+
+def _get_real_client_ip(request: Request) -> str:
+    """Safely extract the visitor's real IP behind a reverse proxy."""
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        for part in xff.split(","):
+            candidate = part.strip()
+            if not candidate:
+                continue
+            try:
+                ipaddress.ip_address(candidate)
+                return candidate
+            except ValueError:
+                continue
+    x_real = request.headers.get("x-real-ip", "").strip()
+    if x_real:
+        try:
+            ipaddress.ip_address(x_real)
+            return x_real
+        except ValueError:
+            pass
+    return request.client.host if request.client else "unknown"
+
+
+def _sanitize_public_photo(url: str) -> str:
+    """Allow only public product photo URLs; never expose private upload paths."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    lower = raw.lower()
+    if lower.startswith("/store/images/") and ".." not in raw:
+        return raw
+    if lower.startswith("https://"):
+        return raw
+    if lower.startswith("data:image/webp;base64,") or lower.startswith("data:image/svg+xml"):
+        return raw
+    return ""
+
+
+def _serialize_public_product(p: Product) -> dict:
+    """Public-safe product payload (no supplier, cost, stock counts, or admin fields)."""
+    return {
+        "id": p.id,
+        "name": p.name,
+        "category": p.category,
+        "photo": _sanitize_public_photo(p.image_url),
+        "price": int(p.price_inr),
+        "short_description": (p.short_description or "")[:240],
+        "in_stock": bool(p.is_active),
+    }
+
+
+class PublicCartValidateItem(BaseModel):
+    product_id: int
+    quantity: int = Field(default=1, ge=1, le=20)
+
+
+class PublicCartValidateBody(BaseModel):
+    items: list[PublicCartValidateItem]
+
+
+@app.get("/public/store/products")
+def list_public_store_products(
+    request: Request,
+    response: Response,
+    category: str | None = Query(default=None, max_length=64),
+    q: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=24, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    """Public read-only endpoint for active store products with safe fields, caching, and rate limiting."""
+    now = datetime.now(timezone.utc)
+    ip_addr = _get_real_client_ip(request)
+    if not _check_db_rate_limit(db, f"public_store:ip:{ip_addr}", _PUBLIC_STORE_RATE_LIMIT, _PUBLIC_STORE_RATE_WINDOW, now):
+        raise HTTPException(status_code=429, detail="Too many store requests. Please try again shortly.")
+    db.commit()
+
+    cat_norm = (category or "").strip()
+    q_norm = (q or "").strip()
+    cache_key = (cat_norm.lower(), q_norm.lower(), limit, offset)
+    cached = _PUBLIC_STORE_CACHE.get(cache_key)
+    now_mono = time.monotonic()
+    if cached and (now_mono - cached[0]) < _PUBLIC_STORE_CACHE_TTL_SEC:
+        response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+        return cached[1]
+
+    query = db.query(Product).filter(Product.is_active.is_(True))
+    if cat_norm and cat_norm.lower() != "all":
+        query = query.filter(func.lower(Product.category) == cat_norm.lower())
+    if q_norm:
+        pattern = f"%{q_norm}%"
+        query = query.filter(
+            or_(
+                Product.name.ilike(pattern),
+                Product.short_description.ilike(pattern),
+                Product.category.ilike(pattern),
+            )
+        )
+
+    total = query.count()
+    rows = query.order_by(Product.id.asc()).offset(offset).limit(limit).all()
+    items = [_serialize_public_product(p) for p in rows]
+    payload = {
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": (offset + len(items)) < total,
+    }
+    _PUBLIC_STORE_CACHE[cache_key] = (now_mono, payload)
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+    return payload
+
+
+@app.get("/public/store/products/{product_id}")
+def get_public_store_product(
+    product_id: int,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Public read-only detail endpoint for a single active store product."""
+    now = datetime.now(timezone.utc)
+    ip_addr = _get_real_client_ip(request)
+    if not _check_db_rate_limit(db, f"public_store:ip:{ip_addr}", _PUBLIC_STORE_RATE_LIMIT, _PUBLIC_STORE_RATE_WINDOW, now):
+        raise HTTPException(status_code=429, detail="Too many store requests. Please try again shortly.")
+    db.commit()
+
+    p = db.query(Product).filter(Product.id == product_id, Product.is_active.is_(True)).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Product not found")
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+    return _serialize_public_product(p)
+
+
+@app.post("/store/cart/validate")
+def validate_store_cart(
+    body: PublicCartValidateBody,
+    _user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Recompute authoritative product prices from DB at checkout (ignores any client-sent prices)."""
+    if not body.items:
+        raise HTTPException(status_code=400, detail="Cart is empty")
+    ids = [it.product_id for it in body.items]
+    prod_map = {
+        p.id: p
+        for p in db.query(Product).filter(Product.id.in_(ids), Product.is_active.is_(True)).all()
+    }
+    if len(prod_map) != len(set(ids)):
+        raise HTTPException(status_code=404, detail="One or more products are unavailable")
+
+    validated_items = []
+    total_inr = 0
+    for it in body.items:
+        p = prod_map[it.product_id]
+        unit_price = int(p.price_inr)
+        line_total = unit_price * int(it.quantity)
+        total_inr += line_total
+        validated_items.append(
+            {
+                "product_id": p.id,
+                "name": p.name,
+                "category": p.category,
+                "photo": _sanitize_public_photo(p.image_url),
+                "quantity": int(it.quantity),
+                "unit_price_inr": unit_price,
+                "line_total_inr": line_total,
+            }
+        )
+    return {"items": validated_items, "total_inr": total_inr}
+
+
 @app.get("/store/products")
 def list_store_products(
     category: str | None = None,
@@ -8710,6 +9113,7 @@ def admin_create_store_product(
     db.add(p)
     db.commit()
     db.refresh(p)
+    _invalidate_public_store_cache()
 
     log_audit(
         db,
@@ -8762,6 +9166,7 @@ def admin_update_store_product(
     p.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(p)
+    _invalidate_public_store_cache()
 
     click_count = db.query(ProductClick).filter(ProductClick.product_id == p.id).count()
     log_audit(
@@ -8830,14 +9235,126 @@ def _patient_name_map(db: Session, patient_ids: set[int]) -> dict[int, str]:
     return names
 
 
+@app.get("/admin/analytics/overview")
+def admin_analytics_overview(
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only aggregate analytics and 14-day series in Indian Standard Time (no PII)."""
+    now_ist = datetime.now(CLINIC_TZ)
+    today_d = now_ist.date()
+    start_prev = today_d - timedelta(days=27)
+    start_curr = today_d - timedelta(days=13)
+
+    visit_daily_rows = (
+        db.query(Visit.visit_date, func.count(Visit.id))
+        .filter(
+            Visit.visit_date >= start_prev.isoformat(),
+            Visit.visit_date <= today_d.isoformat(),
+            Visit.status != "CANCELLED",
+        )
+        .group_by(Visit.visit_date)
+        .all()
+    )
+    visit_day_map = {str(d): int(c) for d, c in visit_daily_rows}
+    visits_series = []
+    for i in range(14):
+        d_curr = start_curr + timedelta(days=i)
+        d_prev = start_prev + timedelta(days=i)
+        visits_series.append(
+            {
+                "date": d_curr.strftime("%d %b"),
+                "current": visit_day_map.get(d_curr.isoformat(), 0),
+                "previous": visit_day_map.get(d_prev.isoformat(), 0),
+            }
+        )
+
+    status_rows = db.query(Visit.status, func.count(Visit.id)).group_by(Visit.status).all()
+    visits_by_status = [{"status": str(st), "count": int(cnt)} for st, cnt in status_rows if cnt > 0]
+    total_visits = sum(x["count"] for x in visits_by_status)
+
+    cutoff_utc = datetime(start_curr.year, start_curr.month, start_curr.day, tzinfo=CLINIC_TZ).astimezone(timezone.utc)
+    orders_rows = (
+        db.query(StoreOrder.created_at, StoreOrder.total_paise, StoreOrder.status)
+        .filter(StoreOrder.created_at >= cutoff_utc)
+        .all()
+    )
+    pay_rows = (
+        db.query(ExtraCarePayment.created_at, ExtraCarePayment.amount_paise, ExtraCarePayment.status)
+        .filter(ExtraCarePayment.created_at >= cutoff_utc)
+        .all()
+    )
+    orders_day_map: dict[str, int] = {}
+    pay_day_map: dict[str, int] = {}
+    for dt_val, _tp, _st in orders_rows:
+        if dt_val:
+            k = dt_val.astimezone(CLINIC_TZ).date().isoformat()
+            orders_day_map[k] = orders_day_map.get(k, 0) + 1
+    for dt_val, amt_p, st in pay_rows:
+        if dt_val and str(st).lower() == "paid":
+            k = dt_val.astimezone(CLINIC_TZ).date().isoformat()
+            pay_day_map[k] = pay_day_map.get(k, 0) + int(amt_p or 0) // 100
+
+    orders_series = []
+    for i in range(14):
+        d_curr = start_curr + timedelta(days=i)
+        iso = d_curr.isoformat()
+        orders_series.append(
+            {
+                "date": d_curr.strftime("%d %b"),
+                "store_orders": orders_day_map.get(iso, 0),
+                "payments_inr": pay_day_map.get(iso, 0),
+            }
+        )
+
+    nurse_rows = (
+        db.query(User.full_name, func.count(Visit.id))
+        .join(Visit, Visit.nurse_id == User.id)
+        .filter(Visit.status != "CANCELLED")
+        .group_by(User.id, User.full_name)
+        .order_by(func.count(Visit.id).desc())
+        .limit(8)
+        .all()
+    )
+    nurse_workload = [{"name": (n or "Nurse").split()[0], "visits": int(c)} for n, c in nurse_rows]
+
+    open_support_tickets = db.query(SupportThread).filter(SupportThread.status == "OPEN").count()
+    open_support_requests = db.query(SupportRequest).filter(SupportRequest.status == "OPEN").count()
+    extra_care_requests = db.query(CareRequest).count()
+    cover_requests = db.query(CoverRequest).filter(CoverRequest.status == "PENDING").count()
+    open_concerns = db.query(ConcernReport).filter(func.lower(ConcernReport.status) == "open").count()
+    paid_total_paise = (
+        db.query(func.coalesce(func.sum(ExtraCarePayment.amount_paise), 0))
+        .filter(ExtraCarePayment.status == "paid")
+        .scalar()
+        or 0
+    )
+
+    return {
+        "timezone": "Asia/Kolkata",
+        "counts": {
+            "open_support_tickets": open_support_tickets + open_support_requests,
+            "extra_care_requests": extra_care_requests,
+            "cover_requests": cover_requests,
+            "open_concerns": open_concerns,
+            "paid_payments_inr": int(paid_total_paise) // 100,
+            "total_visits": total_visits,
+        },
+        "visits_series": visits_series,
+        "visits_by_status": visits_by_status,
+        "orders_series": orders_series,
+        "nurse_workload": nurse_workload,
+    }
+
+
 @app.get("/admin/overview")
 def admin_overview(
     _admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    """Admin-only overview statistics, needs-attention items, and recent activity."""
+    """Admin-only overview statistics, needs-attention items, and recent activity (IST)."""
     now = datetime.now(timezone.utc)
-    today_d = now.date()
+    today_d = datetime.now(CLINIC_TZ).date()
     today_s = today_d.isoformat()
     week_start = (today_d - timedelta(days=today_d.weekday())).isoformat()
     week_end = (today_d + timedelta(days=6 - today_d.weekday())).isoformat()
@@ -8995,17 +9512,17 @@ async def admin_upload_store_image(
     file: UploadFile = File(...),
     _admin: User = Depends(require_roles("admin")),
 ):
-    """Admin-only: upload a JPG or PNG product image (max 2 MB) served through our backend."""
+    """Admin-only: upload a JPG, PNG, or WebP product image (max 2 MB) served through our backend."""
     mime = (file.content_type or "").lower()
-    if mime not in ("image/jpeg", "image/jpg", "image/png"):
-        raise HTTPException(status_code=400, detail="Product image must be JPG or PNG")
+    if mime not in ("image/jpeg", "image/jpg", "image/png", "image/webp"):
+        raise HTTPException(status_code=400, detail="Product image must be JPG, PNG, or WebP")
     raw = await file.read()
     if len(raw) == 0:
         raise HTTPException(status_code=400, detail="Uploaded image is empty")
     if len(raw) > 2 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Product image must be 2 MB or smaller")
 
-    ext = ".png" if mime == "image/png" else ".jpg"
+    ext = ".png" if mime == "image/png" else ".webp" if mime == "image/webp" else ".jpg"
     fname = f"{secrets.token_hex(12)}{ext}"
     (STORE_IMAGE_DIR / fname).write_bytes(raw)
     return {"image_url": f"/store/images/{fname}"}
@@ -9019,7 +9536,8 @@ def get_store_image(filename: str):
     path = STORE_IMAGE_DIR / filename
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Image not found")
-    media = "image/png" if filename.lower().endswith(".png") else "image/jpeg"
+    low = filename.lower()
+    media = "image/png" if low.endswith(".png") else "image/webp" if low.endswith(".webp") else "image/jpeg"
     return Response(content=path.read_bytes(), media_type=media)
 
 
@@ -14295,9 +14813,12 @@ def admin_list_extra_test_catalog(
 @app.post("/admin/extra-test-catalog", status_code=status.HTTP_201_CREATED)
 def admin_create_extra_test_catalog(
     body: ExtraTestCatalogCreateBody,
+    request: Request,
     _admin: User = Depends(require_roles("admin", "doctor")),
     db: Session = Depends(get_db),
 ):
+    if body.default_price is not None and (body.default_price < 0 or body.default_price > 1_000_000):
+        raise HTTPException(status_code=400, detail="Price must be between 0 and 1,000,000 INR")
     row = ExtraTestCatalog(
         name=body.name.strip(),
         unit=body.unit.strip(),
@@ -14310,6 +14831,14 @@ def admin_create_extra_test_catalog(
     db.add(row)
     db.commit()
     db.refresh(row)
+    log_audit(
+        db,
+        action="extra_test_catalog_created",
+        user_id=_admin.id,
+        resource=f"extra_test_catalog:{row.id}",
+        details=f"name={row.name}, old=None -> new_price={row.default_price}, is_active={row.is_active}",
+        ip_address=_get_real_client_ip(request),
+    )
     return {
         "id": row.id,
         "name": row.name,
@@ -14326,18 +14855,30 @@ def admin_create_extra_test_catalog(
 def admin_patch_extra_test_catalog(
     item_id: int,
     body: ExtraTestCatalogPatchBody,
+    request: Request,
     _admin: User = Depends(require_roles("admin", "doctor")),
     db: Session = Depends(get_db),
 ):
     row = db.query(ExtraTestCatalog).filter(ExtraTestCatalog.id == item_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Catalog item not found")
+    if body.default_price is not None and (body.default_price < 0 or body.default_price > 1_000_000):
+        raise HTTPException(status_code=400, detail="Price must be between 0 and 1,000,000 INR")
+    old_snapshot = f"default_price={row.default_price}, is_active={row.is_active}"
     for field in ("unit", "normal_low", "normal_high", "default_price", "is_active", "needs_clinical_review"):
         val = getattr(body, field)
         if val is not None:
             setattr(row, field, val)
     db.commit()
     db.refresh(row)
+    log_audit(
+        db,
+        action="extra_test_catalog_updated",
+        user_id=_admin.id,
+        resource=f"extra_test_catalog:{row.id}",
+        details=f"old=({old_snapshot}) -> new=(default_price={row.default_price}, is_active={row.is_active})",
+        ip_address=_get_real_client_ip(request),
+    )
     return {
         "id": row.id,
         "name": row.name,
@@ -14696,13 +15237,24 @@ def admin_list_supply_catalog(
 @app.post("/admin/supply-catalog", status_code=status.HTTP_201_CREATED)
 def admin_create_supply_catalog(
     body: SupplyCatalogCreateBody,
+    request: Request,
     _admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
+    if body.price < 0 or body.price > 1_000_000:
+        raise HTTPException(status_code=400, detail="Price must be between 0 and 1,000,000 INR")
     row = SupplyCatalog(name=body.name.strip(), unit=body.unit.strip(), price=body.price, is_active=body.is_active)
     db.add(row)
     db.commit()
     db.refresh(row)
+    log_audit(
+        db,
+        action="supply_catalog_created",
+        user_id=_admin.id,
+        resource=f"supply_catalog:{row.id}",
+        details=f"name={row.name}, old=None -> new_price={row.price}",
+        ip_address=_get_real_client_ip(request),
+    )
     return {"id": row.id, "name": row.name, "unit": row.unit, "price": row.price, "is_active": row.is_active}
 
 
@@ -15643,6 +16195,15 @@ def admin_create_platform_fee(
     admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
+    if body.fee_percent < 0 or body.fee_percent > 100:
+        raise HTTPException(status_code=400, detail="Fee percent must be between 0 and 100")
+    prev_row = (
+        db.query(PlatformFeeConfig)
+        .filter(PlatformFeeConfig.staff_type == body.staff_type)
+        .order_by(PlatformFeeConfig.id.desc())
+        .first()
+    )
+    old_pct = prev_row.fee_percent if prev_row else None
     eff = datetime.now(timezone.utc)
     if body.effective_from:
         try:
@@ -15666,8 +16227,8 @@ def admin_create_platform_fee(
         action="platform_fee_updated",
         user_id=admin.id,
         resource=f"platform_fee:{row.staff_type}",
-        details=f"fee_percent={row.fee_percent}, effective_from={row.effective_from.isoformat()}",
-        ip_address=request.client.host if request.client else "",
+        details=f"old_fee_percent={old_pct} -> new_fee_percent={row.fee_percent}, effective_from={row.effective_from.isoformat()}",
+        ip_address=_get_real_client_ip(request),
     )
     return _serialize_fee_row(row)
 
@@ -16267,6 +16828,13 @@ def admin_update_refund_policy(
 ):
     if not body.tiers:
         raise HTTPException(status_code=400, detail="At least one refund policy tier is required")
+    for t in body.tiers:
+        if t.refund_percent < 0 or t.refund_percent > 100:
+            raise HTTPException(status_code=400, detail="Refund percent must be between 0 and 100")
+        if t.deduction_paise < 0 or t.deduction_paise > 100_000_000:
+            raise HTTPException(status_code=400, detail="Deduction amount is out of range")
+        if t.min_hours_before_start < 0:
+            raise HTTPException(status_code=400, detail="Hours before start cannot be negative")
     cur_max = db.query(func.max(RefundPolicyTier.version)).scalar() or 0
     new_ver = int(cur_max) + 1
     db.query(RefundPolicyTier).filter(RefundPolicyTier.is_active.is_(True)).update({"is_active": False})
@@ -16288,8 +16856,8 @@ def admin_update_refund_policy(
         action="refund_policy_updated",
         user_id=admin.id,
         resource=f"refund_policy:v{new_ver}",
-        details=f"tiers={len(body.tiers)}",
-        ip_address=request.client.host if request.client else "",
+        details=f"old_version=v{int(cur_max)} -> new_version=v{new_ver}, tiers={len(body.tiers)}",
+        ip_address=_get_real_client_ip(request),
     )
     return admin_get_refund_policy(admin, db)
 
@@ -18446,13 +19014,18 @@ def admin_close_support_thread(
 
 
 class AdminSettingsPatchBody(BaseModel):
-    show_fixed_fee_to_patient: bool
+    show_fixed_fee_to_patient: bool | None = None
+    concern_retention_days: int | None = None
 
 
 @app.get("/admin/settings")
 def admin_get_settings(_admin: User = Depends(require_roles("admin"))):
+    rzp_key = (settings.razorpay_key_id or "").strip()
     return {
         "show_fixed_fee_to_patient": bool(settings.show_fixed_fee_to_patient),
+        "concern_retention_days": _CONCERN_RETENTION_DAYS,
+        "payment_provider": settings.payment_provider,
+        "razorpay_key_last4": rzp_key[-4:] if len(rzp_key) >= 4 else "",
     }
 
 
@@ -18463,17 +19036,33 @@ def admin_patch_settings(
     admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    settings.show_fixed_fee_to_patient = bool(body.show_fixed_fee_to_patient)
-    log_audit(
-        db,
-        action="admin_settings_updated",
-        user_id=admin.id,
-        resource="admin:settings",
-        details=f"show_fixed_fee_to_patient={settings.show_fixed_fee_to_patient}",
-        ip_address=request.client.host if request.client else "",
-    )
+    global _CONCERN_RETENTION_DAYS
+    changes: list[str] = []
+    if body.show_fixed_fee_to_patient is not None:
+        old_fee = bool(settings.show_fixed_fee_to_patient)
+        settings.show_fixed_fee_to_patient = bool(body.show_fixed_fee_to_patient)
+        changes.append(f"show_fixed_fee_to_patient: {old_fee} -> {settings.show_fixed_fee_to_patient}")
+    if body.concern_retention_days is not None:
+        if body.concern_retention_days < 30 or body.concern_retention_days > 3650:
+            raise HTTPException(status_code=400, detail="Retention days must be between 30 and 3650")
+        old_ret = _CONCERN_RETENTION_DAYS
+        _CONCERN_RETENTION_DAYS = int(body.concern_retention_days)
+        changes.append(f"concern_retention_days: {old_ret} -> {_CONCERN_RETENTION_DAYS}")
+    if changes:
+        log_audit(
+            db,
+            action="admin_settings_updated",
+            user_id=admin.id,
+            resource="admin:settings",
+            details="; ".join(changes),
+            ip_address=_get_real_client_ip(request),
+        )
+    rzp_key = (settings.razorpay_key_id or "").strip()
     return {
         "show_fixed_fee_to_patient": bool(settings.show_fixed_fee_to_patient),
+        "concern_retention_days": _CONCERN_RETENTION_DAYS,
+        "payment_provider": settings.payment_provider,
+        "razorpay_key_last4": rzp_key[-4:] if len(rzp_key) >= 4 else "",
     }
 
 

@@ -23,6 +23,7 @@ import { useLanguage } from "@/i18n/LanguageContext";
 import { SiteHeader } from "./SiteHeader";
 import { SiteFooter } from "./SiteFooter";
 import { LockedHero } from "./LockedHero";
+import { StoreMarketplaceSection } from "./StoreMarketplaceSection";
 
 const ROLE_ICONS = [HeartPulse, Users, Activity, Stethoscope, ClipboardCheck];
 
@@ -38,7 +39,8 @@ const HOMECARE_SERVICES = [
 ];
 
 export function PurpleLanding() {
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
+  const isMr = lang === "mr";
 
   const scrollToWorkspaces = () => {
     const el = document.getElementById("workspaces");
@@ -56,8 +58,50 @@ export function PurpleLanding() {
 
       <LockedHero onExploreWorkspaces={scrollToWorkspaces} />
 
+      {/* QUICK ACTION 4-CARD STRIP (below hero) */}
+      <section className="mx-auto max-w-6xl px-4 pt-8 sm:px-6 lg:px-8">
+        <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            {
+              title: isMr ? "होम व्हिजिट बुक करा" : "Book a home visit",
+              sub: isMr ? "नर्स तुमच्या घरी" : "Nurse at your door",
+              href: "/services/home-visit",
+            },
+            {
+              title: isMr ? "स्टोअरमधून ऑर्डर करा" : "Order from the store",
+              sub: isMr ? "ब्राउझ करण्यासाठी लॉगिन नको" : "No login to browse",
+              href: "/store",
+            },
+            {
+              title: isMr ? "प्रिस्क्रिप्शन अपलोड" : "Upload prescription",
+              sub: isMr ? "बाकी सर्व आम्ही पाहतो" : "We arrange the rest",
+              href: "/coming-soon?page=upload-prescription",
+            },
+            {
+              title: isMr ? "घरबसल्या लॅब टेस्ट" : "Lab tests at home",
+              sub: isMr ? "अ‍ॅपमध्ये रिपोर्ट पहा" : "Report in the app",
+              href: "/coming-soon?page=lab-report",
+            },
+          ].map((card) => (
+            <Link
+              key={card.href}
+              href={card.href}
+              className="group flex items-center justify-between rounded-2xl border border-[#ECE8F8] bg-white px-5 py-4 shadow-xs transition hover:-translate-y-0.5 hover:border-[#C9B8FF] hover:shadow-md hover:shadow-[#5B2FD6]/10"
+            >
+              <div>
+                <div className="text-sm font-bold text-[#17143A] group-hover:text-[#3A1A9C]">
+                  {card.title}
+                </div>
+                <div className="mt-0.5 text-xs text-[#6B6785]">{card.sub}</div>
+              </div>
+              <ChevronRight className="h-4 w-4 shrink-0 text-[#6B6785] transition group-hover:translate-x-0.5 group-hover:text-[#3A1A9C]" />
+            </Link>
+          ))}
+        </div>
+      </section>
+
       {/* VIVOQUEST HOMECARE SERVICES 8-ICON STRIP */}
-      <section className="mx-auto max-w-[1440px] px-4 py-14 sm:px-6 lg:px-8">
+      <section id="homecare-services" className="scroll-mt-32 mx-auto max-w-[1440px] px-4 py-14 sm:px-6 lg:px-8">
         <h2
           className="text-center text-2xl font-bold tracking-tight text-[#17143A] sm:text-3xl"
           style={{ fontFamily: "var(--font-poppins), sans-serif" }}
@@ -87,7 +131,7 @@ export function PurpleLanding() {
       </section>
 
       {/* PROMO BANNERS (below Homecare Services icon strip) */}
-      <section className="mx-auto max-w-5xl px-4 pb-16 sm:px-6 lg:px-8">
+      <section id="promo-banners" className="scroll-mt-32 mx-auto max-w-5xl px-4 pb-16 sm:px-6 lg:px-8">
         {/* Carousel indicator dots */}
         <div className="mb-5 flex items-center justify-center gap-1.5" aria-hidden="true">
           <span className="h-1 w-6 rounded-full bg-[#3A1A9C]" />
@@ -141,8 +185,11 @@ export function PurpleLanding() {
         </div>
       </section>
 
+      {/* VIVOQUEST MEDICAL STORE & MARKETPLACE */}
+      <StoreMarketplaceSection />
+
       {/* THE PLATFORM — Everyone stays in the loop */}
-      <section className="border-t border-[#ECE8F8] bg-[#F8F6FF] py-16 lg:py-20">
+      <section id="platform" className="scroll-mt-32 border-t border-[#ECE8F8] bg-[#F8F6FF] py-16 lg:py-20">
         <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
           <span className="text-[11px] font-bold uppercase tracking-widest text-[#5B2FD6]">THE PLATFORM</span>
           <h2
@@ -215,33 +262,38 @@ export function PurpleLanding() {
                 role: "Patient or Family",
                 desc: "See visits, medicines and care updates",
                 icon: HeartPulse,
+                href: "/get-app",
               },
               {
                 role: "Nurse",
                 desc: "Manage visits and document care in the field",
                 icon: Activity,
+                href: "/get-app",
               },
               {
                 role: "Caregiver",
                 desc: "Follow daily tasks and share concerns",
                 icon: Users,
+                href: "/get-app",
               },
               {
                 role: "Clinician",
                 desc: "Review care plans and manage escalations",
                 icon: ShieldCheck,
+                href: "/login",
               },
               {
                 role: "Administrator",
                 desc: "Oversee users, operations and platform settings",
                 icon: ClipboardCheck,
+                href: "/login",
               },
             ].map((item) => {
               const Icon = item.icon;
               return (
                 <Link
                   key={item.role}
-                  href="/login"
+                  href={item.href}
                   className="group flex flex-col rounded-2xl border border-white/10 bg-[#231754]/90 p-5 transition hover:-translate-y-1 hover:border-[#8B6BFF] hover:bg-[#2C1D69] hover:shadow-xl hover:shadow-[#5B2FD6]/25"
                 >
                   <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#7B4DFF] to-[#5B2FD6] text-white shadow-sm">
@@ -265,14 +317,14 @@ export function PurpleLanding() {
         <div className="mx-auto max-w-5xl rounded-3xl bg-gradient-to-r from-[#2A1578] via-[#4520B8] to-[#3A1A9C] px-6 py-10 text-center shadow-xl sm:px-12">
           <div className="flex flex-wrap items-center justify-center gap-4">
             <Link
-              href="/login"
+              href="/get-app"
               className="inline-flex items-center gap-2 rounded-xl bg-white px-7 py-3 text-sm font-bold text-[#3A1A9C] shadow-md transition hover:bg-[#F5F2FF]"
             >
               Get started
               <ArrowRight className="h-4 w-4" />
             </Link>
             <Link
-              href="/login"
+              href="/get-app"
               className="inline-flex items-center gap-2 rounded-xl border border-white/30 bg-white/10 px-7 py-3 text-sm font-semibold text-white transition hover:bg-white/20"
             >
               I already have an account
@@ -282,7 +334,7 @@ export function PurpleLanding() {
       </section>
 
       {/* SAFETY & TRUST */}
-      <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8 lg:py-20">
+      <section id="safety-trust" className="scroll-mt-32 mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8 lg:py-20">
         <div className="rounded-3xl bg-gradient-to-br from-[#2A1578] to-[#1B0A5C] p-8 text-white shadow-xl sm:p-12">
           <div className="grid gap-8 lg:grid-cols-12 lg:items-center">
             <div className="lg:col-span-5">

@@ -4,7 +4,7 @@ import React from "react";
 import { Search } from "lucide-react";
 
 const FIELD_BASE =
-  "w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-[15px] text-slate-900 placeholder:text-slate-400 transition-colors focus:border-teal-700 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500";
+  "w-full rounded-xl border border-[#D9D2EE] bg-white px-3.5 py-2.5 text-sm text-[#17143A] placeholder:text-[#667085] transition-colors focus:border-[#4520B8] focus:outline-none focus:ring-2 focus:ring-[#4520B8]/15 disabled:bg-[#F7F5FF] disabled:text-[#667085]";
 
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   label?: string;
@@ -16,17 +16,17 @@ export function Input({ label, error, hint, id, className = "", ...rest }: Input
   return (
     <div className="space-y-1.5">
       {label && (
-        <label htmlFor={id} className="block text-sm font-semibold text-slate-700">
+        <label htmlFor={id} className="block text-xs font-bold uppercase tracking-wide text-[#4A4766]">
           {label}
         </label>
       )}
       <input
         id={id}
-        className={`${FIELD_BASE} ${error ? "border-red-600 focus:border-red-600" : ""} ${className}`}
+        className={`${FIELD_BASE} ${error ? "border-[#B42318] focus:border-[#B42318] focus:ring-[#B42318]/15" : ""} ${className}`}
         {...rest}
       />
-      {error && <p className="text-sm font-medium text-red-700">{error}</p>}
-      {!error && hint && <p className="text-sm text-slate-500">{hint}</p>}
+      {error && <p className="text-xs font-semibold text-[#B42318]">{error}</p>}
+      {!error && hint && <p className="text-xs text-[#667085]">{hint}</p>}
     </div>
   );
 }
@@ -41,13 +41,13 @@ export function Select({ label, error, options, id, className = "", ...rest }: S
   return (
     <div className="space-y-1.5">
       {label && (
-        <label htmlFor={id} className="block text-sm font-semibold text-slate-700">
+        <label htmlFor={id} className="block text-xs font-bold uppercase tracking-wide text-[#4A4766]">
           {label}
         </label>
       )}
       <select
         id={id}
-        className={`${FIELD_BASE} ${error ? "border-red-600" : ""} ${className}`}
+        className={`${FIELD_BASE} ${error ? "border-[#B42318]" : ""} ${className}`}
         {...rest}
       >
         {options.map((opt) => (
@@ -56,7 +56,7 @@ export function Select({ label, error, options, id, className = "", ...rest }: S
           </option>
         ))}
       </select>
-      {error && <p className="text-sm font-medium text-red-700">{error}</p>}
+      {error && <p className="text-xs font-semibold text-[#B42318]">{error}</p>}
     </div>
   );
 }
@@ -70,17 +70,17 @@ export function Textarea({ label, error, id, className = "", rows = 3, ...rest }
   return (
     <div className="space-y-1.5">
       {label && (
-        <label htmlFor={id} className="block text-sm font-semibold text-slate-700">
+        <label htmlFor={id} className="block text-xs font-bold uppercase tracking-wide text-[#4A4766]">
           {label}
         </label>
       )}
       <textarea
         id={id}
         rows={rows}
-        className={`${FIELD_BASE} ${error ? "border-red-600" : ""} ${className}`}
+        className={`${FIELD_BASE} ${error ? "border-[#B42318]" : ""} ${className}`}
         {...rest}
       />
-      {error && <p className="text-sm font-medium text-red-700">{error}</p>}
+      {error && <p className="text-xs font-semibold text-[#B42318]">{error}</p>}
     </div>
   );
 }
@@ -92,7 +92,7 @@ export interface SearchBoxProps extends React.InputHTMLAttributes<HTMLInputEleme
 export function SearchBox({ className = "", placeholder = "Search...", ...rest }: SearchBoxProps) {
   return (
     <div className={`relative ${className}`}>
-      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#667085]" />
       <input
         type="search"
         placeholder={placeholder}

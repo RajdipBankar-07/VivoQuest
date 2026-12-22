@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { RefreshCw, Settings, UserCheck } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { Badge, Button, Card, Skeleton } from "@/components/ui";
+import { Badge, Button, Card, ErrorState, PageHeader, Skeleton } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
 
 interface BroadcastOfferItem {
@@ -232,9 +232,20 @@ export default function AdminExtraCareMatchingPage() {
 
   return (
     <AppShell role="admin" title="Extra Care Broadcast Matching" userName={userName} onLogout={() => clearSessionAndRedirect(router)}>
+      <PageHeader
+        eyebrow="MONITOR"
+        title="Auto-matching"
+        subtitle="Broadcast matching settings and live extra-care offer queue"
+      />
       <div className="space-y-6">
         {error ? (
-          <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
+          <ErrorState
+            message={error}
+            onRetry={() => {
+              const sess = getAdminSession();
+              if (sess) load(sess.token, statusFilter);
+            }}
+          />
         ) : null}
         {msg ? (
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{msg}</div>

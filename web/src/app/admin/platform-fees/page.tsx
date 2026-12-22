@@ -9,13 +9,17 @@ import {
   Button,
   Card,
   Column,
+  ConfirmDialog,
+  ErrorState,
   Input,
+  PageHeader,
   Select,
   Skeleton,
   Table,
   Toast,
 } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
+import { validatePercent } from "@/lib/formatters";
 
 interface FeeRow {
   id: number;
@@ -46,6 +50,8 @@ export default function AdminPlatformFeesPage() {
   const [staffType, setStaffType] = useState<"non_nursing" | "nursing">("nursing");
   const [feePercent, setFeePercent] = useState("");
   const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
     open: false,
@@ -86,15 +92,20 @@ export default function AdminPlatformFeesPage() {
     loadFees(sess.token);
   }, [loadFees, router]);
 
-  async function handleSaveFee(e: FormEvent) {
+  function handleRequestSave(e: FormEvent) {
     e.preventDefault();
+    const err = validatePercent(feePercent);
+    if (err || !Number.isInteger(Number(feePercent))) {
+      setToast({ open: true, msg: err || "Enter a whole number between 0 and 100.", tone: "error" });
+      return;
+    }
+    setConfirmOpen(true);
+  }
+
+  async function handleSaveFee() {
     const sess = getAdminSession();
     if (!sess || saving) return;
     const pct = Number(feePercent);
-    if (!Number.isInteger(pct) || pct < 0 || pct > 100) {
-      setToast({ open: true, msg: "Enter a whole number between 0 and 100.", tone: "error" });
-      return;
-    }
     setSaving(true);
     try {
       const res = await fetch(`${API_URL}/admin/platform-fees`, {
@@ -161,6 +172,11 @@ export default function AdminPlatformFeesPage() {
       role="admin"
       onLogout={() => clearSessionAndRedirect(router)}
     >
+      <PageHeader
+        eyebrow="COMMERCE AND INSIGHTS"
+        title="Platform fees"
+        subtitle="Configure platform fee percentages (0–100%) for nursing and non-nursing staff"
+      />
       <div className="space-y-6">
         {data?.nursing_fee_unset && (
           <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">

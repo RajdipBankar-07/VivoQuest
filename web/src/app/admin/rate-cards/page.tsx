@@ -4,8 +4,9 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Plus } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { Badge, Button, Card, Column, Input, Select, Skeleton, Table, Toast } from "@/components/ui";
+import { Badge, Button, Card, Column, ConfirmDialog, ErrorState, Input, PageHeader, Select, Skeleton, Table, Toast } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
+import { formatInrFromPaise, validateRupeeAmount } from "@/lib/formatters";
 
 interface RateCardRow {
   id: number;
@@ -41,6 +42,7 @@ export default function AdminRateCardsPage() {
   const [minHours, setMinHours] = useState("2");
   const [flat24hRs, setFlat24hRs] = useState("");
   const [note, setNote] = useState("");
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
     open: false,
@@ -78,17 +80,24 @@ export default function AdminRateCardsPage() {
     load(sess.token);
   }, [load, router]);
 
-  async function handleSubmit(e: FormEvent) {
+  function handleRequestSubmit(e: FormEvent) {
     e.preventDefault();
+    const dErr = validateRupeeAmount(dayRs);
+    const nErr = validateRupeeAmount(nightRs);
+    const fErr = flat24hRs.trim() ? validateRupeeAmount(flat24hRs) : null;
+    if (dErr || nErr || fErr) {
+      setToast({ open: true, msg: dErr || nErr || fErr || "Invalid amount.", tone: "error" });
+      return;
+    }
+    setConfirmOpen(true);
+  }
+
+  async function handleSubmit() {
     const sess = getAdminSession();
     if (!sess || saving) return;
     const dayPaise = Math.round(Number(dayRs) * 100);
     const nightPaise = Math.round(Number(nightRs) * 100);
     const flatPaise = flat24hRs.trim() ? Math.round(Number(flat24hRs) * 100) : null;
-    if (!dayPaise || dayPaise <= 0 || !nightPaise || nightPaise <= 0) {
-      setToast({ open: true, msg: "Enter valid positive day and night hourly rates.", tone: "error" });
-      return;
-    }
     setSaving(true);
     try {
       const res = await fetch(`${API_URL}/admin/extra-care/rate-cards`, {
@@ -159,6 +168,11 @@ export default function AdminRateCardsPage() {
 
   return (
     <AppShell title="Extra Care Rate Cards" userName={userName} role="admin" onLogout={() => clearSessionAndRedirect(router)}>
+      <PageHeader
+        eyebrow="COMMERCE AND INSIGHTS"
+        title="Rate cards"
+        subtitle="Hourly & 24-hour rates in INR (stored internally in paise)"
+      />
       <div className="space-y-6">
         {(!current.nursing || !current.non_nursing) && !loading && (
           <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900">
@@ -177,8 +191,8 @@ export default function AdminRateCardsPage() {
           <Card title="Nursing Rate Card" subtitle="Active hourly & 24h rates">
             {current.nursing ? (
               <div className="text-sm space-y-1">
-                <div>Day: <strong>₹{(current.nursing.day_hourly_rate_paise / 100).toFixed(0)}/hr</strong> · Night: <strong>₹{(current.nursing.night_hourly_rate_paise / 100).toFixed(0)}/hr</strong></div>
-                <div className="text-xs text-slate-600">Min {current.nursing.minimum_hours}h · 24h flat: {current.nursing.flat_24h_rate_paise ? `₹${(current.nursing.flat_24h_rate_paise / 100).toFixed(0)}` : "Hourly sum"}</div>
+                <div>Day: <strong>{formatInrFromPaise(current.nursing.day_hourly_rate_paise)}/hr</strong> · Night: <strong>{formatInrFromPaise(current.nursing.night_hourly_rate_paise)}/hr</strong></div>
+                <div className="text-xs text-[#667085]">Min {current.nursing.minimum_hours}h · 24h flat: {current.nursing.flat_24h_rate_paise ? formatInrFromPaise(current.nursing.flat_24h_rate_paise) : "Hourly sum"}</div>
               </div>
             ) : (
               <Badge tone="warning">Not configured</Badge>
@@ -188,8 +202,8 @@ export default function AdminRateCardsPage() {
           <Card title="Non-nursing Rate Card" subtitle="Active hourly & 24h rates">
             {current.non_nursing ? (
               <div className="text-sm space-y-1">
-                <div>Day: <strong>₹{(current.non_nursing.day_hourly_rate_paise / 100).toFixed(0)}/hr</strong> · Night: <strong>₹{(current.non_nursing.night_hourly_rate_paise / 100).toFixed(0)}/hr</strong></div>
-                <div className="text-xs text-slate-600">Min {current.non_nursing.minimum_hours}h · 24h flat: {current.non_nursing.flat_24h_rate_paise ? `₹${(current.non_nursing.flat_24h_rate_paise / 100).toFixed(0)}` : "Hourly sum"}</div>
+                <div>Day: <strong>{formatInrFromPaise(current.non_nursing.day_hourly_rate_paise)}/hr</strong> · Night: <strong>{formatInrFromPaise(current.non_nursing.night_hourly_rate_paise)}/hr</strong></div>
+                <div className="text-xs text-[#667085]">Min {current.non_nursing.minimum_hours}h · 24h flat: {current.non_nursing.flat_24h_rate_paise ? formatInrFromPaise(current.non_nursing.flat_24h_rate_paise) : "Hourly sum"}</div>
               </div>
             ) : (
               <Badge tone="warning">Not configured</Badge>
@@ -198,7 +212,7 @@ export default function AdminRateCardsPage() {
         </div>
 
         <Card title="Create / Update Rate Card" subtitle="Enter amounts in INR (stored internally in paise)">
-          <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+          <form onSubmit={handleRequestSubmit} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
             <Select
               label="Staff Type"
               value={staffType}
@@ -227,6 +241,18 @@ export default function AdminRateCardsPage() {
           {loading ? <Skeleton className="h-24 w-full" /> : <Table columns={cols} rows={history} rowKey={(r) => r.id} />}
         </Card>
       </div>
+      <ConfirmDialog
+        open={confirmOpen}
+        title="Save new rate card?"
+        message={`Set ${staffType === "nursing" ? "Nursing" : "Non-nursing"} day rate to ₹${dayRs}/hr and night rate to ₹${nightRs}/hr?`}
+        confirmLabel="Save Rate Card"
+        loading={saving}
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={async () => {
+          setConfirmOpen(false);
+          await handleSubmit();
+        }}
+      />
       <Toast open={toast.open} tone={toast.tone} message={toast.msg} onClose={() => setToast((t) => ({ ...t, open: false }))} />
     </AppShell>
   );

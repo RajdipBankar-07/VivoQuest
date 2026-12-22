@@ -1,6 +1,9 @@
 from fastapi.testclient import TestClient
 
+from app.auth import create_access_token
+from app.database import SessionLocal
 from app.main import app
+from app.models import User
 
 
 def _login_headers(client: TestClient, email: str, password: str) -> dict[str, str]:
@@ -15,6 +18,11 @@ def _ensure_user(client: TestClient, admin_h: dict, email: str, role: str):
         headers=admin_h,
         json={"email": email, "full_name": role, "password": "User123!", "role": role, **({"work_phone": "+919800000001"} if role == "nurse" else {})},
     )
+    if role == "family":
+        with SessionLocal() as db:
+            u = db.query(User).filter(User.email == email).first()
+            assert u is not None
+            return u.id, {"Authorization": f"Bearer {create_access_token(u.id, 'family', u.token_version)}"}
     uid = (
         res.json()["id"]
         if res.status_code == 201
@@ -113,3 +121,171 @@ def test_store_rbac_https_validation_hide_and_click_tracking():
         actions = {e["action"] for e in logs}
         assert "product_created" in actions
         assert "product_updated" in actions
+
+
+def test_public_store_safe_fields_pagination_availability_and_photos():
+    with TestClient(app) as client:
+        admin_h = _login_headers(client, "admin@vivoquest.com", "Admin123!")
+
+        # Create a product with a private upload path (must be stripped) and a valid product photo
+        bad_photo_prod = client.post(
+            "/admin/store/products",
+            headers=admin_h,
+            json={
+                "name": "Private Photo Test Item",
+                "short_description": "Testing photo sanitization",
+                "price_inr": 1500,
+                "category": "Monitoring",
+                "image_url": "/uploads/reports/patient_123_secret.pdf",
+                "buy_link": "https://www.amazon.in/dp/B000000002",
+                "seller_name": "Secret Supplier Name",
+                "is_active": True,
+            },
+        ).json()
+        good_photo_prod = client.post(
+            "/admin/store/products",
+            headers=admin_h,
+            json={
+                "name": "Public WebP Test Item",
+                "short_description": "Testing public webp photo",
+                "price_inr": 2500,
+                "category": "Monitoring",
+                "image_url": "/store/images/sample.webp",
+                "buy_link": "https://www.amazon.in/dp/B000000003",
+                "seller_name": "Another Supplier",
+                "is_active": True,
+            },
+        ).json()
+
+        # Public endpoint works without auth and returns only safe fields
+        r = client.get("/public/store/products?limit=24")
+        assert r.status_code == 200
+        assert "max-age=60" in r.headers.get("cache-control", "")
+        body = r.json()
+        assert body["limit"] == 24
+        assert isinstance(body["items"], list)
+
+        allowed_keys = {"id", "name", "category", "photo", "price", "short_description", "in_stock"}
+        for item in body["items"]:
+            assert set(item.keys()) == allowed_keys
+            assert "seller_name" not in item
+            assert "buy_link" not in item
+            assert "is_active" not in item
+            assert "created_at" not in item
+
+        bad_item = next(p for p in body["items"] if p["id"] == bad_photo_prod["id"])
+        assert bad_item["photo"] == ""
+        good_item = next(p for p in body["items"] if p["id"] == good_photo_prod["id"])
+        assert good_item["photo"] == "/store/images/sample.webp"
+
+        # List limits & long search text validation
+        assert client.get("/public/store/products?limit=51").status_code == 422
+        assert client.get(f"/public/store/products?q={'a' * 120}").status_code == 422
+        paged = client.get("/public/store/products?limit=2&offset=0").json()
+        assert len(paged["items"]) == 2
+        assert paged["has_more"] is True
+
+        # Availability: switching off hides product immediately from public endpoints
+        hide = client.put(
+            f"/admin/store/products/{good_photo_prod['id']}",
+            headers=admin_h,
+            json={"is_active": False},
+        )
+        assert hide.status_code == 200
+        after_hide = client.get("/public/store/products?limit=50").json()["items"]
+        assert all(p["id"] != good_photo_prod["id"] for p in after_hide)
+        assert client.get(f"/public/store/products/{good_photo_prod['id']}").status_code == 404
+
+
+def test_checkout_price_safety_and_role_restriction():
+    with TestClient(app) as client:
+        admin_h = _login_headers(client, "admin@vivoquest.com", "Admin123!")
+        pat_h = _login_headers(client, "patient@vivoquest.com", "Patient123!")
+        _, nurse_h = _ensure_user(client, admin_h, "nurse_store@vivoquest.com", "nurse")
+
+        prod = client.post(
+            "/admin/store/products",
+            headers=admin_h,
+            json={
+                "name": "Server Price Product",
+                "short_description": "Authoritative price test",
+                "price_inr": 4200,
+                "category": "Monitoring",
+                "image_url": "",
+                "buy_link": "https://www.amazon.in/dp/B000000004",
+                "seller_name": "MedStore",
+                "is_active": True,
+            },
+        ).json()
+
+        # Admin and nurse cannot validate cart or place store orders
+        assert (
+            client.post(
+                "/store/cart/validate",
+                headers=admin_h,
+                json={"items": [{"product_id": prod["id"], "quantity": 1}]},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/store/cart/validate",
+                headers=nurse_h,
+                json={"items": [{"product_id": prod["id"], "quantity": 1}]},
+            ).status_code
+            == 403
+        )
+
+        # Patient sends tampered price in cart payload; server must ignore it and use 4200
+        val = client.post(
+            "/store/cart/validate",
+            headers=pat_h,
+            json={
+                "items": [
+                    {
+                        "product_id": prod["id"],
+                        "quantity": 2,
+                        "price": 1,
+                        "unit_price_inr": 1,
+                    }
+                ]
+            },
+        )
+        assert val.status_code == 200
+        assert val.json()["total_inr"] == 8400
+        assert val.json()["items"][0]["unit_price_inr"] == 4200
+
+        # Admin and nurse cannot place store orders either
+        assert (
+            client.post(
+                "/store/orders",
+                headers=admin_h,
+                json={"items": [{"product_id": prod["id"], "quantity": 2}], "delivery_address": "123 MG Road, Pune"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/store/orders",
+                headers=nurse_h,
+                json={"items": [{"product_id": prod["id"], "quantity": 2}], "delivery_address": "123 MG Road, Pune"},
+            ).status_code
+            == 403
+        )
+
+
+def test_public_store_rate_limit_uses_forwarded_ip():
+    import uuid
+    ip1 = f"203.0.113.{(uuid.uuid4().int % 200) + 10}"
+    ip2 = f"203.0.114.{(uuid.uuid4().int % 200) + 10}"
+    with TestClient(app) as client:
+        for _ in range(60):
+            r = client.get("/public/store/products", headers={"X-Forwarded-For": ip1})
+            assert r.status_code == 200
+
+        blocked = client.get("/public/store/products", headers={"X-Forwarded-For": ip1})
+        assert blocked.status_code == 429
+
+        other_ip = client.get("/public/store/products", headers={"X-Forwarded-For": ip2})
+        assert other_ip.status_code == 200
+

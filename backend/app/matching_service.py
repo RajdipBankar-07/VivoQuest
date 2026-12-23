@@ -10,12 +10,14 @@ import httpx
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.alerts_service import CLINIC_TZ
 from app.config import settings
 from app.models import (
     AuditLog,
     CareRequest,
     ExtraCareMatchingConfig,
     ExtraCarePayment,
+    FamilyConsent,
     Notification,
     NurseProfile,
     Patient,
@@ -46,10 +48,140 @@ def get_matching_config(db: Session) -> ExtraCareMatchingConfig:
         reminder_after_minutes=120,
         max_reminders=2,
         service_areas_json='["Mumbai"]',
+        staff_response_timeout_minutes=30,
+        max_hours_per_request=24,
+        max_days_per_request=30,
     )
     db.add(cfg)
     db.flush()
     return cfg
+
+
+UNIFIED_STAGES = (
+    "requested",
+    "quote_sent",
+    "awaiting_payment",
+    "paid",
+    "assigned",
+    "accepted",
+    "in_progress",
+    "completed",
+    "cancelled",
+    "refunded",
+    "unmatched",
+)
+
+ALLOWED_STAGE_TRANSITIONS: dict[str, set[str]] = {
+    "requested": {"quote_sent", "awaiting_payment", "cancelled"},
+    "quote_sent": {"awaiting_payment", "cancelled"},
+    "awaiting_payment": {"paid", "cancelled"},
+    "paid": {"assigned", "accepted", "unmatched", "cancelled", "refunded"},
+    "unmatched": {"paid", "assigned", "cancelled", "refunded"},
+    "assigned": {"accepted", "paid", "assigned", "cancelled", "refunded"},
+    "accepted": {"in_progress", "paid", "assigned", "cancelled", "refunded"},
+    "in_progress": {"completed", "cancelled"},
+    "completed": set(),
+    "cancelled": {"refunded"},
+    "refunded": set(),
+}
+
+
+def map_care_request_stage(db: Session, cr: CareRequest) -> str:
+    """Map existing CareRequest.status / payment_status / Visit.status to the unified stage."""
+    st = (cr.status or "").strip().lower()
+    pay_st = (getattr(cr, "payment_status", "none") or "none").strip().lower()
+    if st in ("sent", "in_review"):
+        return "requested"
+    if st == "price_offered":
+        return "quote_sent"
+    if st in ("agreed", "patient_agreed", "awaiting_payment"):
+        if pay_st == "paid":
+            return "paid"
+        return "awaiting_payment"
+    if st == "refunded" or pay_st == "refunded":
+        return "refunded"
+    if st in ("cancelled", "declined"):
+        return "cancelled"
+    if st == "unmatched":
+        return "unmatched"
+    if st in ("paid", "matching"):
+        return "paid"
+    if st == "assigned":
+        return "assigned"
+    if st == "completed":
+        return "completed"
+    if st == "in_progress":
+        return "in_progress"
+    if st in ("accepted", "confirmed", "assigned_confirmed"):
+        # Check linked visits to see if in_progress or completed
+        try:
+            visit_ids = json.loads(cr.confirmed_visit_ids_json or "[]")
+        except Exception:
+            visit_ids = []
+        if visit_ids:
+            v_statuses = [
+                (r[0] or "").upper()
+                for r in db.query(Visit.status).filter(Visit.id.in_(visit_ids)).all()
+            ]
+            if v_statuses and all(vs == "COMPLETED" for vs in v_statuses):
+                return "completed"
+            if any(vs in ("IN_PROGRESS", "ARRIVED", "ON_THE_WAY") for vs in v_statuses):
+                return "in_progress"
+        return "accepted"
+    return "requested"
+
+
+def validate_care_request_transition(current_stage: str, target_stage: str) -> None:
+    allowed = ALLOWED_STAGE_TRANSITIONS.get(current_stage, set())
+    if target_stage not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot change status from {current_stage} to {target_stage}",
+        )
+
+
+def _short_staff_name(full_name: str | None) -> str:
+    parts = [p for p in (full_name or "").strip().split() if p]
+    if not parts:
+        return "Staff"
+    if len(parts) == 1:
+        return parts[0]
+    return f"{parts[0]} {parts[1][0].upper()}."
+
+
+def notify_patient_and_family_safe(
+    db: Session,
+    patient_id: int,
+    in_app_text: str,
+    push_title: str,
+    push_body: str,
+    care_request_id: int,
+) -> None:
+    """Create deduplicated in-app Notifications and send lock-screen-safe push to patient + linked family."""
+    target_user_ids: list[int] = []
+    pat = db.query(Patient).filter(Patient.id == patient_id).first()
+    if pat and pat.patient_user_id:
+        target_user_ids.append(pat.patient_user_id)
+    fam_rows = (
+        db.query(FamilyConsent.family_user_id)
+        .filter(FamilyConsent.patient_id == patient_id)
+        .all()
+    )
+    for (fid,) in fam_rows:
+        if fid and fid not in target_user_ids:
+            target_user_ids.append(fid)
+
+    for uid in target_user_ids:
+        db.add(Notification(user_id=uid, text=in_app_text))
+    db.flush()
+    for uid in target_user_ids:
+        send_push_to_user(
+            db,
+            uid,
+            push_title,
+            push_body,
+            data={"type": "extra_care_job", "care_request_id": care_request_id},
+        )
 
 
 def get_configured_service_areas(cfg: ExtraCareMatchingConfig) -> list[str]:
@@ -182,6 +314,234 @@ def select_eligible_candidates(db: Session, cr: CareRequest) -> list[tuple[User,
     return eligible
 
 
+def get_matching_staff_for_care_request(
+    db: Session,
+    cr: CareRequest,
+    *,
+    sort_by: str = "nearest",
+    free_only: bool = False,
+    q: str = "",
+) -> list[dict]:
+    """Return safe, nearest-sorted staff matching care type, gender, area, and full-window availability."""
+    candidates = select_eligible_candidates(db, cr)
+    pat_loc = db.query(PatientLocation).filter(PatientLocation.patient_id == cr.patient_id).first()
+    now = datetime.now(timezone.utc)
+    start_utc, end_utc, _ = _request_window_utc(cr)
+    start_ist = start_utc.astimezone(CLINIC_TZ)
+    end_ist = end_utc.astimezone(CLINIC_TZ)
+    window_label = f"Free {start_ist.strftime('%I:%M %p').lstrip('0')}–{end_ist.strftime('%I:%M %p').lstrip('0')}"
+    q_low = (q or "").strip().lower()
+
+    results: list[dict] = []
+    for u, prof in candidates:
+        if q_low and q_low not in (u.full_name or "").lower():
+            continue
+        dist_km: float | None = None
+        if pat_loc and prof.home_lat is not None and prof.home_lng is not None:
+            dist_km = round(_haversine_km(pat_loc.home_lat, pat_loc.home_lng, prof.home_lat, prof.home_lng), 1)
+        # Check if staff is currently in an active visit right now
+        active_now = (
+            db.query(Visit.id)
+            .filter(
+                Visit.nurse_id == u.id,
+                Visit.status.in_(("ON_THE_WAY", "ARRIVED", "IN_PROGRESS")),
+            )
+            .first()
+        )
+        is_free_now = active_now is None
+        if free_only and not is_free_now:
+            continue
+        results.append(
+            {
+                "id": u.id,
+                "display_name": _short_staff_name(u.full_name),
+                "staff_type": prof.staff_type or "nursing",
+                "gender": (prof.gender or "any").lower() or "any",
+                "distance_km": dist_km,
+                "free_window": "Free now" if is_free_now else window_label,
+                "is_free_now": is_free_now,
+            }
+        )
+
+    if sort_by == "name":
+        results.sort(key=lambda r: r["display_name"].lower())
+    else:
+        results.sort(key=lambda r: (r["distance_km"] is None, r["distance_km"] if r["distance_km"] is not None else 9999.0, r["display_name"].lower()))
+    return results
+
+
+def admin_assign_staff_for_care_request(
+    db: Session,
+    request_id: int,
+    staff_id: int,
+    admin_user: User,
+    *,
+    admin_message: str = "",
+    is_reassign: bool = False,
+) -> CareRequest:
+    """Transactionally assign or reassign a staff member to a CareRequest (awaiting staff acceptance)."""
+    now = datetime.now(timezone.utc)
+    cr = (
+        db.query(CareRequest)
+        .filter(CareRequest.id == request_id)
+        .with_for_update()
+        .first()
+    )
+    if not cr:
+        raise HTTPException(status_code=404, detail="Care request not found")
+
+    stage = map_care_request_stage(db, cr)
+    if is_reassign:
+        if stage not in ("assigned", "accepted", "paid", "unmatched"):
+            raise HTTPException(status_code=400, detail=f"Cannot reassign from stage {stage}")
+    else:
+        if stage not in ("paid", "unmatched"):
+            raise HTTPException(status_code=400, detail=f"Cannot assign from stage {stage}")
+
+    staff = (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .filter(User.id == staff_id, Role.name == "nurse", User.is_active.is_(True))
+        .with_for_update()
+        .first()
+    )
+    if not staff:
+        raise HTTPException(status_code=404, detail="Staff member not found or inactive")
+
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == staff.id, NurseProfile.is_active.is_(True)).first()
+    if not prof:
+        raise HTTPException(status_code=400, detail="Staff profile is inactive")
+    if (prof.staff_type or "nursing").lower() != (cr.staff_type or "nursing").lower():
+        raise HTTPException(status_code=400, detail="Staff type does not match this request")
+
+    req_gender = (cr.gender_preference or "").strip().lower()
+    if req_gender in ("male", "female") and (prof.gender or "").strip().lower() not in ("", req_gender):
+        raise HTTPException(status_code=400, detail="Staff gender does not match request preference")
+
+    start_utc, end_utc, _ = _request_window_utc(cr)
+    end_buf_utc = end_utc + timedelta(minutes=COVER_TRAVEL_BUFFER_MINUTES)
+    if find_nurse_unavailability_conflict(db, staff.id, start_utc, end_buf_utc):
+        raise HTTPException(status_code=409, detail="Staff member is on leave or unavailable for this window")
+    v_conf, cr_conf = find_nurse_conflict(db, staff.id, start_utc, end_buf_utc, exclude_care_request_id=cr.id)
+    if v_conf or cr_conf:
+        raise HTTPException(status_code=409, detail="Staff member already has an overlapping visit or care job")
+
+    # Also check any other CareRequest in 'assigned' stage for this staff that overlaps
+    other_assigned = (
+        db.query(CareRequest)
+        .filter(
+            CareRequest.id != cr.id,
+            CareRequest.assigned_nurse_id == staff.id,
+            CareRequest.status.in_(("assigned", "accepted", "confirmed", "in_progress")),
+        )
+        .all()
+    )
+    for o_cr in other_assigned:
+        o_s, o_e, _ = _request_window_utc(o_cr)
+        if start_utc < o_e + timedelta(minutes=COVER_TRAVEL_BUFFER_MINUTES) and o_s < end_buf_utc:
+            raise HTTPException(status_code=409, detail="Staff member already has an overlapping extra-care job")
+
+    prev_staff_id = cr.assigned_nurse_id
+    if is_reassign and prev_staff_id and prev_staff_id != staff.id:
+        # Cancel any non-terminal visits from previous assignment
+        old_visits = (
+            db.query(Visit)
+            .filter(Visit.care_request_id == cr.id, Visit.status.notin_(TERMINAL_VISIT_STATUSES))
+            .all()
+        )
+        for v in old_visits:
+            v.status = "CANCELLED"
+            v.change_reason = "Reassigned by admin"
+            v.updated_at = now
+        cr.confirmed_visit_ids_json = "[]"
+
+    cfg = get_matching_config(db)
+    timeout_mins = max(5, min(240, int(getattr(cfg, "staff_response_timeout_minutes", 30) or 30)))
+
+    # Cancel other open offers
+    (
+        db.query(StaffOffer)
+        .filter(StaffOffer.care_request_id == cr.id, StaffOffer.staff_id != staff.id, StaffOffer.status == "open")
+        .update({"status": "cancelled", "responded_at": now}, synchronize_session=False)
+    )
+
+    patient_price_paise = getattr(cr, "price_total_paise", None) or ((cr.price_total or 0) * 100)
+    _, staff_amount_paise = compute_staff_amount_paise(db, cr.staff_type, patient_price_paise)
+
+    offer = (
+        db.query(StaffOffer)
+        .filter(StaffOffer.care_request_id == cr.id, StaffOffer.staff_id == staff.id)
+        .first()
+    )
+    if offer:
+        offer.status = "open"
+        offer.staff_amount_paise = staff_amount_paise
+        offer.notified_at = now
+        offer.responded_at = None
+        offer.decline_reason = ""
+    else:
+        db.add(
+            StaffOffer(
+                care_request_id=cr.id,
+                staff_id=staff.id,
+                status="open",
+                staff_amount_paise=staff_amount_paise,
+                notified_at=now,
+            )
+        )
+
+    cr.status = "assigned"
+    cr.assigned_nurse_id = staff.id
+    cr.assigned_nurse_at = now
+    cr.assignment_expires_at = now + timedelta(minutes=timeout_mins)
+    cr.accepted_at = None
+    if admin_message.strip():
+        cr.admin_message = admin_message.strip()
+    cr.updated_at = now
+
+    db.add(
+        Notification(
+            user_id=staff.id,
+            text=f"New care job #{cr.id} on {cr.start_date} at {cr.start_time}. Please respond within {timeout_mins} minutes.",
+        )
+    )
+    if prev_staff_id and prev_staff_id != staff.id:
+        db.add(
+            Notification(
+                user_id=prev_staff_id,
+                text=f"Care job #{cr.id} has been reassigned by admin.",
+            )
+        )
+    db.add(
+        AuditLog(
+            user_id=admin_user.id,
+            action="extra_care_reassigned" if is_reassign else "extra_care_assigned",
+            resource=f"care_request:{cr.id}",
+            details=f"staff_id={staff.id}, expires_in={timeout_mins}m",
+        )
+    )
+    db.commit()
+    db.refresh(cr)
+
+    # Lock-screen-safe push notification (no health details)
+    send_push_to_user(
+        db,
+        staff.id,
+        "VivoQuest",
+        "New care job for you. Open VivoQuest.",
+        data={"type": "extra_care_job", "care_request_id": cr.id},
+    )
+    if prev_staff_id and prev_staff_id != staff.id:
+        send_push_to_user(
+            db,
+            prev_staff_id,
+            "VivoQuest",
+            "A care job assignment was updated. Open VivoQuest.",
+            data={"type": "extra_care_job", "care_request_id": cr.id},
+        )
+    return cr
+
+
 def broadcast_offers_for_care_request(
     db: Session,
     cr: CareRequest,
@@ -310,13 +670,18 @@ def accept_care_request_by_staff(
     if not cr:
         raise HTTPException(status_code=404, detail="Care request not found")
 
-    if cr.status in ("confirmed", "ASSIGNED"):
+    if cr.status in ("confirmed", "ASSIGNED", "accepted", "in_progress", "completed"):
         raise HTTPException(status_code=409, detail="This request has already been taken")
-    if cr.status != "matching":
+    if cr.status == "assigned":
+        if cr.assigned_nurse_id != staff_user.id:
+            raise HTTPException(status_code=403, detail="This job is assigned to another staff member")
+        if getattr(cr, "assignment_expires_at", None) and cr.assignment_expires_at <= now:
+            raise HTTPException(status_code=400, detail="Response window has expired")
+    elif cr.status != "matching":
         raise HTTPException(status_code=409, detail=f"Care request is {cr.status}")
-
-    if cr.matching_deadline_at and cr.matching_deadline_at <= now:
-        raise HTTPException(status_code=400, detail="Matching deadline has passed")
+    else:
+        if cr.matching_deadline_at and cr.matching_deadline_at <= now:
+            raise HTTPException(status_code=400, detail="Matching deadline has passed")
 
     offer = (
         db.query(StaffOffer)
@@ -392,13 +757,14 @@ def accept_care_request_by_staff(
 
     get_conv_fn(db, cr.patient_id, staff_user.id)
 
-    cr.status = "confirmed"
+    cr.status = "accepted"
     cr.assigned_nurse_id = staff_user.id
     cr.confirmed_visit_ids_json = json.dumps(visit_ids)
+    cr.accepted_at = now
+    cr.assignment_expires_at = None
     cr.responded_at = now
     cr.updated_at = now
 
-    pat = db.query(Patient).filter(Patient.id == cr.patient_id).first()
     pay = (
         db.query(ExtraCarePayment)
         .filter(ExtraCarePayment.care_request_id == cr.id, ExtraCarePayment.status == "paid")
@@ -406,19 +772,22 @@ def accept_care_request_by_staff(
         .first()
     )
     receipt_ref = f" Receipt {pay.receipt_number}." if (pay and pay.receipt_number) else ""
-    if pat and pat.patient_user_id:
-        db.add(
-            Notification(
-                user_id=pat.patient_user_id,
-                text=f"{staff_user.full_name} is confirmed for your Extra Care visit on {cr.start_date} at {cr.start_time}.{receipt_ref}",
-            )
-        )
+    short_staff = _short_staff_name(staff_user.full_name)
+    notify_patient_and_family_safe(
+        db,
+        cr.patient_id,
+        f"{short_staff} accepted your Extra Care visit on {cr.start_date} at {cr.start_time}.{receipt_ref}",
+        "VivoQuest",
+        f"{short_staff} accepted your care visit. Open VivoQuest.",
+        cr.id,
+    )
     db.add(
         Notification(
             user_id=staff_user.id,
-            text=f"Confirmed: Extra Care visit on {cr.start_date} at {cr.start_time} is now on your schedule.",
+            text=f"Accepted: Extra Care job #{cr.id} on {cr.start_date} at {cr.start_time} is now on your schedule.",
         )
     )
+    notify_admins(db, f"{short_staff} accepted Extra Care request #{cr.id}.")
     db.add(
         AuditLog(
             user_id=staff_user.id,
@@ -451,8 +820,24 @@ def decline_care_request_by_staff(
     staff_user: User,
     reason: str = "",
 ) -> dict:
-    """Hide an open broadcast request only for this staff member."""
+    """Decline a broadcast offer or direct assignment; direct declines return the job to admin 'paid' queue."""
     now = datetime.now(timezone.utc)
+    cr = (
+        db.query(CareRequest)
+        .filter(CareRequest.id == care_request_id)
+        .with_for_update()
+        .first()
+    )
+    if not cr:
+        raise HTTPException(status_code=404, detail="Care request not found")
+
+    clean_reason = (reason or "").strip()
+    if cr.status == "assigned":
+        if cr.assigned_nurse_id != staff_user.id:
+            raise HTTPException(status_code=403, detail="This job is not assigned to you")
+        if not clean_reason:
+            raise HTTPException(status_code=422, detail="Please provide a reason for declining")
+
     offer = (
         db.query(StaffOffer)
         .filter(StaffOffer.care_request_id == care_request_id, StaffOffer.staff_id == staff_user.id)
@@ -466,16 +851,26 @@ def decline_care_request_by_staff(
 
     offer.status = "declined"
     offer.responded_at = now
-    offer.decline_reason = (reason or "").strip()
+    offer.decline_reason = clean_reason
     if not offer.seen_at:
         offer.seen_at = now
+
+    if cr.status == "assigned":
+        cr.status = "paid"
+        cr.assigned_nurse_id = None
+        cr.assignment_expires_at = None
+        cr.updated_at = now
+        notify_admins(
+            db,
+            f"{_short_staff_name(staff_user.full_name)} declined Extra Care request #{cr.id} ({clean_reason}).",
+        )
 
     db.add(
         AuditLog(
             user_id=staff_user.id,
             action="extra_care_offer_declined",
             resource=f"care_request:{care_request_id}",
-            details=f"offer_id={offer.id}",
+            details=f"offer_id={offer.id}, reason={clean_reason}",
         )
     )
     db.commit()
@@ -703,8 +1098,48 @@ def run_extra_care_matching_sweep(db: Session) -> dict:
         if refund_extra_care_payment(db, cr):
             refunded_count += 1
 
+    # Expire direct admin assignments whose staff response window has elapsed
+    expired_assigned = (
+        db.query(CareRequest)
+        .filter(
+            CareRequest.status == "assigned",
+            CareRequest.assignment_expires_at.isnot(None),
+            CareRequest.assignment_expires_at <= now,
+        )
+        .all()
+    )
+    expired_assigned_count = 0
+    for cr in expired_assigned:
+        prev_sid = cr.assigned_nurse_id
+        if prev_sid:
+            (
+                db.query(StaffOffer)
+                .filter(
+                    StaffOffer.care_request_id == cr.id,
+                    StaffOffer.staff_id == prev_sid,
+                    StaffOffer.status == "open",
+                )
+                .update({"status": "expired", "responded_at": now}, synchronize_session=False)
+            )
+        cr.status = "paid"
+        cr.assigned_nurse_id = None
+        cr.assignment_expires_at = None
+        cr.updated_at = now
+        notify_admins(db, f"Extra Care request #{cr.id} timed out awaiting staff response and returned to Paid queue.")
+        db.add(
+            AuditLog(
+                user_id=None,
+                action="extra_care_assignment_timeout",
+                resource=f"care_request:{cr.id}",
+                details=f"expired_staff_id={prev_sid}",
+            )
+        )
+        db.commit()
+        expired_assigned_count += 1
+
     return {
         "late_added_offers": late_added,
         "reminders_sent": reminders_sent,
         "refunded_requests": refunded_count,
+        "expired_assignments": expired_assigned_count,
     }

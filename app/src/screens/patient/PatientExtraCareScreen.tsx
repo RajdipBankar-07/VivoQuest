@@ -1690,17 +1690,55 @@ export default function PatientExtraCareScreen({
                         </View>
                       ) : null}
 
-                      {/* Confirmed green box */}
-                      {(r.status === "confirmed" || r.status === "ASSIGNED") ? (
+                      {/* Assigned (awaiting staff acceptance — no staff name/photo yet) */}
+                      {r.stage === "assigned" ? (
+                        <View
+                          style={{
+                            backgroundColor: "#F3EFFE",
+                            borderRadius: 14,
+                            padding: 12,
+                          }}
+                        >
+                          <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#4520B8" }}>
+                            Care provider assigned · Waiting for their confirmation
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {/* Confirmed / Accepted green box (reveals first name & photo only after acceptance) */}
+                      {(r.stage === "accepted" ||
+                        r.stage === "in_progress" ||
+                        r.stage === "completed" ||
+                        r.status === "confirmed" ||
+                        r.status === "ASSIGNED") ? (
                         <View
                           style={{
                             backgroundColor: "#E6F6EC",
                             borderRadius: 14,
                             padding: 12,
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 10,
                           }}
                         >
-                          <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#14693A" }}>
-                            Confirmed · {r.matched_staff_name || r.assigned_nurse_name || "Your care provider"} will visit on {formatFriendlyDate(r.start_date, lang)}.
+                          {r.assigned_nurse_photo_url ? (
+                            <Image
+                              source={{ uri: r.assigned_nurse_photo_url }}
+                              style={{ width: 34, height: 34, borderRadius: 17 }}
+                            />
+                          ) : null}
+                          <Text style={{ flex: 1, fontSize: 13.5, fontWeight: "700", color: "#14693A" }}>
+                            {r.stage === "in_progress"
+                              ? "On the way"
+                              : r.stage === "completed"
+                                ? "Completed"
+                                : "Accepted"}{" "}
+                            ·{" "}
+                            {r.assigned_nurse_first_name ||
+                              r.matched_staff_name ||
+                              r.assigned_nurse_name ||
+                              "Your care provider"}{" "}
+                            will visit on {formatFriendlyDate(r.start_date, lang)}.
                           </Text>
                         </View>
                       ) : null}

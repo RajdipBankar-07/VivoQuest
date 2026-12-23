@@ -1,19 +1,23 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Modal,
   RefreshControl,
   ScrollView,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { ArrowLeft, Briefcase, Calendar, Clock, MapPin, WifiOff } from "lucide-react-native";
+import { ArrowLeft, Briefcase, Calendar, Clock, MapPin, Phone, WifiOff } from "lucide-react-native";
 import {
-  acceptStaffRequest,
-  declineStaffRequest,
-  fetchOpenStaffRequests,
-  StaffOpenRequest,
+  acceptStaffCareJob,
+  completeStaffCareJob,
+  declineStaffCareJob,
+  fetchStaffCareJobs,
+  StaffCareJob,
+  startStaffCareJob,
 } from "../../api";
 import { NurseTopBar } from "../../components/nurse/NurseTopBar";
 import { AppLang, getNurseStr } from "../../i18n";
@@ -22,7 +26,7 @@ import { useNurseConnectivity } from "../../storage/nurseOffline";
 import { nurseTheme } from "../../theme";
 import { formatFriendlyDate } from "../../utils/dateFormat";
 
-const CACHE_KEY = "vq_staff_open_requests_cache";
+const CACHE_KEY_PREFIX = "vq_staff_care_jobs_cache_";
 
 function formatCareTypeLabel(careType: string): string {
   const k = (careType || "").toUpperCase();
@@ -31,6 +35,17 @@ function formatCareTypeLabel(careType: string): string {
   if (k === "FULL_DAY") return "Full day care";
   if (k === "BED_CARE") return "Bed care";
   return careType || "Extra Care";
+}
+
+function formatCountdown(expiresAt: string | null, nowMs: number): string | null {
+  if (!expiresAt) return null;
+  const target = Date.parse(expiresAt);
+  if (Number.isNaN(target)) return null;
+  const diffSec = Math.max(0, Math.floor((target - nowMs) / 1000));
+  if (diffSec === 0) return "Response window expired";
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  return `${mins}m ${secs < 10 ? "0" : ""}${secs}s left to respond`;
 }
 
 export default function StaffRequestsScreen({
@@ -50,97 +65,128 @@ export default function StaffRequestsScreen({
   unreadNotifications?: number;
   onBack?: () => void;
 }) {
-  const [items, setItems] = useState<StaffOpenRequest[]>([]);
+  const [tab, setTab] = useState<"pending" | "accepted" | "done">("pending");
+  const [items, setItems] = useState<StaffCareJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [bannerMsg, setBannerMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const [highlightedId, setHighlightedId] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [declineTarget, setDeclineTarget] = useState<StaffCareJob | null>(null);
+  const [declineReason, setDeclineReason] = useState("");
   const { isOnline } = useNurseConnectivity(token);
 
-  const loadRequests = useCallback(
-    async (isRefresh = false) => {
+  const loadJobs = useCallback(
+    async (isRefresh = false, targetTab: "pending" | "accepted" | "done" = tab) => {
       if (isRefresh) setRefreshing(true);
       else setLoading((prev) => (items.length === 0 ? true : prev));
       setErrorMsg("");
       try {
-        const res = await fetchOpenStaffRequests(token);
-        const sorted = [...res].sort((a, b) => {
-          const ta = a.notified_at ? Date.parse(a.notified_at) : 0;
-          const tb = b.notified_at ? Date.parse(b.notified_at) : 0;
-          return tb - ta;
-        });
-        setItems(sorted);
-        AsyncStorage.setItem(CACHE_KEY, JSON.stringify(sorted)).catch(() => {});
+        const res = await fetchStaffCareJobs(token, targetTab);
+        setItems(res);
+        AsyncStorage.setItem(`${CACHE_KEY_PREFIX}${targetTab}`, JSON.stringify(res)).catch(() => {});
       } catch (e: unknown) {
         try {
-          const cached = await AsyncStorage.getItem(CACHE_KEY);
-          if (cached) {
-            setItems(JSON.parse(cached) as StaffOpenRequest[]);
-          }
+          const cached = await AsyncStorage.getItem(`${CACHE_KEY_PREFIX}${targetTab}`);
+          if (cached) setItems(JSON.parse(cached) as StaffCareJob[]);
         } catch {}
         if (isOnline) {
-          setErrorMsg(e instanceof Error ? e.message : "Could not load requests");
+          setErrorMsg(e instanceof Error ? e.message : "Could not load jobs");
         }
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [token, isOnline, items.length]
+    [token, isOnline, tab, items.length]
   );
 
   useEffect(() => {
     if (!isFocused) return;
-    loadRequests(false);
-    const id = setInterval(() => {
-      loadRequests(false);
-    }, 20000);
+    loadJobs(false, tab);
+    const id = setInterval(() => loadJobs(false, tab), 20000);
     return () => clearInterval(id);
-  }, [isFocused, loadRequests]);
+  }, [isFocused, tab, loadJobs]);
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
 
   useEffect(() => {
     const unsub = subscribeToStaffPushNotifications((data) => {
       const typ = String(data?.type || "");
-      if (typ === "extra_care_offer" || typ === "extra_care_taken" || typ === "extra_care_reminder") {
-        loadRequests(false);
+      const crId = Number(data?.care_request_id || 0);
+      if (
+        typ === "extra_care_job" ||
+        typ === "extra_care_offer" ||
+        typ === "extra_care_taken" ||
+        typ === "extra_care_reminder"
+      ) {
+        if (crId) setHighlightedId(crId);
+        setTab("pending");
+        loadJobs(false, "pending");
       }
     });
     return unsub;
-  }, [loadRequests]);
+  }, [loadJobs]);
 
-  async function handleAccept(req: StaffOpenRequest) {
+  async function handleAccept(job: StaffCareJob) {
     if (!isOnline || busyId !== null) return;
-    setBusyId(req.care_request_id);
+    setBusyId(job.care_request_id);
     setBannerMsg("");
     setErrorMsg("");
     try {
-      const res = await acceptStaffRequest(token, req.care_request_id);
-      setItems((prev) => prev.filter((x) => x.care_request_id !== req.care_request_id));
-      onAccepted?.(req.care_request_id, res.visit_ids || []);
+      await acceptStaffCareJob(token, job.care_request_id);
+      setItems((prev) => prev.filter((x) => x.care_request_id !== job.care_request_id));
+      setBannerMsg(`Accepted job #${job.care_request_id}. Patient details are now available under Accepted.`);
+      onAccepted?.(job.care_request_id, []);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "";
       if (msg.toLowerCase().includes("409") || msg.toLowerCase().includes("already been taken")) {
-        setBannerMsg(getNurseStr(lang, "requestAlreadyTaken"));
-        setItems((prev) => prev.filter((x) => x.care_request_id !== req.care_request_id));
+        setBannerMsg("This job has already been taken.");
+        setItems((prev) => prev.filter((x) => x.care_request_id !== job.care_request_id));
       } else {
-        setErrorMsg(msg || "Could not accept request");
+        setErrorMsg(msg || "Could not accept job");
       }
     } finally {
       setBusyId(null);
     }
   }
 
-  async function handleDecline(req: StaffOpenRequest) {
-    if (!isOnline || busyId !== null) return;
-    setBusyId(req.care_request_id);
-    setBannerMsg("");
+  async function handleConfirmDecline() {
+    if (!declineTarget || !isOnline || busyId !== null) return;
+    const clean = declineReason.trim();
+    if (!clean) {
+      setErrorMsg("Please enter a reason for declining.");
+      return;
+    }
+    setBusyId(declineTarget.care_request_id);
     setErrorMsg("");
     try {
-      await declineStaffRequest(token, req.care_request_id);
-      setItems((prev) => prev.filter((x) => x.care_request_id !== req.care_request_id));
+      await declineStaffCareJob(token, declineTarget.care_request_id, clean);
+      setItems((prev) => prev.filter((x) => x.care_request_id !== declineTarget.care_request_id));
+      setDeclineTarget(null);
+      setDeclineReason("");
     } catch (e: unknown) {
-      setErrorMsg(e instanceof Error ? e.message : "Could not decline request");
+      setErrorMsg(e instanceof Error ? e.message : "Could not decline job");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleStartOrComplete(job: StaffCareJob, mode: "start" | "complete") {
+    if (!isOnline || busyId !== null) return;
+    setBusyId(job.care_request_id);
+    setErrorMsg("");
+    try {
+      if (mode === "start") await startStaffCareJob(token, job.care_request_id);
+      else await completeStaffCareJob(token, job.care_request_id);
+      await loadJobs(false, tab);
+    } catch (e: unknown) {
+      setErrorMsg(e instanceof Error ? e.message : "Action failed");
     } finally {
       setBusyId(null);
     }
@@ -149,232 +195,365 @@ export default function StaffRequestsScreen({
   return (
     <View style={{ flex: 1, backgroundColor: nurseTheme.colors.background }}>
       <NurseTopBar
-        lang={lang}
+        subtitle="My jobs · Extra care"
         unreadNotifs={unreadNotifications}
         onOpenNotifications={onOpenNotifications}
+        lang={lang}
       />
+
+      {/* Tabs */}
+      <View
+        style={{
+          flexDirection: "row",
+          gap: 8,
+          paddingHorizontal: 16,
+          paddingTop: 10,
+          paddingBottom: 6,
+        }}
+      >
+        {(
+          [
+            { key: "pending", label: "Pending" },
+            { key: "accepted", label: "Accepted" },
+            { key: "done", label: "Done" },
+          ] as const
+        ).map((t) => {
+          const active = tab === t.key;
+          return (
+            <TouchableOpacity
+              key={t.key}
+              onPress={() => setTab(t.key)}
+              style={{
+                flex: 1,
+                borderRadius: 12,
+                paddingVertical: 9,
+                alignItems: "center",
+                backgroundColor: active ? "#4520B8" : "#FFFFFF",
+                borderWidth: 1,
+                borderColor: active ? "#4520B8" : "#E4DFF5",
+              }}
+            >
+              <Text style={{ fontSize: 13, fontWeight: "700", color: active ? "#FFFFFF" : "#17143A" }}>
+                {t.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
       <ScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={{ padding: 16, paddingBottom: 28 }}
+        contentContainerStyle={{ padding: 16, paddingBottom: 110, gap: 12 }}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => loadRequests(true)}
+            onRefresh={() => loadJobs(true, tab)}
             tintColor={nurseTheme.colors.primary}
           />
         }
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 12 }}>
-          {onBack ? (
-            <TouchableOpacity
-              onPress={onBack}
-              accessibilityLabel="Back"
-              style={{
-                width: 44,
-                height: 44,
-                borderRadius: 22,
-                backgroundColor: "#FFFFFF",
-                alignItems: "center",
-                justifyContent: "center",
-                borderWidth: 1,
-                borderColor: nurseTheme.colors.line,
-              }}
-            >
-              <ArrowLeft size={20} color={nurseTheme.colors.ink} />
-            </TouchableOpacity>
-          ) : null}
-          <View style={{ flex: 1 }}>
-            <Text style={{ fontSize: 22, fontWeight: "800", color: nurseTheme.colors.ink }}>
-              {getNurseStr(lang, "requestsTitle")}
+        {onBack ? (
+          <TouchableOpacity
+            onPress={onBack}
+            style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 4 }}
+          >
+            <ArrowLeft size={16} color={nurseTheme.colors.primary} />
+            <Text style={{ fontSize: 14, fontWeight: "600", color: nurseTheme.colors.primary }}>
+              Back
             </Text>
-            <Text style={{ fontSize: 13, color: nurseTheme.colors.muted, marginTop: 2 }}>
-              {getNurseStr(lang, "requestsSubtitle")}
-            </Text>
-          </View>
-        </View>
+          </TouchableOpacity>
+        ) : null}
 
         {!isOnline ? (
           <View
             style={{
-              backgroundColor: nurseTheme.colors.warnBg,
-              borderRadius: 14,
-              padding: 12,
               flexDirection: "row",
               alignItems: "center",
               gap: 8,
-              marginBottom: 12,
+              backgroundColor: "#FEF3C7",
+              borderRadius: 12,
+              padding: 12,
             }}
           >
-            <WifiOff size={18} color={nurseTheme.colors.warnText} />
-            <Text style={{ flex: 1, fontSize: 13, fontWeight: "700", color: nurseTheme.colors.warnText }}>
-              {getNurseStr(lang, "offlineRequestsBanner")}
+            <WifiOff size={16} color="#92400E" />
+            <Text style={{ flex: 1, fontSize: 13, color: "#92400E", fontWeight: "600" }}>
+              Offline — showing cached jobs
             </Text>
           </View>
         ) : null}
 
         {bannerMsg ? (
-          <View
-            style={{
-              backgroundColor: nurseTheme.colors.warnBg,
-              borderRadius: 14,
-              padding: 12,
-              marginBottom: 12,
-            }}
-          >
-            <Text style={{ fontSize: 13.5, fontWeight: "700", color: nurseTheme.colors.warnText }}>
-              {bannerMsg}
-            </Text>
+          <View style={{ backgroundColor: "#EEF2FF", borderRadius: 12, padding: 12 }}>
+            <Text style={{ fontSize: 13, color: "#3730A3", fontWeight: "600" }}>{bannerMsg}</Text>
           </View>
         ) : null}
 
         {errorMsg ? (
-          <View
-            style={{
-              backgroundColor: nurseTheme.colors.badBg,
-              borderRadius: 14,
-              padding: 12,
-              marginBottom: 12,
-            }}
-          >
-            <Text style={{ fontSize: 13.5, fontWeight: "700", color: nurseTheme.colors.badText }}>
-              {errorMsg}
-            </Text>
+          <View style={{ backgroundColor: "#FEF2F2", borderRadius: 12, padding: 12 }}>
+            <Text style={{ fontSize: 13, color: "#B91C1C", fontWeight: "600" }}>{errorMsg}</Text>
           </View>
         ) : null}
 
         {loading && items.length === 0 ? (
-          <View style={{ paddingVertical: 40, alignItems: "center" }}>
+          <View style={{ paddingVertical: 48, alignItems: "center" }}>
             <ActivityIndicator size="large" color={nurseTheme.colors.primary} />
           </View>
         ) : items.length === 0 ? (
           <View
             style={{
               backgroundColor: "#FFFFFF",
-              borderRadius: 22,
+              borderRadius: 18,
               padding: 28,
               alignItems: "center",
               borderWidth: 1,
-              borderColor: nurseTheme.colors.line,
-              ...nurseTheme.shadow.card,
+              borderColor: "#E4DFF5",
             }}
           >
-            <Text style={{ fontSize: 16, fontWeight: "700", color: nurseTheme.colors.ink }}>
-              {getNurseStr(lang, "noNewRequests")}
+            <Briefcase size={34} color={nurseTheme.colors.primary} />
+            <Text
+              style={{
+                marginTop: 12,
+                fontSize: 16,
+                fontWeight: "700",
+                color: nurseTheme.colors.ink,
+                textAlign: "center",
+              }}
+            >
+              No {tab} care jobs
             </Text>
           </View>
         ) : (
-          <View style={{ gap: 12 }}>
-            {items.map((req) => {
-              const earnRupees = Math.round((req.staff_amount_paise || 0) / 100);
-              const isBusy = busyId === req.care_request_id;
-              return (
-                <View
-                  key={req.offer_id}
-                  style={{
-                    backgroundColor: "#FFFFFF",
-                    borderRadius: 22,
-                    padding: 16,
-                    borderWidth: 1,
-                    borderColor: nurseTheme.colors.line,
-                    gap: 10,
-                    ...nurseTheme.shadow.card,
-                  }}
-                >
-                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                    <View
-                      style={{
-                        backgroundColor: nurseTheme.colors.lavender,
-                        paddingHorizontal: 10,
-                        paddingVertical: 5,
-                        borderRadius: 999,
-                      }}
-                    >
-                      <Text style={{ fontSize: 12, fontWeight: "800", color: nurseTheme.colors.primary }}>
-                        {formatCareTypeLabel(req.care_type)}
+          items.map((job) => {
+            const isBusy = busyId === job.care_request_id;
+            const countdown = tab === "pending" ? formatCountdown(job.assignment_expires_at, nowMs) : null;
+            const isHi = highlightedId === job.care_request_id;
+            return (
+              <View
+                key={job.care_request_id}
+                style={{
+                  backgroundColor: "#FFFFFF",
+                  borderRadius: 18,
+                  padding: 16,
+                  borderWidth: isHi ? 2 : 1,
+                  borderColor: isHi ? "#4520B8" : "#E4DFF5",
+                  gap: 10,
+                }}
+              >
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 16, fontWeight: "700", color: nurseTheme.colors.ink }}>
+                      {formatCareTypeLabel(job.care_type)} · #{job.care_request_id}
+                    </Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 4 }}>
+                      <MapPin size={14} color={nurseTheme.colors.primary} />
+                      <Text style={{ fontSize: 13.5, color: "#4B5565", fontWeight: "600" }}>
+                        {job.area}
                       </Text>
                     </View>
-                    <Text style={{ fontSize: 16, fontWeight: "800", color: nurseTheme.colors.okText }}>
-                      {getNurseStr(lang, "youWillEarn")} ₹{earnRupees}
+                  </View>
+                  <View
+                    style={{
+                      backgroundColor: "#ECFDF5",
+                      borderRadius: 12,
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                    }}
+                  >
+                    <Text style={{ fontSize: 14, fontWeight: "800", color: "#065F46" }}>
+                      ₹{Math.round(job.staff_amount_paise / 100)}
                     </Text>
                   </View>
+                </View>
 
-                  <View style={{ gap: 6 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <Calendar size={16} color={nurseTheme.colors.muted} />
-                      <Text style={{ fontSize: 15, fontWeight: "700", color: nurseTheme.colors.ink }}>
-                        {formatFriendlyDate(req.start_date)} · {req.start_time}
-                      </Text>
-                    </View>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <Clock size={16} color={nurseTheme.colors.muted} />
-                      <Text style={{ fontSize: 14, color: nurseTheme.colors.muted }}>
-                        {req.duration_text}
-                      </Text>
-                    </View>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <MapPin size={16} color={nurseTheme.colors.muted} />
-                      <Text style={{ fontSize: 14, color: nurseTheme.colors.ink, fontWeight: "600" }}>
-                        {req.area}
-                      </Text>
-                    </View>
-                    {req.gender_preference && req.gender_preference !== "any" ? (
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                        <Briefcase size={16} color={nurseTheme.colors.muted} />
-                        <Text style={{ fontSize: 13, color: nurseTheme.colors.muted }}>
-                          {req.gender_preference}
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 14 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Calendar size={14} color="#667085" />
+                    <Text style={{ fontSize: 13.5, color: nurseTheme.colors.ink, fontWeight: "600" }}>
+                      {formatFriendlyDate(job.start_date, lang)}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Clock size={14} color="#667085" />
+                    <Text style={{ fontSize: 13.5, color: nurseTheme.colors.ink, fontWeight: "600" }}>
+                      {job.start_time} · {job.duration_text}
+                    </Text>
+                  </View>
+                </View>
+
+                {countdown ? (
+                  <View style={{ backgroundColor: "#FFF4E5", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6 }}>
+                    <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#8A4B00" }}>{countdown}</Text>
+                  </View>
+                ) : null}
+
+                {/* Patient details revealed ONLY after acceptance */}
+                {job.patient_name ? (
+                  <View style={{ backgroundColor: "#FAF8FF", borderRadius: 12, padding: 10, gap: 4 }}>
+                    <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#17143A" }}>
+                      Patient: {job.patient_name}
+                    </Text>
+                    {job.patient_address ? (
+                      <Text style={{ fontSize: 12.5, color: "#4B5565" }}>{job.patient_address}</Text>
+                    ) : null}
+                    {job.patient_phone ? (
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 }}>
+                        <Phone size={13} color="#4520B8" />
+                        <Text style={{ fontSize: 12.5, fontWeight: "600", color: "#4520B8" }}>
+                          {job.patient_phone}
                         </Text>
                       </View>
                     ) : null}
                   </View>
+                ) : null}
 
+                {tab === "pending" ? (
                   <View style={{ flexDirection: "row", gap: 10, marginTop: 4 }}>
                     <TouchableOpacity
-                      disabled={!isOnline || busyId !== null}
-                      onPress={() => handleDecline(req)}
+                      disabled={!isOnline || isBusy}
+                      onPress={() => setDeclineTarget(job)}
                       style={{
                         flex: 1,
-                        minHeight: 48,
-                        borderRadius: 16,
-                        backgroundColor: "#FFFFFF",
-                        borderWidth: 1.5,
-                        borderColor: nurseTheme.colors.line,
+                        borderRadius: 12,
+                        borderWidth: 1,
+                        borderColor: "#E4DFF5",
+                        paddingVertical: 12,
                         alignItems: "center",
-                        justifyContent: "center",
-                        opacity: !isOnline || busyId !== null ? 0.5 : 1,
+                        opacity: !isOnline || isBusy ? 0.5 : 1,
                       }}
                     >
-                      <Text style={{ fontSize: 14.5, fontWeight: "700", color: nurseTheme.colors.muted }}>
-                        {getNurseStr(lang, "notInterested")}
+                      <Text style={{ fontSize: 14, fontWeight: "700", color: "#4B5565" }}>
+                        Decline
                       </Text>
                     </TouchableOpacity>
                     <TouchableOpacity
-                      disabled={!isOnline || busyId !== null}
-                      onPress={() => handleAccept(req)}
+                      disabled={!isOnline || isBusy}
+                      onPress={() => handleAccept(job)}
                       style={{
-                        flex: 1.4,
-                        minHeight: 48,
-                        borderRadius: 16,
-                        backgroundColor: nurseTheme.colors.primary,
+                        flex: 2,
+                        borderRadius: 12,
+                        backgroundColor: "#4520B8",
+                        paddingVertical: 12,
                         alignItems: "center",
-                        justifyContent: "center",
-                        opacity: !isOnline || busyId !== null ? 0.5 : 1,
+                        opacity: !isOnline || isBusy ? 0.6 : 1,
                       }}
                     >
-                      {isBusy ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : (
-                        <Text style={{ fontSize: 15, fontWeight: "800", color: "#FFFFFF" }}>
-                          {getNurseStr(lang, "acceptRequest")}
-                        </Text>
-                      )}
+                      <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>
+                        {isBusy ? "Accepting..." : "Accept"}
+                      </Text>
                     </TouchableOpacity>
                   </View>
-                </View>
-              );
-            })}
-          </View>
+                ) : null}
+
+                {tab === "accepted" ? (
+                  <View style={{ flexDirection: "row", gap: 10, marginTop: 4 }}>
+                    {job.stage === "accepted" ? (
+                      <TouchableOpacity
+                        disabled={!isOnline || isBusy}
+                        onPress={() => handleStartOrComplete(job, "start")}
+                        style={{
+                          flex: 1,
+                          borderRadius: 12,
+                          backgroundColor: "#4520B8",
+                          paddingVertical: 12,
+                          alignItems: "center",
+                        }}
+                      >
+                        <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>
+                          On the way
+                        </Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity
+                        disabled={!isOnline || isBusy}
+                        onPress={() => handleStartOrComplete(job, "complete")}
+                        style={{
+                          flex: 1,
+                          borderRadius: 12,
+                          backgroundColor: "#18845B",
+                          paddingVertical: 12,
+                          alignItems: "center",
+                        }}
+                      >
+                        <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>
+                          Mark completed
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                ) : null}
+              </View>
+            );
+          })
         )}
       </ScrollView>
+
+      {/* Decline reason modal */}
+      <Modal
+        visible={!!declineTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDeclineTarget(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(23,20,58,0.45)",
+            justifyContent: "center",
+            padding: 20,
+          }}
+        >
+          <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 18, gap: 12 }}>
+            <Text style={{ fontSize: 16, fontWeight: "800", color: "#17143A" }}>
+              Decline job #{declineTarget?.care_request_id}
+            </Text>
+            <Text style={{ fontSize: 13, color: "#667085" }}>
+              Please tell us why you cannot take this job so admin can reassign it quickly.
+            </Text>
+            <TextInput
+              value={declineReason}
+              onChangeText={setDeclineReason}
+              placeholder="Enter reason (required)"
+              style={{
+                borderWidth: 1,
+                borderColor: "#D9D2EE",
+                borderRadius: 12,
+                padding: 12,
+                fontSize: 14,
+                color: "#17143A",
+              }}
+            />
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              <TouchableOpacity
+                onPress={() => {
+                  setDeclineTarget(null);
+                  setDeclineReason("");
+                }}
+                style={{
+                  flex: 1,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: "#D9D2EE",
+                  paddingVertical: 11,
+                  alignItems: "center",
+                }}
+              >
+                <Text style={{ fontWeight: "700", color: "#17143A" }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleConfirmDecline}
+                style={{
+                  flex: 1,
+                  borderRadius: 12,
+                  backgroundColor: "#B42318",
+                  paddingVertical: 11,
+                  alignItems: "center",
+                }}
+              >
+                <Text style={{ fontWeight: "700", color: "#FFFFFF" }}>Confirm Decline</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }

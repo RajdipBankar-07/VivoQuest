@@ -7,6 +7,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import secrets
@@ -378,6 +379,8 @@ def _ensure_patient_columns() -> None:
         "CREATE INDEX IF NOT EXISTS ix_visits_main_nurse_id ON visits (main_nurse_id)",
         "CREATE INDEX IF NOT EXISTS ix_visits_care_episode_id ON visits (care_episode_id)",
         "CREATE INDEX IF NOT EXISTS ix_visits_care_request_id ON visits (care_request_id)",
+        "CREATE INDEX IF NOT EXISTS ix_audit_log_created_at ON audit_log (created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_visits_nurse_status_date ON visits (nurse_id, status, visit_date)",
     ]
     with engine.begin() as conn:
         existing_cols = {
@@ -9235,116 +9238,615 @@ def _patient_name_map(db: Session, patient_ids: set[int]) -> dict[int, str]:
     return names
 
 
+_TEAM_WORKLOAD_DAILY_LIMIT = 6
+_TEAM_WORKLOAD_CACHE: dict[tuple, tuple[float, dict]] = {}
+_TEAM_WORKLOAD_CACHE_TTL_SEC = 60.0
+
+_SECURITY_AUDIT_ACTIONS = {
+    "login_failed",
+    "login_rate_limited",
+    "web_login_blocked_non_clinical",
+    "role_updated",
+    "user_created",
+    "user_deactivated",
+    "platform_fee_updated",
+    "rate_card_created",
+    "refund_policy_updated",
+    "admin_settings_updated",
+    "product_created",
+    "product_updated",
+    "extra_test_catalog_created",
+    "extra_test_catalog_updated",
+    "supply_catalog_created",
+    "early_access_lead_deleted",
+    "concern_status_updated",
+    "store_refund_approved",
+    "extra_care_refund",
+}
+
+_READABLE_ACTION_LABELS: dict[str, str] = {
+    "login_success": "Signed in",
+    "login_failed": "Failed sign-in attempt",
+    "login_rate_limited": "Sign-in rate limited",
+    "web_login_blocked_non_clinical": "Blocked non-clinical web sign-in",
+    "patients_listed": "Viewed patients list",
+    "patient_created": "Registered a new patient",
+    "user_created": "Created staff or user account",
+    "platform_fee_updated": "Changed platform fee",
+    "rate_card_created": "Updated hourly rate card",
+    "refund_policy_updated": "Updated refund policy",
+    "admin_settings_updated": "Updated admin settings",
+    "product_created": "Added store product",
+    "product_updated": "Updated store product",
+    "extra_test_catalog_created": "Added test catalog item",
+    "extra_test_catalog_updated": "Updated test catalog item",
+    "supply_catalog_created": "Added supply catalog item",
+    "early_access_lead_deleted": "Deleted early access lead",
+    "concern_status_updated": "Updated concern report status",
+    "visit_assigned": "Assigned nurse to visit",
+    "store_order_created": "Placed store order",
+}
+
+
+def _short_patient_label(full_name: str, fallback_id: int) -> str:
+    parts = [p for p in (full_name or "").strip().split() if p]
+    if not parts:
+        return f"Patient #{fallback_id}"
+    if len(parts) == 1:
+        return parts[0]
+    return f"{parts[0]} {parts[-1][0].upper()}."
+
+
+def _format_audit_row(a: AuditLog, user_obj: User | None) -> dict:
+    act = (a.action or "").strip()
+    is_sec = (
+        act in _SECURITY_AUDIT_ACTIONS
+        or "fail" in act
+        or "delete" in act
+        or "refund" in act
+        or "fee" in act
+        or "rate" in act
+        or "price" in act
+        or "export" in act
+        or "role" in act
+    )
+    readable = _READABLE_ACTION_LABELS.get(act, act.replace("_", " ").capitalize())
+    # Strip any accidental token/password fragments from details
+    raw_det = (a.details or "").strip()
+    safe_det = re.sub(r"(?i)(token|password|secret|bearer)\s*[:=]\s*\S+", r"\1=[redacted]", raw_det)
+    return {
+        "id": a.id,
+        "created_at": a.created_at.astimezone(CLINIC_TZ).isoformat() if a.created_at else None,
+        "user_id": a.user_id,
+        "user_name": user_obj.full_name if user_obj else "System",
+        "role": user_obj.role.name if (user_obj and user_obj.role) else "system",
+        "action": act,
+        "readable_action": readable,
+        "target": a.resource or "—",
+        "details": safe_det[:180],
+        "result": "Blocked" if ("fail" in act or "blocked" in act or "limit" in act) else "Success",
+        "is_security_event": is_sec,
+    }
+
+
 @app.get("/admin/analytics/overview")
 def admin_analytics_overview(
     _admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    """Admin-only aggregate analytics and 14-day series in Indian Standard Time (no PII)."""
+    """Admin-only unified overview aggregates, IST charts, top-5 workload, and system status."""
+    now_utc = datetime.now(timezone.utc)
     now_ist = datetime.now(CLINIC_TZ)
     today_d = now_ist.date()
+    today_s = today_d.isoformat()
+    yesterday_s = (today_d - timedelta(days=1)).isoformat()
+    week_start = (today_d - timedelta(days=today_d.weekday())).isoformat()
+    week_end = (today_d + timedelta(days=6 - today_d.weekday())).isoformat()
+    month_prefix = today_d.strftime("%Y-%m")
+    month_start_utc = datetime(today_d.year, today_d.month, 1, tzinfo=CLINIC_TZ).astimezone(timezone.utc)
     start_prev = today_d - timedelta(days=27)
     start_curr = today_d - timedelta(days=13)
 
+    # 1. Needs your action today
+    extra_care_pending = (
+        db.query(CareRequest)
+        .filter(CareRequest.status.in_(("requested", "paid", "matching", "unmatched", "price_offered")))
+        .count()
+    )
+    unassigned_visits = db.query(Visit).filter(Visit.status == "UNASSIGNED").count()
+    plans_waiting = db.query(CarePlan).filter(CarePlan.status == "DRAFT").count()
+    open_support_tickets = (
+        db.query(SupportThread).filter(SupportThread.status == "OPEN").count()
+        + db.query(SupportRequest).filter(SupportRequest.status == "OPEN").count()
+    )
+    cover_requests = db.query(CoverRequest).filter(CoverRequest.status == "PENDING").count()
+    open_concerns = db.query(ConcernReport).filter(func.lower(ConcernReport.status) == "open").count()
+
+    # 2. KPI row (IST)
+    visits_today = db.query(Visit).filter(Visit.visit_date == today_s, Visit.status != "CANCELLED").count()
+    visits_yesterday = db.query(Visit).filter(Visit.visit_date == yesterday_s, Visit.status != "CANCELLED").count()
+    visits_this_week = (
+        db.query(Visit)
+        .filter(Visit.visit_date >= week_start, Visit.visit_date <= week_end, Visit.status != "CANCELLED")
+        .count()
+    )
+    active_patients = db.query(Patient).count()
+    completed_this_month = (
+        db.query(Visit)
+        .filter(Visit.status == "COMPLETED", Visit.visit_date.startswith(month_prefix))
+        .count()
+    )
+
+    month_ec_paise = (
+        db.query(func.coalesce(func.sum(ExtraCarePayment.amount_paise), 0))
+        .filter(ExtraCarePayment.status == "paid", ExtraCarePayment.created_at >= month_start_utc)
+        .scalar()
+        or 0
+    )
+    month_store_paise = (
+        db.query(func.coalesce(func.sum(StoreOrder.total_paise), 0))
+        .filter(StoreOrder.status == "paid", StoreOrder.created_at >= month_start_utc)
+        .scalar()
+        or 0
+    )
+    revenue_this_month_inr = (int(month_ec_paise) + int(month_store_paise)) // 100
+
+    # 3. 14-day bar series (visits + revenue INR in IST)
     visit_daily_rows = (
         db.query(Visit.visit_date, func.count(Visit.id))
         .filter(
             Visit.visit_date >= start_prev.isoformat(),
-            Visit.visit_date <= today_d.isoformat(),
+            Visit.visit_date <= today_s,
             Visit.status != "CANCELLED",
         )
         .group_by(Visit.visit_date)
         .all()
     )
     visit_day_map = {str(d): int(c) for d, c in visit_daily_rows}
-    visits_series = []
+
+    cutoff_14d_utc = datetime(start_curr.year, start_curr.month, start_curr.day, tzinfo=CLINIC_TZ).astimezone(timezone.utc)
+    rev_day_map: dict[str, int] = {}
+    for dt_val, amt_p in (
+        db.query(ExtraCarePayment.created_at, ExtraCarePayment.amount_paise)
+        .filter(ExtraCarePayment.status == "paid", ExtraCarePayment.created_at >= cutoff_14d_utc)
+        .all()
+    ):
+        if dt_val:
+            k = dt_val.astimezone(CLINIC_TZ).date().isoformat()
+            rev_day_map[k] = rev_day_map.get(k, 0) + int(amt_p or 0) // 100
+    for dt_val, amt_p in (
+        db.query(StoreOrder.created_at, StoreOrder.total_paise)
+        .filter(StoreOrder.status == "paid", StoreOrder.created_at >= cutoff_14d_utc)
+        .all()
+    ):
+        if dt_val:
+            k = dt_val.astimezone(CLINIC_TZ).date().isoformat()
+            rev_day_map[k] = rev_day_map.get(k, 0) + int(amt_p or 0) // 100
+
+    daily_series = []
     for i in range(14):
         d_curr = start_curr + timedelta(days=i)
         d_prev = start_prev + timedelta(days=i)
-        visits_series.append(
+        iso = d_curr.isoformat()
+        daily_series.append(
             {
                 "date": d_curr.strftime("%d %b"),
-                "current": visit_day_map.get(d_curr.isoformat(), 0),
-                "previous": visit_day_map.get(d_prev.isoformat(), 0),
+                "visits": visit_day_map.get(iso, 0),
+                "previous_visits": visit_day_map.get(d_prev.isoformat(), 0),
+                "revenue_inr": rev_day_map.get(iso, 0),
             }
         )
 
+    # 4. Visits by status
     status_rows = db.query(Visit.status, func.count(Visit.id)).group_by(Visit.status).all()
     visits_by_status = [{"status": str(st), "count": int(cnt)} for st, cnt in status_rows if cnt > 0]
     total_visits = sum(x["count"] for x in visits_by_status)
 
-    cutoff_utc = datetime(start_curr.year, start_curr.month, start_curr.day, tzinfo=CLINIC_TZ).astimezone(timezone.utc)
-    orders_rows = (
-        db.query(StoreOrder.created_at, StoreOrder.total_paise, StoreOrder.status)
-        .filter(StoreOrder.created_at >= cutoff_utc)
+    # 5. Today's visits (next 3 only, first name + last initial only)
+    today_rows = (
+        db.query(Visit)
+        .filter(Visit.visit_date == today_s, Visit.status != "CANCELLED")
+        .order_by(Visit.visit_time.asc(), Visit.id.asc())
         .all()
     )
-    pay_rows = (
-        db.query(ExtraCarePayment.created_at, ExtraCarePayment.amount_paise, ExtraCarePayment.status)
-        .filter(ExtraCarePayment.created_at >= cutoff_utc)
-        .all()
+    todays_total = len(today_rows)
+    next3_rows = today_rows[:3]
+    pnames = _patient_name_map(db, {v.patient_id for v in next3_rows})
+    nurse_ids = {v.nurse_id for v in next3_rows if v.nurse_id}
+    nnames = (
+        {u.id: u.full_name for u in db.query(User).filter(User.id.in_(list(nurse_ids))).all()}
+        if nurse_ids
+        else {}
     )
-    orders_day_map: dict[str, int] = {}
-    pay_day_map: dict[str, int] = {}
-    for dt_val, _tp, _st in orders_rows:
-        if dt_val:
-            k = dt_val.astimezone(CLINIC_TZ).date().isoformat()
-            orders_day_map[k] = orders_day_map.get(k, 0) + 1
-    for dt_val, amt_p, st in pay_rows:
-        if dt_val and str(st).lower() == "paid":
-            k = dt_val.astimezone(CLINIC_TZ).date().isoformat()
-            pay_day_map[k] = pay_day_map.get(k, 0) + int(amt_p or 0) // 100
+    todays_visits = [
+        {
+            "visit_id": v.id,
+            "time": v.visit_time,
+            "patient_label": _short_patient_label(pnames.get(v.patient_id, ""), v.patient_id),
+            "nurse_name": nnames.get(v.nurse_id, "Not assigned") if v.nurse_id else "Not assigned",
+            "status": v.status,
+        }
+        for v in next3_rows
+    ]
 
-    orders_series = []
-    for i in range(14):
-        d_curr = start_curr + timedelta(days=i)
-        iso = d_curr.isoformat()
-        orders_series.append(
-            {
-                "date": d_curr.strftime("%d %b"),
-                "store_orders": orders_day_map.get(iso, 0),
-                "payments_inr": pay_day_map.get(iso, 0),
-            }
+    # 6. Team workload summary (single aggregated query, top 5 per staff_type)
+    staff_agg = (
+        db.query(
+            User.id,
+            User.full_name,
+            func.coalesce(NurseProfile.staff_type, "nursing").label("staff_type"),
+            func.count(Visit.id).label("visit_cnt"),
         )
-
-    nurse_rows = (
-        db.query(User.full_name, func.count(Visit.id))
-        .join(Visit, Visit.nurse_id == User.id)
-        .filter(Visit.status != "CANCELLED")
-        .group_by(User.id, User.full_name)
-        .order_by(func.count(Visit.id).desc())
-        .limit(8)
+        .join(Role, User.role_id == Role.id)
+        .outerjoin(NurseProfile, NurseProfile.nurse_id == User.id)
+        .outerjoin(
+            Visit,
+            and_(Visit.nurse_id == User.id, Visit.visit_date == today_s, Visit.status != "CANCELLED"),
+        )
+        .filter(Role.name == "nurse", User.is_active.is_(True))
+        .group_by(User.id, User.full_name, NurseProfile.staff_type)
+        .order_by(func.count(Visit.id).desc(), User.full_name.asc())
         .all()
     )
-    nurse_workload = [{"name": (n or "Nurse").split()[0], "visits": int(c)} for n, c in nurse_rows]
+    nursing_list = [r for r in staff_agg if (r.staff_type or "nursing") == "nursing"]
+    non_nursing_list = [r for r in staff_agg if r.staff_type == "non_nursing"]
+    on_duty_count = sum(1 for r in staff_agg if int(r.visit_cnt or 0) > 0)
+    free_today_count = len(staff_agg) - on_duty_count
 
-    open_support_tickets = db.query(SupportThread).filter(SupportThread.status == "OPEN").count()
-    open_support_requests = db.query(SupportRequest).filter(SupportRequest.status == "OPEN").count()
-    extra_care_requests = db.query(CareRequest).count()
-    cover_requests = db.query(CoverRequest).filter(CoverRequest.status == "PENDING").count()
-    open_concerns = db.query(ConcernReport).filter(func.lower(ConcernReport.status) == "open").count()
-    paid_total_paise = (
-        db.query(func.coalesce(func.sum(ExtraCarePayment.amount_paise), 0))
-        .filter(ExtraCarePayment.status == "paid")
-        .scalar()
-        or 0
+    # 7. Important events (last 5 security/important events only)
+    imp_rows = (
+        db.query(AuditLog)
+        .filter(AuditLog.action.in_(list(_SECURITY_AUDIT_ACTIONS)))
+        .order_by(AuditLog.id.desc())
+        .limit(5)
+        .all()
     )
+    imp_uids = {a.user_id for a in imp_rows if a.user_id}
+    imp_users = (
+        {
+            u.id: u
+            for u in db.query(User).options(joinedload(User.role)).filter(User.id.in_(list(imp_uids))).all()
+        }
+        if imp_uids
+        else {}
+    )
+    important_events = [_format_audit_row(a, imp_users.get(a.user_id)) for a in imp_rows]
+
+    # 8. Real System status
+    db_ok = True
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+    email_configured = bool(getattr(settings, "smtp_host", "") or os.environ.get("SMTP_HOST", ""))
+    last_backup_val = os.environ.get("LAST_BACKUP_AT", "").strip() or "Not recorded"
 
     return {
         "timezone": "Asia/Kolkata",
-        "counts": {
-            "open_support_tickets": open_support_tickets + open_support_requests,
-            "extra_care_requests": extra_care_requests,
+        "server_time_ist": now_ist.isoformat(),
+        "needs_action": {
+            "extra_care_requests": extra_care_pending,
+            "unassigned_visits": unassigned_visits,
+            "plans_waiting_approval": plans_waiting,
+            "open_support_tickets": open_support_tickets,
             "cover_requests": cover_requests,
             "open_concerns": open_concerns,
-            "paid_payments_inr": int(paid_total_paise) // 100,
-            "total_visits": total_visits,
         },
-        "visits_series": visits_series,
+        "kpis": {
+            "visits_today": visits_today,
+            "visits_yesterday": visits_yesterday,
+            "visits_this_week": visits_this_week,
+            "active_patients": active_patients,
+            "completed_this_month": completed_this_month,
+            "revenue_this_month_inr": revenue_this_month_inr,
+        },
+        "daily_series": daily_series,
         "visits_by_status": visits_by_status,
-        "orders_series": orders_series,
-        "nurse_workload": nurse_workload,
+        "total_visits": total_visits,
+        "todays_visits": todays_visits,
+        "todays_visits_total": todays_total,
+        "team_workload": {
+            "daily_limit": _TEAM_WORKLOAD_DAILY_LIMIT,
+            "nursing_count": len(nursing_list),
+            "non_nursing_count": len(non_nursing_list),
+            "on_duty_count": on_duty_count,
+            "free_today_count": free_today_count,
+            "nursing_top5": [
+                {"staff_id": r.id, "name": r.full_name, "visits": int(r.visit_cnt or 0)}
+                for r in nursing_list[:5]
+            ],
+            "non_nursing_top5": [
+                {"staff_id": r.id, "name": r.full_name, "visits": int(r.visit_cnt or 0)}
+                for r in non_nursing_list[:5]
+            ],
+        },
+        "important_events": important_events,
+        "system_status": {
+            "server": "Working",
+            "database": "Working" if db_ok else "Error",
+            "email_sending": "Configured" if email_configured else "Not set up",
+            "last_backup": last_backup_val,
+            "checked_at_ist": now_ist.isoformat(),
+        },
     }
+
+
+def _query_activity_log(
+    db: Session,
+    user_id: int | None,
+    role: str | None,
+    action_type: str | None,
+    hide_sign_ins: bool,
+    date_from: str | None,
+    date_to: str | None,
+    q: str | None,
+):
+    query = db.query(AuditLog).outerjoin(User, AuditLog.user_id == User.id).outerjoin(Role, User.role_id == Role.id)
+    if user_id is not None:
+        query = query.filter(AuditLog.user_id == user_id)
+    if role and role.strip().lower() != "all":
+        query = query.filter(func.lower(Role.name) == role.strip().lower())
+    if hide_sign_ins:
+        query = query.filter(AuditLog.action != "login_success")
+    if action_type == "security":
+        query = query.filter(AuditLog.action.in_(list(_SECURITY_AUDIT_ACTIONS)))
+    elif action_type == "auth":
+        query = query.filter(AuditLog.action.in_(("login_success", "login_failed", "login_rate_limited", "web_login_blocked_non_clinical")))
+    elif action_type == "changes":
+        query = query.filter(
+            or_(
+                AuditLog.action.ilike("%created%"),
+                AuditLog.action.ilike("%updated%"),
+                AuditLog.action.ilike("%deleted%"),
+            )
+        )
+    if date_from:
+        try:
+            d0 = date.fromisoformat(date_from)
+            dt0 = datetime(d0.year, d0.month, d0.day, tzinfo=CLINIC_TZ).astimezone(timezone.utc)
+            query = query.filter(AuditLog.created_at >= dt0)
+        except ValueError:
+            pass
+    if date_to:
+        try:
+            d1 = date.fromisoformat(date_to) + timedelta(days=1)
+            dt1 = datetime(d1.year, d1.month, d1.day, tzinfo=CLINIC_TZ).astimezone(timezone.utc)
+            query = query.filter(AuditLog.created_at < dt1)
+        except ValueError:
+            pass
+    if q and q.strip():
+        pat = f"%{q.strip()}%"
+        query = query.filter(
+            or_(
+                AuditLog.action.ilike(pat),
+                AuditLog.resource.ilike(pat),
+                AuditLog.details.ilike(pat),
+                User.full_name.ilike(pat),
+            )
+        )
+    return query
+
+
+@app.get("/admin/activity-log")
+def admin_activity_log(
+    user_id: int | None = None,
+    role: str | None = None,
+    action_type: str | None = None,
+    hide_sign_ins: bool = False,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    q: str | None = Query(default=None, max_length=100),
+    sort: Literal["newest", "oldest"] = "newest",
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only read-only paginated activity log in IST."""
+    base_q = _query_activity_log(db, user_id, role, action_type, hide_sign_ins, date_from, date_to, q)
+    total = base_q.count()
+    ordered = base_q.order_by(AuditLog.id.asc() if sort == "oldest" else AuditLog.id.desc())
+    rows = ordered.offset(offset).limit(limit).all()
+
+    uids = {a.user_id for a in rows if a.user_id}
+    umap = (
+        {u.id: u for u in db.query(User).options(joinedload(User.role)).filter(User.id.in_(list(uids))).all()}
+        if uids
+        else {}
+    )
+    items = [_format_audit_row(a, umap.get(a.user_id)) for a in rows]
+
+    all_users = [
+        {"id": u.id, "name": u.full_name}
+        for u in db.query(User.id, User.full_name).order_by(User.full_name.asc()).limit(100).all()
+    ]
+    return {
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": (offset + len(items)) < total,
+        "users": all_users,
+    }
+
+
+@app.get("/admin/activity-log/export-csv")
+def admin_activity_log_export_csv(
+    user_id: int | None = None,
+    role: str | None = None,
+    action_type: str | None = None,
+    hide_sign_ins: bool = False,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    q: str | None = Query(default=None, max_length=100),
+    sort: Literal["newest", "oldest"] = "newest",
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only formula-safe CSV export of filtered activity log rows."""
+    import csv
+    import io
+
+    base_q = _query_activity_log(db, user_id, role, action_type, hide_sign_ins, date_from, date_to, q)
+    ordered = base_q.order_by(AuditLog.id.asc() if sort == "oldest" else AuditLog.id.desc())
+    rows = ordered.limit(2000).all()
+    uids = {a.user_id for a in rows if a.user_id}
+    umap = (
+        {u.id: u for u in db.query(User).options(joinedload(User.role)).filter(User.id.in_(list(uids))).all()}
+        if uids
+        else {}
+    )
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["Time (IST)", "User", "Role", "Action", "Target", "Result", "Security Event"])
+    for a in rows:
+        item = _format_audit_row(a, umap.get(a.user_id))
+        writer.writerow([
+            _csv_safe_val(item["created_at"] or ""),
+            _csv_safe_val(item["user_name"]),
+            _csv_safe_val(item["role"]),
+            _csv_safe_val(item["readable_action"]),
+            _csv_safe_val(item["target"]),
+            _csv_safe_val(item["result"]),
+            "Yes" if item["is_security_event"] else "No",
+        ])
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=vivoquest_activity_log.csv"},
+    )
+
+
+@app.get("/admin/team-workload")
+def admin_team_workload(
+    staff_type: Literal["all", "nursing", "non_nursing"] = "all",
+    zone: str | None = None,
+    duty: Literal["all", "on_duty", "free", "on_leave"] = "all",
+    q: str | None = Query(default=None, max_length=100),
+    sort: Literal["busiest", "least_busy", "name"] = "busiest",
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only fast aggregated team workload with 60s cache and server-side pagination."""
+    now_utc = datetime.now(timezone.utc)
+    today_s = datetime.now(CLINIC_TZ).date().isoformat()
+    cache_key = (today_s, staff_type, (zone or "").strip().lower(), duty, (q or "").strip().lower(), sort, limit, offset)
+    cached = _TEAM_WORKLOAD_CACHE.get(cache_key)
+    now_mono = time.monotonic()
+    if cached and (now_mono - cached[0]) < _TEAM_WORKLOAD_CACHE_TTL_SEC:
+        return cached[1]
+
+    # Single aggregated query for all active staff + today's visit counts
+    agg_rows = (
+        db.query(
+            User.id,
+            User.full_name,
+            func.coalesce(NurseProfile.staff_type, "nursing").label("staff_type"),
+            NurseProfile.city,
+            NurseProfile.service_zones,
+            func.coalesce(NurseProfile.max_visits_per_day, _TEAM_WORKLOAD_DAILY_LIMIT).label("max_visits"),
+            func.count(Visit.id).label("visits_today"),
+        )
+        .join(Role, User.role_id == Role.id)
+        .outerjoin(NurseProfile, NurseProfile.nurse_id == User.id)
+        .outerjoin(
+            Visit,
+            and_(Visit.nurse_id == User.id, Visit.visit_date == today_s, Visit.status != "CANCELLED"),
+        )
+        .filter(Role.name == "nurse", User.is_active.is_(True))
+        .group_by(
+            User.id,
+            User.full_name,
+            NurseProfile.staff_type,
+            NurseProfile.city,
+            NurseProfile.service_zones,
+            NurseProfile.max_visits_per_day,
+        )
+        .all()
+    )
+
+    on_leave_ids = {
+        r[0]
+        for r in db.query(NurseUnavailability.nurse_id)
+        .filter(
+            NurseUnavailability.status.in_(("APPROVED", "REQUESTED")),
+            NurseUnavailability.start_at <= now_utc,
+            NurseUnavailability.end_at >= now_utc,
+        )
+        .distinct()
+        .all()
+    }
+
+    nursing_count = sum(1 for r in agg_rows if (r.staff_type or "nursing") == "nursing")
+    non_nursing_count = sum(1 for r in agg_rows if r.staff_type == "non_nursing")
+    on_duty_count = sum(1 for r in agg_rows if int(r.visits_today or 0) > 0)
+    on_leave_count = sum(1 for r in agg_rows if r.id in on_leave_ids)
+    free_today_count = len(agg_rows) - on_duty_count
+
+    filtered = []
+    q_low = (q or "").strip().lower()
+    zone_low = (zone or "").strip().lower()
+    for r in agg_rows:
+        st = r.staff_type or "nursing"
+        v_cnt = int(r.visits_today or 0)
+        is_leave = r.id in on_leave_ids
+        zones_list = list(r.service_zones or [])
+        if staff_type != "all" and st != staff_type:
+            continue
+        if q_low and q_low not in (r.full_name or "").lower():
+            continue
+        if zone_low and zone_low != "all":
+            if not any(zone_low in z.lower() for z in zones_list) and zone_low not in (r.city or "").lower():
+                continue
+        if duty == "on_duty" and v_cnt <= 0:
+            continue
+        if duty == "free" and (v_cnt > 0 or is_leave):
+            continue
+        if duty == "on_leave" and not is_leave:
+            continue
+        filtered.append(
+            {
+                "id": r.id,
+                "name": r.full_name,
+                "staff_type": st,
+                "city": r.city or "Mumbai",
+                "zones": zones_list,
+                "visits_today": v_cnt,
+                "max_visits_per_day": int(r.max_visits or _TEAM_WORKLOAD_DAILY_LIMIT),
+                "on_leave": is_leave,
+                "over_limit": v_cnt > _TEAM_WORKLOAD_DAILY_LIMIT,
+            }
+        )
+
+    if sort == "least_busy":
+        filtered.sort(key=lambda x: (x["visits_today"], x["name"].lower()))
+    elif sort == "name":
+        filtered.sort(key=lambda x: x["name"].lower())
+    else:
+        filtered.sort(key=lambda x: (-x["visits_today"], x["name"].lower()))
+
+    total = len(filtered)
+    page_items = filtered[offset : offset + limit]
+    payload = {
+        "items": page_items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": (offset + len(page_items)) < total,
+        "daily_limit": _TEAM_WORKLOAD_DAILY_LIMIT,
+        "summary": {
+            "nursing_count": nursing_count,
+            "non_nursing_count": non_nursing_count,
+            "on_duty_count": on_duty_count,
+            "free_today_count": free_today_count,
+            "on_leave_count": on_leave_count,
+        },
+    }
+    _TEAM_WORKLOAD_CACHE[cache_key] = (now_mono, payload)
+    return payload
 
 
 @app.get("/admin/overview")

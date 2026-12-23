@@ -1,13 +1,15 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  Activity,
   AlertTriangle,
   BarChart3,
   Bell,
   CalendarCheck,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
@@ -23,18 +25,20 @@ import {
   Settings,
   ShieldAlert,
   ShoppingBag,
+  SlidersHorizontal,
   UserCheck,
   Users,
   X,
 } from "lucide-react";
 import { API_URL, getAdminSession } from "@/lib/adminAuth";
 import { SITE_CONFIG } from "@/lib/siteConfig";
-import { Avatar, Button } from "./ui";
+import { Avatar } from "./ui";
 
 export interface NavItem {
   label: string;
   href: string;
   badgeKey?: "support_queue" | "extra_care_requests" | "cover_requests" | "patient_support" | "concerns";
+  pill?: string;
   icon?: React.ReactNode;
 }
 
@@ -142,6 +146,12 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
       group: "GOVERN",
       items: [
         {
+          label: "Activity log",
+          href: "/admin/activity-log",
+          pill: "New",
+          icon: <Activity className="h-4 w-4 shrink-0" />,
+        },
+        {
           label: "Concerns",
           href: "/admin/concerns",
           badgeKey: "concerns",
@@ -221,9 +231,50 @@ export default function AppShell({
   const [collapsed, setCollapsed] = useState(false);
   const [badges, setBadges] = useState<SidebarBadges>({});
   const [navSearch, setNavSearch] = useState("");
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [notifMenuOpen, setNotifMenuOpen] = useState(false);
+  const [autoRefreshBadges, setAutoRefreshBadges] = useState(true);
+  const [showActionBadges, setShowActionBadges] = useState(true);
+  const headerRef = useRef<HTMLElement | null>(null);
   const groups = navGroups || ROLE_NAV_CONFIG[role.toLowerCase()] || [];
 
   const allNavItems = useMemo(() => groups.flatMap((g) => g.items), [groups]);
+  const searchMatches = useMemo(() => {
+    const q = navSearch.trim().toLowerCase();
+    if (!q) return [];
+    return allNavItems.filter((it) => it.label.toLowerCase().includes(q)).slice(0, 6);
+  }, [allNavItems, navSearch]);
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem("vq_admin_sidebar_collapsed") === "true") setCollapsed(true);
+      if (window.localStorage.getItem("vq_admin_auto_refresh") === "false") setAutoRefreshBadges(false);
+      if (window.localStorage.getItem("vq_admin_show_badges") === "false") setShowActionBadges(false);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setProfileMenuOpen(false);
+        setNotifMenuOpen(false);
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+        setNotifMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
+  }, []);
 
   useEffect(() => {
     if (role.toLowerCase() !== "admin") return;
@@ -245,20 +296,62 @@ export default function AppShell({
     };
 
     fetchBadges();
+    if (!autoRefreshBadges) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const timer = window.setInterval(fetchBadges, 60_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [role]);
+  }, [role, autoRefreshBadges]);
 
-  const totalActionBadges =
-    unreadCount ||
-    (badges.support_queue || 0) +
-      (badges.extra_care_requests || 0) +
-      (badges.cover_requests || 0) +
-      (badges.patient_support || 0) +
-      (badges.concerns || 0);
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("vq_admin_sidebar_collapsed", String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const toggleAutoRefresh = () => {
+    setAutoRefreshBadges((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("vq_admin_auto_refresh", String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const toggleShowBadges = () => {
+    setShowActionBadges((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("vq_admin_show_badges", String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const totalActionBadges = !showActionBadges
+    ? 0
+    : unreadCount ||
+      (badges.support_queue || 0) +
+        (badges.extra_care_requests || 0) +
+        (badges.cover_requests || 0) +
+        (badges.patient_support || 0) +
+        (badges.concerns || 0);
 
   function handleNavSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -293,7 +386,7 @@ export default function AppShell({
           ) : (
             <button
               type="button"
-              onClick={() => setCollapsed((v) => !v)}
+              onClick={toggleCollapsed}
               aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
               className="hidden h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white/90 hover:bg-white/20 lg:inline-flex cursor-pointer"
             >
@@ -328,7 +421,12 @@ export default function AppShell({
                       >
                         {item.icon}
                         {(!collapsed || isMobile) && <span className="flex-1 truncate">{item.label}</span>}
-                        {(!collapsed || isMobile) && badgeCount > 0 && (
+                        {(!collapsed || isMobile) && item.pill && (
+                          <span className="inline-flex items-center rounded-full bg-[#EA580C] px-2 py-0.5 text-[10px] font-bold text-white">
+                            {item.pill}
+                          </span>
+                        )}
+                        {(!collapsed || isMobile) && showActionBadges && badgeCount > 0 && (
                           <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#D92D20] px-1.5 text-[11px] font-bold text-white">
                             {badgeCount}
                           </span>
@@ -386,8 +484,11 @@ export default function AppShell({
 
       {/* Main Column */}
       <div className={`transition-all duration-200 ${collapsed ? "lg:pl-20" : "lg:pl-64"}`}>
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-[#E8E3F7] bg-white/95 px-4 backdrop-blur-xs sm:px-6 lg:px-8">
-          <div className="flex min-w-0 items-center gap-3">
+        <header
+          ref={headerRef}
+          className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-[#E8E3F7] bg-white/95 px-4 backdrop-blur-xs sm:px-6 lg:px-8"
+        >
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
               type="button"
               className="rounded-lg p-2 text-[#4A4766] hover:bg-[#F7F5FF] lg:hidden cursor-pointer"
@@ -397,7 +498,7 @@ export default function AppShell({
               <Menu className="h-5 w-5" />
             </button>
 
-            <form onSubmit={handleNavSearch} className="hidden w-64 sm:block lg:w-80">
+            <form onSubmit={handleNavSearch} className="relative hidden w-64 sm:block lg:w-80">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#667085]" />
                 <input
@@ -409,6 +510,24 @@ export default function AppShell({
                   className="w-full rounded-xl border border-[#E8E3F7] bg-[#FAF9FE] py-1.5 pl-9 pr-3 text-sm text-[#17143A] placeholder:text-[#667085] focus:border-[#4520B8] focus:bg-white focus:outline-none"
                 />
               </div>
+              {searchMatches.length > 0 && (
+                <div className="absolute left-0 top-full z-40 mt-1.5 w-full rounded-2xl border border-[#E4DFF5] bg-white p-1.5 shadow-lg shadow-[#4520B8]/10">
+                  {searchMatches.map((m) => (
+                    <button
+                      key={m.href}
+                      type="button"
+                      onClick={() => {
+                        router.push(m.href);
+                        setNavSearch("");
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-bold text-[#17143A] hover:bg-[#F3EFFE] hover:text-[#4520B8] cursor-pointer"
+                    >
+                      <span className="text-[#4520B8]">{m.icon}</span>
+                      <span className="flex-1 truncate">{m.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </form>
 
             <span className="hidden rounded-full border border-[#ABEFC6] bg-[#ECFDF3] px-3 py-1 text-xs font-bold text-[#18845B] md:inline-flex">
@@ -416,43 +535,273 @@ export default function AppShell({
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2.5 sm:gap-3">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
             {role.toLowerCase() === "admin" && (
-              <Link
-                href="/admin/support"
-                className="hidden items-center gap-1.5 rounded-xl border border-[#DDD6F3] bg-white px-3 py-1.5 text-xs font-bold text-[#17143A] hover:bg-[#F7F5FF] sm:inline-flex"
-              >
-                <Headphones className="h-3.5 w-3.5 text-[#4520B8]" />
-                Support
-              </Link>
+              <>
+                <Link
+                  href="/admin/settings"
+                  aria-label="Admin settings"
+                  title="Admin settings"
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
+                    pathname === "/admin/settings"
+                      ? "border-[#4520B8] bg-[#F3EFFE] text-[#4520B8]"
+                      : "border-[#E8E3F7] bg-white text-[#4A4766] hover:bg-[#F7F5FF] hover:text-[#4520B8]"
+                  }`}
+                >
+                  <Settings className="h-4 w-4" />
+                </Link>
+
+                <Link
+                  href="/admin/support"
+                  className="hidden items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#DDD6F3] bg-white px-3 py-1.5 text-xs font-bold text-[#17143A] hover:bg-[#F7F5FF] sm:inline-flex"
+                >
+                  <Headphones className="h-3.5 w-3.5 text-[#4520B8]" />
+                  <span>Support</span>
+                </Link>
+              </>
             )}
 
-            <button
-              type="button"
-              onClick={onNotificationsClick || (() => router.push("/admin/support-requests"))}
-              aria-label="Notifications"
-              className="relative rounded-xl p-2 text-[#4A4766] hover:bg-[#F7F5FF] cursor-pointer"
-            >
-              <Bell className="h-5 w-5" />
-              {totalActionBadges > 0 && (
-                <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#D92D20] px-1 text-[10px] font-bold text-white">
-                  {totalActionBadges}
-                </span>
-              )}
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onNotificationsClick) {
+                    onNotificationsClick();
+                  } else if (role.toLowerCase() === "admin") {
+                    setNotifMenuOpen((v) => !v);
+                    setProfileMenuOpen(false);
+                  } else {
+                    router.push("/admin/support-requests");
+                  }
+                }}
+                aria-label="Notifications"
+                aria-expanded={notifMenuOpen}
+                className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#E8E3F7] bg-white text-[#4A4766] hover:bg-[#F7F5FF] hover:text-[#4520B8] cursor-pointer"
+              >
+                <Bell className="h-4 w-4" />
+                {totalActionBadges > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#D92D20] px-1 text-[10px] font-bold text-white">
+                    {totalActionBadges}
+                  </span>
+                )}
+              </button>
 
-            <div className="hidden items-center gap-2.5 border-l border-[#E8E3F7] pl-3 sm:flex">
-              <Avatar name={userName} size="sm" />
-              <div className="leading-tight">
-                <div className="text-sm font-bold text-[#17143A]">{userName}</div>
-                <div className="text-xs font-medium capitalize text-[#667085]">{role}</div>
-              </div>
+              {notifMenuOpen && role.toLowerCase() === "admin" && (
+                <div className="absolute right-0 top-full z-40 mt-2 w-64 rounded-2xl border border-[#E4DFF5] bg-white p-2.5 shadow-xl shadow-[#4520B8]/10">
+                  <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#667085]">
+                    Action Queues
+                  </div>
+                  <div className="mt-1 space-y-1">
+                    {[
+                      { label: "Support queue", count: badges.support_queue || 0, href: "/admin/support-requests" },
+                      { label: "Extra care requests", count: badges.extra_care_requests || 0, href: "/admin/extra-care-requests" },
+                      { label: "Cover requests", count: badges.cover_requests || 0, href: "/admin/covers" },
+                      { label: "Patient support", count: badges.patient_support || 0, href: "/admin/support" },
+                      { label: "Open concerns", count: badges.concerns || 0, href: "/admin/concerns" },
+                    ].map((row) => (
+                      <Link
+                        key={row.href}
+                        href={row.href}
+                        onClick={() => setNotifMenuOpen(false)}
+                        className="flex items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold text-[#17143A] hover:bg-[#FAF8FF] hover:text-[#4520B8]"
+                      >
+                        <span>{row.label}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                            row.count > 0 ? "bg-[#FEF2F2] text-[#B42318]" : "bg-[#ECFDF5] text-[#18845B]"
+                          }`}
+                        >
+                          {row.count}
+                        </span>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
-            <Button variant="secondary" size="sm" onClick={onLogout}>
-              <LogOut className="h-4 w-4" />
-              <span className="hidden sm:inline">Logout</span>
-            </Button>
+            {/* Right-side Profile & Admin Settings Menu (includes Logout) */}
+            <div className="relative border-l border-[#E8E3F7] pl-2.5 sm:pl-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileMenuOpen((v) => !v);
+                  setNotifMenuOpen(false);
+                }}
+                aria-expanded={profileMenuOpen}
+                aria-haspopup="menu"
+                aria-label="Open profile and admin settings menu"
+                className={`flex items-center gap-2.5 rounded-2xl border px-2 py-1.5 text-left transition-all cursor-pointer ${
+                  profileMenuOpen
+                    ? "border-[#4520B8] bg-[#F3EFFE] shadow-xs"
+                    : "border-[#E8E3F7] bg-[#FAF9FE] hover:border-[#CBB8FF] hover:bg-[#F3EFFE]/60"
+                }`}
+              >
+                <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#4520B8] to-[#6D42E8] text-xs font-extrabold text-white shadow-xs">
+                  {userName
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((w) => w[0]?.toUpperCase() || "")
+                    .join("") || "VA"}
+                  <span
+                    className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-[#18845B]"
+                    aria-hidden="true"
+                  />
+                </span>
+                <div className="hidden min-w-0 leading-tight sm:block">
+                  <div className="max-w-[140px] truncate text-xs font-extrabold text-[#17143A]">{userName}</div>
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-[#4520B8]">{role}</div>
+                </div>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 text-[#667085] transition-transform duration-150 ${
+                    profileMenuOpen ? "rotate-180 text-[#4520B8]" : ""
+                  }`}
+                />
+              </button>
+
+              {profileMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Admin profile and quick settings"
+                  className="absolute right-0 top-full z-40 mt-2 w-72 rounded-2xl border border-[#E4DFF5] bg-white p-3 shadow-xl shadow-[#4520B8]/10"
+                >
+                  <div className="flex items-center gap-3 rounded-xl bg-[#FAF8FF] p-2.5">
+                    <Avatar name={userName} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-extrabold text-[#17143A]">{userName}</div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold text-[#667085]">
+                        <span className="rounded-full bg-[#EAE4FF] px-2 py-0.5 text-[10px] font-bold capitalize text-[#4520B8]">
+                          {role}
+                        </span>
+                        <span>· {SITE_CONFIG.ENVIRONMENT}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {role.toLowerCase() === "admin" && (
+                    <div className="mt-2.5 space-y-0.5">
+                      <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#667085]">
+                        Admin Settings
+                      </div>
+                      {[
+                        { label: "Platform settings", href: "/admin/settings", icon: Settings },
+                        { label: "Activity log", href: "/admin/activity-log", icon: Activity },
+                        { label: "Team workload", href: "/admin/team-workload", icon: Users },
+                        { label: "Rates & fees", href: "/admin/platform-fees", icon: SlidersHorizontal },
+                      ].map((item) => {
+                        const Icon = item.icon;
+                        return (
+                          <Link
+                            key={item.href}
+                            href={item.href}
+                            role="menuitem"
+                            onClick={() => setProfileMenuOpen(false)}
+                            className={`flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-bold transition-colors ${
+                              pathname === item.href
+                                ? "bg-[#F3EFFE] text-[#4520B8]"
+                                : "text-[#17143A] hover:bg-[#FAF8FF] hover:text-[#4520B8]"
+                            }`}
+                          >
+                            <Icon className="h-4 w-4 shrink-0 text-[#4520B8]" />
+                            <span className="flex-1">{item.label}</span>
+                            <ChevronRight className="h-3.5 w-3.5 text-[#98A2B3]" />
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="mt-2.5 border-t border-[#EFEAFF] pt-2.5">
+                    <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#667085]">
+                      Quick Toggles
+                    </div>
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={collapsed}
+                        onClick={toggleCollapsed}
+                        className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold text-[#17143A] hover:bg-[#FAF8FF] cursor-pointer"
+                      >
+                        <span>Compact sidebar</span>
+                        <span
+                          className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors ${
+                            collapsed ? "bg-[#4520B8]" : "bg-[#D9D2EE]"
+                          }`}
+                        >
+                          <span
+                            className={`h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                              collapsed ? "translate-x-4" : "translate-x-0"
+                            }`}
+                          />
+                        </span>
+                      </button>
+
+                      {role.toLowerCase() === "admin" && (
+                        <>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={autoRefreshBadges}
+                            onClick={toggleAutoRefresh}
+                            className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold text-[#17143A] hover:bg-[#FAF8FF] cursor-pointer"
+                          >
+                            <span>Auto-refresh counts</span>
+                            <span
+                              className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors ${
+                                autoRefreshBadges ? "bg-[#4520B8]" : "bg-[#D9D2EE]"
+                              }`}
+                            >
+                              <span
+                                className={`h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                                  autoRefreshBadges ? "translate-x-4" : "translate-x-0"
+                                }`}
+                              />
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={showActionBadges}
+                            onClick={toggleShowBadges}
+                            className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold text-[#17143A] hover:bg-[#FAF8FF] cursor-pointer"
+                          >
+                            <span>Show alert badges</span>
+                            <span
+                              className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors ${
+                                showActionBadges ? "bg-[#4520B8]" : "bg-[#D9D2EE]"
+                              }`}
+                            >
+                              <span
+                                className={`h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                                  showActionBadges ? "translate-x-4" : "translate-x-0"
+                                }`}
+                              />
+                            </span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5 border-t border-[#EFEAFF] pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        onLogout();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-bold text-[#B42318] hover:bg-[#FEF2F2] cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      <span>Logout</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 

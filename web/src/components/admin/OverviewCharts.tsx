@@ -1,15 +1,12 @@
 "use client";
 
-import { CalendarCheck, ShoppingBag, Users } from "lucide-react";
+import { useState } from "react";
+import { CalendarCheck } from "lucide-react";
 import {
-  Area,
-  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
-  Legend,
-  Line,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -19,95 +16,103 @@ import {
 } from "recharts";
 import { ChartCard, EmptyState } from "@/components/ui";
 
-export interface OverviewAnalyticsChartsProps {
+export interface OverviewChartsProps {
   totalVisits: number;
-  visitsSeries: { date: string; current: number; previous: number }[];
+  dailySeries: { date: string; visits: number; revenue_inr: number }[];
   visitsByStatus: { status: string; count: number }[];
-  ordersSeries: { date: string; store_orders: number; payments_inr: number }[];
-  nurseWorkload: { name: string; visits: number }[];
+  reduceMotion?: boolean;
 }
 
-const DONUT_COLORS = ["#4520B8", "#6D42E8", "#18845B", "#8A4B00", "#B42318", "#9E77ED"];
+// Purple theme palette only (no green series)
+const PURPLE_SERIES = ["#4520B8", "#6D42E8", "#8B6BFF", "#A78BFF", "#C9B8FF", "#3A1A9C"];
 
 export default function OverviewCharts({
   totalVisits,
-  visitsSeries,
+  dailySeries,
   visitsByStatus,
-  ordersSeries,
-  nurseWorkload,
-}: OverviewAnalyticsChartsProps) {
-  const hasVisitSeries = visitsSeries.some((d) => d.current > 0 || d.previous > 0);
+  reduceMotion = false,
+}: OverviewChartsProps) {
+  const [chartMode, setChartMode] = useState<"visits" | "revenue">("visits");
+  const hasSeries = dailySeries.some((d) => (chartMode === "visits" ? d.visits > 0 : d.revenue_inr > 0));
   const hasStatusData = visitsByStatus.length > 0;
-  const hasOrdersData = ordersSeries.some((d) => d.store_orders > 0 || d.payments_inr > 0);
-  const hasWorkloadData = nurseWorkload.length > 0;
 
   return (
-    <div className="space-y-6">
-      <div className="grid gap-6 lg:grid-cols-12">
-        <ChartCard
-          title="Home visits (Last 14 days, IST)"
-          subtitle="Solid line: current 14 days · Dashed line: previous 14 days"
-          summaryText={`Total visits across all statuses: ${totalVisits}.`}
-          className="lg:col-span-8"
-        >
-          {!hasVisitSeries ? (
-            <EmptyState
-              icon={<CalendarCheck className="h-5 w-5" />}
-              title="No visit trend data yet"
-              description="Daily visit counts will appear here once visits are scheduled in IST."
-            />
-          ) : (
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={visitsSeries} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="vqVisitFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#6D42E8" stopOpacity={0.22} />
-                      <stop offset="95%" stopColor="#6D42E8" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#EFEAFE" vertical={false} />
-                  <XAxis dataKey="date" tick={{ fontSize: 11, fill: "#667085" }} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#667085" }} />
-                  <Tooltip />
-                  <Legend />
-                  <Area
-                    type="monotone"
-                    dataKey="current"
-                    name="Current 14 days"
-                    stroke="#4520B8"
-                    strokeWidth={2.5}
-                    fill="url(#vqVisitFill)"
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="previous"
-                    name="Previous period"
-                    stroke="#A78BFF"
-                    strokeWidth={2}
-                    strokeDasharray="5 5"
-                    dot={false}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </ChartCard>
+    <div className="grid gap-6 lg:grid-cols-12">
+      <ChartCard
+        title={chartMode === "visits" ? "Visits, last 14 days" : "Revenue, last 14 days"}
+        subtitle="Each bar is one day (Indian time)"
+        summaryText={
+          chartMode === "visits"
+            ? `Daily visit bar chart for the last 14 days in IST. Total visits: ${totalVisits}.`
+            : "Daily revenue bar chart in INR for the last 14 days in IST."
+        }
+        action={
+          <div className="inline-flex rounded-xl border border-[#E8E3F7] bg-[#FAF9FE] p-1">
+            <button
+              type="button"
+              onClick={() => setChartMode("visits")}
+              className={`rounded-lg px-3 py-1 text-xs font-bold transition cursor-pointer ${
+                chartMode === "visits" ? "bg-[#4520B8] text-white" : "text-[#4A4766] hover:text-[#17143A]"
+              }`}
+            >
+              Visits
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartMode("revenue")}
+              className={`rounded-lg px-3 py-1 text-xs font-bold transition cursor-pointer ${
+                chartMode === "revenue" ? "bg-[#4520B8] text-white" : "text-[#4A4766] hover:text-[#17143A]"
+              }`}
+            >
+              Revenue
+            </button>
+          </div>
+        }
+        className="lg:col-span-8"
+      >
+        {!hasSeries ? (
+          <EmptyState
+            icon={<CalendarCheck className="h-5 w-5" />}
+            title={chartMode === "visits" ? "No visits in the last 14 days" : "No revenue in the last 14 days"}
+            description="Bars will appear here as visits and paid orders are recorded."
+          />
+        ) : (
+          <div className="h-64 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={dailySeries} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#EFEAFE" vertical={false} />
+                <XAxis dataKey="date" tick={{ fontSize: 11, fill: "#667085" }} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#667085" }} />
+                <Tooltip />
+                <Bar
+                  dataKey={chartMode === "visits" ? "visits" : "revenue_inr"}
+                  name={chartMode === "visits" ? "Visits" : "Revenue (₹)"}
+                  fill="#4520B8"
+                  radius={[8, 8, 0, 0]}
+                  isAnimationActive={!reduceMotion}
+                  animationDuration={650}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </ChartCard>
 
-        <ChartCard
-          title="Visits by status"
-          subtitle="Current breakdown across all visits"
-          summaryText={`Total visits: ${totalVisits}.`}
-          className="lg:col-span-4"
-        >
-          {!hasStatusData ? (
-            <EmptyState
-              icon={<CalendarCheck className="h-5 w-5" />}
-              title="No visits recorded"
-              description="Status distribution appears once visits exist."
-            />
-          ) : (
-            <div className="relative h-64 w-full">
+      <ChartCard
+        title="Visits by status"
+        subtitle="All visits"
+        summaryText={`Total visits: ${totalVisits}. ${visitsByStatus.map((s) => `${s.status}: ${s.count}`).join(", ")}.`}
+        className="lg:col-span-4"
+      >
+        {!hasStatusData ? (
+          <EmptyState
+            icon={<CalendarCheck className="h-5 w-5" />}
+            title="No visits recorded"
+            description="Status breakdown appears once visits exist."
+          />
+        ) : (
+          <div className="flex flex-col items-center gap-4 sm:flex-row lg:flex-col xl:flex-row">
+            <div className="relative h-52 w-52 shrink-0">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
@@ -117,81 +122,39 @@ export default function OverviewCharts({
                     innerRadius={52}
                     outerRadius={78}
                     paddingAngle={3}
+                    isAnimationActive={!reduceMotion}
+                    animationDuration={650}
                   >
                     {visitsByStatus.map((entry, idx) => (
-                      <Cell key={entry.status} fill={DONUT_COLORS[idx % DONUT_COLORS.length]} />
+                      <Cell key={entry.status} fill={PURPLE_SERIES[idx % PURPLE_SERIES.length]} />
                     ))}
                   </Pie>
                   <Tooltip />
-                  <Legend />
                 </PieChart>
               </ResponsiveContainer>
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-7">
-                <span className="text-xl font-extrabold text-[#17143A]">{totalVisits}</span>
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                <span className="text-2xl font-extrabold text-[#17143A]">{totalVisits}</span>
                 <span className="text-[11px] font-semibold text-[#667085]">visits</span>
               </div>
             </div>
-          )}
-        </ChartCard>
-      </div>
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        <ChartCard
-          title="Payments & Store orders (Last 14 days, IST)"
-          subtitle="Paid extra-care payments (INR) and store orders"
-          summaryText="Daily store orders and paid extra-care payments for the last 14 days."
-          className="lg:col-span-6"
-        >
-          {!hasOrdersData ? (
-            <EmptyState
-              icon={<ShoppingBag className="h-5 w-5" />}
-              title="No recent orders or payments"
-              description="Store orders and paid extra-care payments over the last 14 days will appear here."
-            />
-          ) : (
-            <div className="h-60 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={ordersSeries} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#EFEAFE" vertical={false} />
-                  <XAxis dataKey="date" tick={{ fontSize: 11, fill: "#667085" }} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#667085" }} />
-                  <Tooltip />
-                  <Legend />
-                  <Bar dataKey="payments_inr" name="Payments (₹)" fill="#4520B8" radius={[6, 6, 0, 0]} />
-                  <Bar dataKey="store_orders" name="Store Orders" fill="#18845B" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </ChartCard>
-
-        <ChartCard
-          title="Nurse workload"
-          subtitle="Active non-cancelled visits per assigned nurse"
-          summaryText="Assigned non-cancelled visit counts grouped by nurse."
-          className="lg:col-span-6"
-        >
-          {!hasWorkloadData ? (
-            <EmptyState
-              icon={<Users className="h-5 w-5" />}
-              title="No assigned nurse visits"
-              description="Assign nurses to visits to see workload distribution."
-            />
-          ) : (
-            <div className="h-60 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={nurseWorkload} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#EFEAFE" vertical={false} />
-                  <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#667085" }} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#667085" }} />
-                  <Tooltip />
-                  <Bar dataKey="visits" name="Assigned Visits" fill="#6D42E8" radius={[8, 8, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </ChartCard>
-      </div>
+            <ul className="w-full space-y-2 text-xs">
+              {visitsByStatus.map((s, idx) => (
+                <li key={s.status} className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 font-semibold text-[#17143A]">
+                    <span
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: PURPLE_SERIES[idx % PURPLE_SERIES.length] }}
+                    />
+                    <span className="capitalize">{s.status.toLowerCase().replace(/_/g, " ")}</span>
+                  </span>
+                  <span className="font-bold text-[#4520B8]">{s.count}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </ChartCard>
     </div>
   );
 }

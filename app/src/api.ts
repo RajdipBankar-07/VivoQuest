@@ -1121,6 +1121,7 @@ export interface CareRequestItem {
   translation_status?: string;
   input_method?: CheckinInputMethod;
   status: CareRequestStatus;
+  stage?: string;
   payment_status?: string;
   price_total?: number | null;
   price_total_paise?: number | null;
@@ -1134,6 +1135,9 @@ export interface CareRequestItem {
   visit_id?: number | null;
   assigned_nurse_id: number | null;
   assigned_nurse_name: string | null;
+  assigned_nurse_first_name?: string | null;
+  assigned_nurse_photo_url?: string | null;
+  assignment_expires_at?: string | null;
   matched_staff_name?: string | null;
   admin_message: string | null;
   can_act?: boolean;
@@ -2553,6 +2557,62 @@ export interface StaffOpenRequest {
   notified_at: string | null;
 }
 
+export interface StaffCareJob {
+  care_request_id: number;
+  offer_id?: number | null;
+  stage: string;
+  status: string;
+  staff_type: string;
+  care_type: string;
+  gender_preference: string;
+  start_date: string;
+  start_time: string;
+  duration_text: string;
+  duration_value: number;
+  duration_unit: string;
+  area: string;
+  staff_amount_paise: number;
+  currency: string;
+  assignment_expires_at: string | null;
+  notified_at: string | null;
+  patient_name: string | null;
+  patient_address: string | null;
+  patient_phone: string | null;
+}
+
+export function fetchStaffCareJobs(
+  token: string,
+  tab: "pending" | "accepted" | "done"
+): Promise<StaffCareJob[]> {
+  return apiFetch(`/staff/care-requests?tab=${encodeURIComponent(tab)}`, token);
+}
+
+export function acceptStaffCareJob(
+  token: string,
+  careRequestId: number
+): Promise<{ ok: boolean; care_request_id: number; status: string }> {
+  return apiFetch(`/staff/care-requests/${careRequestId}/accept`, token, { method: "POST" });
+}
+
+export function declineStaffCareJob(
+  token: string,
+  careRequestId: number,
+  reason: string
+): Promise<{ ok: boolean; care_request_id: number; status: string }> {
+  return apiFetch(`/staff/care-requests/${careRequestId}/decline`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export function startStaffCareJob(token: string, careRequestId: number): Promise<{ ok: boolean; stage: string }> {
+  return apiFetch(`/staff/care-requests/${careRequestId}/start`, token, { method: "POST" });
+}
+
+export function completeStaffCareJob(token: string, careRequestId: number): Promise<{ ok: boolean; stage: string }> {
+  return apiFetch(`/staff/care-requests/${careRequestId}/complete`, token, { method: "POST" });
+}
+
 export function fetchOpenStaffRequests(token: string): Promise<StaffOpenRequest[]> {
   return apiFetch("/staff/requests/open", token);
 }
@@ -2907,5 +2967,84 @@ export function sendSupportMessage(
   return apiFetch("/patient/support/messages", token, {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export type LocationCatalog = Record<string, Record<string, string[]>>;
+
+export interface DischargePlanSummary {
+  id: number;
+  patient_id: number;
+  status: string;
+  visit_count: number;
+  visit_pattern: string;
+  service_state: string;
+  service_city: string;
+  service_area: string;
+  scheduled_visits_count: number;
+  pending_accept_count: number;
+  created_at: string | null;
+}
+
+export function fetchLocationCatalog(token: string): Promise<LocationCatalog> {
+  return apiFetch("/locations/catalog", token);
+}
+
+export function fetchPatientDischargePlans(
+  token: string,
+  patientId?: number
+): Promise<DischargePlanSummary[]> {
+  const qs = patientId ? `?patient_id=${patientId}` : "";
+  return apiFetch(`/patient/discharge-plans${qs}`, token);
+}
+
+export async function uploadDischargePlan(
+  token: string,
+  payload: {
+    uri: string;
+    fileName: string;
+    mimeType: string;
+    state: string;
+    city: string;
+    area: string;
+    visitCount: number;
+    visitPattern: string;
+    consentAccepted: boolean;
+    patientId?: number;
+  }
+): Promise<DischargePlanSummary> {
+  const form = new FormData();
+  form.append("file", {
+    uri: payload.uri,
+    name: payload.fileName,
+    type: payload.mimeType,
+  } as unknown as Blob);
+  form.append("state", payload.state);
+  form.append("city", payload.city);
+  form.append("area", payload.area);
+  form.append("visit_count", String(payload.visitCount));
+  form.append("visit_pattern", payload.visitPattern);
+  form.append("consent_accepted", String(payload.consentAccepted));
+  if (payload.patientId) {
+    form.append("patient_id", String(payload.patientId));
+  }
+  const resp = await fetch(`${API_BASE_URL}/patient/discharge-plans`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => null);
+    throw new Error(err?.detail || "Upload failed");
+  }
+  return resp.json();
+}
+
+export function acceptAllPlanVisits(
+  token: string,
+  planId: number
+): Promise<{ ok: boolean; plan_id: number; accepted_count: number }> {
+  return apiFetch(`/patient/care-plans/${planId}/accept-all-visits`, token, {
+    method: "POST",
   });
 }

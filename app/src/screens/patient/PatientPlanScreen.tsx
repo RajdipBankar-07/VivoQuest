@@ -31,6 +31,7 @@ import {
   Visit,
 } from "../../api";
 import { CircularProgressRing } from "../../components/CircularProgressRing";
+import { DischargeScanCard } from "../../components/patient/DischargeScanCard";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { buildMetricsFromTrends, isMetricOutOfRange, MetricCard } from "../../components/patient/MetricCard";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
@@ -866,6 +867,7 @@ export default function PatientPlanScreen({
               {/* SEGMENT 3: PLAN */}
               {segment === "plan" ? (
                 <View style={{ gap: 14 }}>
+                  <DischargeScanCard token={token} patientId={patientId} onUpdated={() => load(true)} />
                   {followUp?.date ? (
                     <View
                       onLayout={(e) => {

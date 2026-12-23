@@ -1,715 +1,895 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Calendar, CheckCircle2, Table as TableIcon, UserCheck } from "lucide-react";
+import { Calendar, ChevronDown, ChevronUp, Download, FileText, Search, UserCheck } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import VisitReportCard from "@/components/VisitReportCard";
 import {
   Button,
   Card,
   ConfirmDialog,
   EmptyState,
-  Input,
+  ErrorState,
   Modal,
   PageHeader,
-  Select,
   Skeleton,
   StatusChip,
-  Toast,
 } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
+import { csvSafeCell } from "@/lib/formatters";
 
-interface VisitRow {
+interface DischargeVisitRow {
   id: number;
   patient_id: number;
-  patient_name: string;
+  patient_short_name: string;
+  plan_id: number | null;
+  visit_number: number | null;
+  visit_total: number | null;
   nurse_id: number | null;
-  nurse_name: string;
+  nurse_short_name: string | null;
   visit_date: string;
   visit_time: string;
-  status: string;
-  priority?: string;
-  arrived_at?: string | null;
-  finished_at?: string | null;
-  actual_duration_minutes?: number | null;
-  visit_total?: number;
-  completed_at?: string | null;
-  arrive_lat?: number | null;
-  arrive_lng?: number | null;
-  arrive_accuracy_m?: number | null;
-  arrive_distance_m?: number | null;
-  arrive_location_status?: string | null;
-  arrive_distance_flagged?: boolean;
-  finish_lat?: number | null;
-  finish_lng?: number | null;
-  finish_accuracy_m?: number | null;
-  finish_location_status?: string | null;
+  service_state: string;
+  service_city: string;
+  service_area: string;
+  display_status: string;
+  raw_status: string;
+  patient_accepted: boolean;
 }
 
-interface AssignmentHistItem {
+interface DischargePlanItem {
   id: number;
-  visit_id: number;
-  from_nurse: number | null;
-  to_nurse: number | null;
-  reason: string;
-  at: string;
-  kind: string;
+  patient_id: number;
+  patient_short_name: string;
+  status: string;
+  visit_count: number;
+  visit_pattern: string;
+  service_state: string;
+  service_city: string;
+  service_area: string;
+  proposed_schedule: Array<{ visit_number: number; visit_date: string; visit_time: string }>;
+  matching_nurses: Array<{ id: number; display_name: string; distance_km: number; free_for_all: boolean }>;
+  document_url: string;
+  created_at: string | null;
+}
+
+interface VisitsSummaryPayload {
+  today_ist: string;
+  tab_counts: {
+    today: number;
+    tomorrow: number;
+    day_after: number;
+    this_week: number;
+    later: number;
+    completed: number;
+    needs_attention: number;
+    to_schedule: number;
+  };
+  day_summary: {
+    total: number;
+    completed: number;
+    ongoing: number;
+    remaining: number;
+    needs_nurse: number;
+  };
+  city_counts: Record<string, number>;
+  coming_days: Array<{ date: string; label: string; count: number }>;
+  totals: {
+    today: number;
+    tomorrow: number;
+    later: number;
+    completed_month: number;
+    not_assigned_all: number;
+  };
+  total: number;
+  page: number;
+  limit: number;
+  items: DischargeVisitRow[];
 }
 
 interface NurseOption {
   id: number;
   full_name: string;
-  email: string;
+}
+
+type DayTabKey =
+  | "today"
+  | "tomorrow"
+  | "day_after"
+  | "this_week"
+  | "later"
+  | "completed"
+  | "needs_attention"
+  | "to_schedule";
+
+function fmtChipDate(dateStr: string): string {
+  const d = new Date(`${dateStr}T00:00:00+05:30`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  });
 }
 
 export default function AdminVisitsPage() {
   const router = useRouter();
   const [userName, setUserName] = useState("VivoQuest Admin");
-  const [visits, setVisits] = useState<VisitRow[]>([]);
+  const [dayTab, setDayTab] = useState<DayTabKey>("today");
+  const [cityFilter, setCityFilter] = useState("all");
+  const [areaFilter, setAreaFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [nurseFilter, setNurseFilter] = useState("all");
+  const [planFilter, setPlanFilter] = useState("all");
+  const [searchText, setSearchText] = useState("");
+  const [page, setPage] = useState(1);
+
+  const [summary, setSummary] = useState<VisitsSummaryPayload | null>(null);
+  const [plans, setPlans] = useState<DischargePlanItem[]>([]);
   const [nurses, setNurses] = useState<NurseOption[]>([]);
+  const [selectedPlanNurse, setSelectedPlanNurse] = useState<Record<number, number | "">>({});
+  const [collapsedCities, setCollapsedCities] = useState<Record<string, boolean>>({});
+
   const [loading, setLoading] = useState(true);
-  const [viewMode, setViewMode] = useState<"table" | "calendar" | "overdue">("table");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
-  const [statusFilter, setStatusFilter] = useState("ALL");
-  const [nurseFilter, setNurseFilter] = useState("ALL");
-  const [patientFilter, setPatientFilter] = useState("ALL");
-  const [fromDate, setFromDate] = useState("");
-  const [toDate, setToDate] = useState("");
+  // Confirm schedule all N visits
+  const [confirmPlan, setConfirmPlan] = useState<DischargePlanItem | null>(null);
+  const [busySchedule, setBusySchedule] = useState(false);
 
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  // Side detail modal
+  const [detailVisit, setDetailVisit] = useState<DischargeVisitRow | null>(null);
   const [assignNurseId, setAssignNurseId] = useState("");
-  const [assignBusy, setAssignBusy] = useState(false);
-  const [confirmBulkAssignOpen, setConfirmBulkAssignOpen] = useState(false);
-  const [historyByVisit, setHistoryByVisit] = useState<Record<number, AssignmentHistItem[]>>({});
-  const [historyVisit, setHistoryVisit] = useState<VisitRow | null>(null);
-  const [timelineVisit, setTimelineVisit] = useState<VisitRow | null>(null);
-  const [overdueBusy, setOverdueBusy] = useState(false);
-  const [prioBusyId, setPrioBusyId] = useState<number | null>(null);
-  const [conflictInfo, setConflictInfo] = useState<{
-    message: string;
-    patientName?: string;
-    conflictingDate?: string;
-    conflictingTime?: string;
-    suggestedSlots: string[];
-  } | null>(null);
-  const [reportVisitId, setReportVisitId] = useState<number | null>(null);
-  const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" | "info" }>({
-    open: false,
-    msg: "",
-    tone: "success",
-  });
+  const [busyVisitAction, setBusyVisitAction] = useState(false);
 
-  const loadData = useCallback(async (token: string) => {
-    setLoading(true);
-    try {
-      const headers = { Authorization: `Bearer ${token}` };
-      const [vRes, nRes] = await Promise.all([
-        fetch(`${API_URL}/visits`, { headers }),
-        fetch(`${API_URL}/admin/nurses`, { headers }),
-      ]);
-      if (vRes.status === 401 || vRes.status === 403) {
-        clearSessionAndRedirect(router);
-        return;
+  const loadAll = useCallback(
+    async (token: string, silent = false) => {
+      if (!silent) setLoading(true);
+      setError("");
+      try {
+        const p = new URLSearchParams();
+        p.set("day_tab", dayTab === "to_schedule" ? "today" : dayTab);
+        p.set("city", cityFilter);
+        p.set("area", areaFilter);
+        p.set("status_filter", statusFilter);
+        if (nurseFilter !== "all") p.set("nurse_id", nurseFilter);
+        if (planFilter !== "all") p.set("plan_id", planFilter);
+        if (searchText.trim()) p.set("q", searchText.trim());
+        p.set("page", String(page));
+        p.set("limit", "50");
+
+        const [sumRes, planRes, nurseRes] = await Promise.all([
+          fetch(`${API_URL}/admin/visits/summary?${p.toString()}`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+          fetch(`${API_URL}/admin/discharge-plans`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+          fetch(`${API_URL}/admin/nurses`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+        ]);
+
+        if (sumRes.status === 401 || sumRes.status === 403) {
+          clearSessionAndRedirect(router);
+          return;
+        }
+        if (!sumRes.ok) throw new Error("Failed to load visits.");
+        const sumData: VisitsSummaryPayload = await sumRes.json();
+        setSummary(sumData);
+
+        if (planRes.ok) {
+          const allPlans: DischargePlanItem[] = await planRes.json();
+          const pendingPlans = allPlans.filter((pl) =>
+            ["submitted", "in_review", "DRAFT"].includes(pl.status),
+          );
+          setPlans(pendingPlans);
+          setSelectedPlanNurse((prev) => {
+            const next = { ...prev };
+            for (const pl of pendingPlans) {
+              if (next[pl.id] === undefined && pl.matching_nurses.length > 0) {
+                next[pl.id] = pl.matching_nurses[0].id;
+              }
+            }
+            return next;
+          });
+        }
+        if (nurseRes.ok) {
+          const nRows = await nurseRes.json();
+          setNurses(Array.isArray(nRows) ? nRows : []);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to load visits.");
+      } finally {
+        if (!silent) setLoading(false);
       }
-      if (vRes.ok) setVisits(await vRes.json());
-      if (nRes.ok) setNurses(await nRes.json());
-    } catch {
-      setToast({ open: true, msg: "Could not load visits.", tone: "error" });
-    } finally {
-      setLoading(false);
-    }
-  }, [router]);
+    },
+    [areaFilter, cityFilter, dayTab, nurseFilter, page, planFilter, router, searchText, statusFilter],
+  );
 
   useEffect(() => {
     const sess = getAdminSession();
     if (!sess) {
-      router.replace("/login");
+      clearSessionAndRedirect(router);
       return;
     }
-    setUserName(sess.name);
-    loadData(sess.token);
-  }, [loadData, router]);
+    setUserName(sess.name || "VivoQuest Admin");
+    loadAll(sess.token, false);
+    const timer = window.setInterval(() => loadAll(sess.token, true), 60_000);
+    return () => window.clearInterval(timer);
+  }, [loadAll, router]);
 
-  const uniquePatients = Array.from(
-    new Map(visits.map((v) => [v.patient_id, v.patient_name || `Patient #${v.patient_id}`])).entries()
-  );
+  const groupedByCity = useMemo(() => {
+    const map: Record<string, DischargeVisitRow[]> = {};
+    for (const v of summary?.items || []) {
+      const c = v.service_city || "Mumbai";
+      if (!map[c]) map[c] = [];
+      map[c].push(v);
+    }
+    return Object.entries(map);
+  }, [summary?.items]);
 
-  const filtered = visits.filter((v) => {
-    if (statusFilter !== "ALL" && v.status !== statusFilter) return false;
-    if (nurseFilter === "UNASSIGNED" && v.nurse_id !== null) return false;
-    if (nurseFilter !== "ALL" && nurseFilter !== "UNASSIGNED" && String(v.nurse_id) !== nurseFilter) return false;
-    if (patientFilter !== "ALL" && String(v.patient_id) !== patientFilter) return false;
-    if (fromDate && v.visit_date < fromDate) return false;
-    if (toDate && v.visit_date > toDate) return false;
-    return true;
-  });
+  const allAreas = useMemo(() => {
+    const s = new Set<string>();
+    for (const v of summary?.items || []) {
+      if (v.service_area) s.add(v.service_area);
+    }
+    return Array.from(s).sort();
+  }, [summary?.items]);
 
-  const unassignedVisits = visits.filter((v) => v.status === "UNASSIGNED");
-  const selectedVisits = visits.filter((v) => selectedIds.includes(v.id));
-  const selectedPatientIds = Array.from(new Set(selectedVisits.map((v) => v.patient_id)));
-
-  function toggleSelect(v: VisitRow) {
-    if (v.status !== "UNASSIGNED") return;
-    setSelectedIds((prev) =>
-      prev.includes(v.id) ? prev.filter((id) => id !== v.id) : [...prev, v.id]
-    );
-  }
-
-  async function handleBulkAssign() {
-    if (assignBusy || selectedIds.length === 0 || !assignNurseId) return;
+  async function handleScheduleAllVisits() {
+    if (!confirmPlan) return;
     const sess = getAdminSession();
     if (!sess) return;
-    setAssignBusy(true);
-    setConflictInfo(null);
+    setBusySchedule(true);
+    setError("");
     try {
-      const res = await fetch(`${API_URL}/admin/visits/bulk-assign`, {
+      const pickedNurse = selectedPlanNurse[confirmPlan.id];
+      const visitsPayload = confirmPlan.proposed_schedule.map((item) => ({
+        visit_date: item.visit_date,
+        visit_time: item.visit_time || "10:00 AM",
+        nurse_id: pickedNurse ? Number(pickedNurse) : null,
+      }));
+      const res = await fetch(`${API_URL}/admin/discharge-plans/${confirmPlan.id}/schedule`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
-        body: JSON.stringify({ nurse_id: Number(assignNurseId), visit_ids: selectedIds }),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sess.token}`,
+        },
+        body: JSON.stringify({ visits: visitsPayload }),
       });
-      const data = await res.json();
       if (!res.ok) {
-        const det = data?.detail;
-        if (det && typeof det === "object") {
-          setConflictInfo({
-            message: det.message || "Schedule conflict detected.",
-            patientName: det.patient_name,
-            conflictingDate: det.conflicting_date,
-            conflictingTime: det.conflicting_time,
-            suggestedSlots: Array.isArray(det.suggested_slots) ? det.suggested_slots : [],
-          });
-          throw new Error(det.message || "Schedule conflict detected.");
-        }
-        throw new Error(typeof det === "string" ? det : "Assignment failed");
+        const b = await res.json().catch(() => null);
+        throw new Error(b?.detail || "Could not schedule visits.");
       }
-      setSelectedIds([]);
-      setToast({ open: true, msg: `Assigned nurse to ${data.assigned_count ?? selectedIds.length} visit(s).`, tone: "success" });
-      await loadData(sess.token);
-    } catch (e: unknown) {
-      setToast({ open: true, msg: e instanceof Error ? e.message : "Assignment failed", tone: "error" });
+      setNotice(`Scheduled ${visitsPayload.length} visits for ${confirmPlan.patient_short_name}.`);
+      setConfirmPlan(null);
+      await loadAll(sess.token, false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not schedule visits.");
     } finally {
-      setAssignBusy(false);
+      setBusySchedule(false);
     }
   }
 
-  // Simple 7-day calendar starting from today
-  const weekDays = Array.from({ length: 7 }).map((_, idx) => {
-    const d = new Date();
-    d.setDate(d.getDate() + idx);
-    return d.toISOString().slice(0, 10);
-  });
+  async function handleAssignSingleVisit() {
+    if (!detailVisit || !assignNurseId) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyVisitAction(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_URL}/admin/visits/${detailVisit.id}/assign-nurse`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sess.token}`,
+        },
+        body: JSON.stringify({ nurse_id: Number(assignNurseId) }),
+      });
+      if (!res.ok) {
+        const b = await res.json().catch(() => null);
+        throw new Error(b?.detail || "Could not assign nurse.");
+      }
+      setNotice(`Updated nurse for Visit #${detailVisit.id}.`);
+      setDetailVisit(null);
+      await loadAll(sess.token, false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not assign nurse.");
+    } finally {
+      setBusyVisitAction(false);
+    }
+  }
+
+  function handleExportCsv() {
+    const rows = summary?.items || [];
+    const header = ["Visit ID", "Time", "Date", "Patient", "City", "Area", "Nurse", "Status", "Plan"];
+    const lines = [header.map(csvSafeCell).join(",")];
+    for (const r of rows) {
+      lines.push(
+        [
+          `#${r.id}`,
+          r.visit_time,
+          r.visit_date,
+          r.patient_short_name,
+          r.service_city,
+          r.service_area,
+          r.nurse_short_name || "Not assigned",
+          r.display_status,
+          r.plan_id ? `Plan #${r.plan_id} (${r.visit_number ?? ""}/${r.visit_total ?? ""})` : "—",
+        ]
+          .map(csvSafeCell)
+          .join(","),
+      );
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `visits-${dayTab}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const tc = summary?.tab_counts;
+  const ds = summary?.day_summary;
+  const totalDay = ds?.total || 0;
+  const pctCompleted = totalDay ? Math.round(((ds?.completed || 0) / totalDay) * 100) : 0;
+  const pctOngoing = totalDay ? Math.round(((ds?.ongoing || 0) / totalDay) * 100) : 0;
+  const pctRemaining = totalDay ? Math.round(((ds?.remaining || 0) / totalDay) * 100) : 0;
+  const maxComing = Math.max(1, ...(summary?.coming_days || []).map((c) => c.count));
 
   return (
     <AppShell
-      title="Visits & Nurse Assignment"
+      title="Visits"
       userName={userName}
       role="admin"
       onLogout={() => clearSessionAndRedirect(router)}
     >
       <PageHeader
         eyebrow="MANAGE"
-        title="Visits & assignment"
-        subtitle="Schedule, bulk nurse assignment, and visit reports"
-      />
-      <div className="space-y-6">
-        {/* Bulk Assignment Bar */}
-        <Card title="Nurse Assignment" subtitle="Select unassigned visits of a patient below and assign a nurse">
-          {unassignedVisits.length === 0 ? (
-            <div className="flex items-center gap-2.5 text-sm font-medium text-emerald-800">
-              <CheckCircle2 className="h-5 w-5 text-emerald-700" />
-              All scheduled visits already have a nurse assigned. Nothing needs assigning right now.
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="rounded-lg bg-amber-50 px-3.5 py-2 text-sm font-semibold text-amber-800">
-                {unassignedVisits.length} unassigned • {selectedIds.length} selected
-              </div>
-              <div className="w-60">
-                <Select
-                  label="Select Nurse"
-                  value={assignNurseId}
-                  onChange={(e) => setAssignNurseId(e.target.value)}
-                  options={[
-                    { value: "", label: "Choose a nurse..." },
-                    ...nurses.map((n) => ({ value: String(n.id), label: n.full_name })),
-                  ]}
-                />
-              </div>
-              <Button
-                variant="primary"
-                disabled={selectedIds.length === 0 || !assignNurseId || assignBusy}
-                loading={assignBusy}
-                loadingText="Please wait..."
-                onClick={() => setConfirmBulkAssignOpen(true)}
-              >
-                <UserCheck className="h-4 w-4" />
-                Assign Nurse ({selectedIds.length})
-              </Button>
-            </div>
-          )}
-          {conflictInfo ? (
-            <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">
-              <p className="font-semibold">{conflictInfo.message}</p>
-              {conflictInfo.patientName || conflictInfo.conflictingTime ? (
-                <p className="mt-1 text-rose-800">
-                  Conflict: {conflictInfo.patientName || "Existing patient"}
-                  {conflictInfo.conflictingDate ? ` · ${conflictInfo.conflictingDate}` : ""}
-                  {conflictInfo.conflictingTime ? ` at ${conflictInfo.conflictingTime}` : ""}
-                </p>
-              ) : null}
-              {conflictInfo.suggestedSlots.length > 0 ? (
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-rose-700">
-                    Suggested free slots:
-                  </span>
-                  {conflictInfo.suggestedSlots.map((slot) => (
-                    <button
-                      key={slot}
-                      type="button"
-                      onClick={() =>
-                        setToast({
-                          open: true,
-                          msg: `Free slot ${slot} selected — reschedule the visit to ${slot} before assigning.`,
-                          tone: "info",
-                        })
-                      }
-                      className="rounded-full border border-rose-300 bg-white px-3 py-1 text-xs font-semibold text-rose-900 hover:bg-rose-100"
-                    >
-                      {slot}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-        </Card>
-
-        {/* Filters & View Switch */}
-        <Card
-          title={`All Visits (${filtered.length})`}
-          action={
-            <div className="flex items-center gap-2">
-              <Button
-                variant={viewMode === "table" ? "primary" : "secondary"}
-                size="sm"
-                onClick={() => setViewMode("table")}
-              >
-                <TableIcon className="h-4 w-4" />
-                Table
-              </Button>
-              <Button
-                variant={viewMode === "calendar" ? "primary" : "secondary"}
-                size="sm"
-                onClick={() => setViewMode("calendar")}
-              >
-                <Calendar className="h-4 w-4" />
-                Week Calendar
-              </Button>
-              <Button
-                variant={viewMode === "overdue" ? "primary" : "secondary"}
-                size="sm"
-                onClick={() => setViewMode("overdue")}
-              >
-                Overdue Reports
-              </Button>
-            </div>
-          }
-        >
-          <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <Select
-              label="Status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              options={[
-                { value: "ALL", label: "All Statuses" },
-                { value: "UNASSIGNED", label: "Unassigned" },
-                { value: "PROPOSED", label: "Proposed" },
-                { value: "NURSE_ACCEPTED", label: "Nurse Accepted" },
-                { value: "PATIENT_ACCEPTED", label: "Patient Accepted" },
-                { value: "CONFIRMED", label: "Confirmed" },
-                { value: "COMPLETED", label: "Completed" },
-                { value: "CANCELLED", label: "Cancelled" },
-              ]}
-            />
-            <Select
-              label="Nurse"
-              value={nurseFilter}
-              onChange={(e) => setNurseFilter(e.target.value)}
-              options={[
-                { value: "ALL", label: "All Nurses" },
-                { value: "UNASSIGNED", label: "Unassigned Only" },
-                ...nurses.map((n) => ({ value: String(n.id), label: n.full_name })),
-              ]}
-            />
-            <Select
-              label="Patient"
-              value={patientFilter}
-              onChange={(e) => setPatientFilter(e.target.value)}
-              options={[
-                { value: "ALL", label: "All Patients" },
-                ...uniquePatients.map(([id, name]) => ({ value: String(id), label: name })),
-              ]}
-            />
-            <Input label="From Date" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
-            <Input label="To Date" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+        title="Visits"
+        subtitle="Visits from discharge summary plans, by day and by city."
+        action={
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              onClick={handleExportCsv}
+              disabled={!summary || summary.items.length === 0}
+            >
+              <Download className="h-4 w-4" />
+              Export CSV
+            </Button>
+            <Button variant="primary" onClick={() => setDayTab("needs_attention")}>
+              Assign visits
+            </Button>
           </div>
+        }
+      />
 
-          {loading ? (
-            <div className="space-y-3">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
-            </div>
-          ) : filtered.length === 0 ? (
-            <EmptyState
-              title="No visits match your filters"
-              description="Try clearing the date range or status filter to see more visits."
-            />
-          ) : viewMode === "table" ? (
-            <div className="overflow-auto rounded-lg border border-slate-200 max-h-[500px]">
-              <table className="w-full border-collapse text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-slate-50 shadow-[inset_0_-1px_0_#E2E8F0]">
-                  <tr>
-                    <th className="px-3 py-3">Select</th>
-                    <th className="px-4 py-3">Patient</th>
-                    <th className="px-4 py-3">Date &amp; Time</th>
-                    <th className="px-4 py-3">Nurse</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Priority &amp; History</th>
-                    <th className="px-4 py-3">Report</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 bg-white">
-                  {filtered.map((v) => (
-                    <tr key={v.id} className="hover:bg-slate-50/80">
-                      <td className="px-3 py-3">
-                        {v.status === "UNASSIGNED" ? (
-                          <input
-                            type="checkbox"
-                            checked={selectedIds.includes(v.id)}
-                            onChange={() => toggleSelect(v)}
-                            className="h-4 w-4 accent-[#4520B8]"
-                          />
-                        ) : (
-                          <span className="text-slate-300">—</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-semibold text-slate-900">
-                        {v.patient_name || `Patient #${v.patient_id}`}
-                      </td>
-                      <td className="px-4 py-3 text-slate-700">
-                        {v.visit_date} • {v.visit_time}
-                      </td>
-                      <td className="px-4 py-3 text-slate-700">{v.nurse_name || "Unassigned"}</td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            size="sm"
-                            variant={v.priority === "CRITICAL" ? "primary" : "secondary"}
-                            disabled={prioBusyId !== null}
-                            onClick={async () => {
-                              const sess = getAdminSession();
-                              if (!sess || prioBusyId !== null) return;
-                              const nextPrio = v.priority === "CRITICAL" ? "NORMAL" : "CRITICAL";
-                              setPrioBusyId(v.id);
-                              try {
-                                const res = await fetch(`${API_URL}/visits/${v.id}/priority`, {
-                                  method: "PATCH",
-                                  headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
-                                  body: JSON.stringify({ priority: nextPrio }),
-                                });
-                                if (res.ok) {
-                                  const updated = await res.json();
-                                  setVisits((prev) => prev.map((x) => (x.id === v.id ? { ...x, priority: updated.priority } : x)));
-                                  setToast({ open: true, msg: `Visit #${v.id} set to ${updated.priority}`, tone: "success" });
-                                }
-                              } finally {
-                                setPrioBusyId(null);
-                              }
-                            }}
-                          >
-                            {v.priority === "CRITICAL" ? "CRITICAL" : "Normal"}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => setTimelineVisit(v)}
-                          >
-                            Timeline
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={async () => {
-                              const sess = getAdminSession();
-                              if (!sess) return;
-                              setHistoryVisit(v);
-                              const res = await fetch(`${API_URL}/admin/replacements`, {
-                                headers: { Authorization: `Bearer ${sess.token}` },
-                              });
-                              if (res.ok) {
-                                const d = await res.json();
-                                const items: AssignmentHistItem[] = [
-                                  ...(d.covered || []).map((x: Omit<AssignmentHistItem, "kind">) => ({ ...x, kind: "Covered" })),
-                                  ...(d.manually_reassigned || []).map((x: Omit<AssignmentHistItem, "kind">) => ({ ...x, kind: "Admin" })),
-                                ].filter((x) => x.visit_id === v.id);
-                                setHistoryByVisit((prev) => ({ ...prev, [v.id]: items }));
-                              }
-                            }}
-                          >
-                            History
-                          </Button>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <StatusChip status={v.status} />
-                        {v.status === "COMPLETED" && v.completed_at && (
-                          <span className="ml-2 text-xs text-slate-500">
-                            {new Date(v.completed_at).toLocaleDateString()}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            size="sm"
-                            variant={v.priority === "CRITICAL" ? "primary" : "secondary"}
-                            disabled={prioBusyId !== null}
-                            onClick={async () => {
-                              const sess = getAdminSession();
-                              if (!sess || prioBusyId !== null) return;
-                              const nextPrio = v.priority === "CRITICAL" ? "NORMAL" : "CRITICAL";
-                              setPrioBusyId(v.id);
-                              try {
-                                const res = await fetch(`${API_URL}/visits/${v.id}/priority`, {
-                                  method: "PATCH",
-                                  headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
-                                  body: JSON.stringify({ priority: nextPrio }),
-                                });
-                                if (res.ok) {
-                                  const updated = await res.json();
-                                  setVisits((prev) => prev.map((x) => (x.id === v.id ? { ...x, priority: updated.priority } : x)));
-                                  setToast({ open: true, msg: `Visit #${v.id} set to ${updated.priority}`, tone: "success" });
-                                }
-                              } finally {
-                                setPrioBusyId(null);
-                              }
-                            }}
-                          >
-                            {v.priority === "CRITICAL" ? "CRITICAL" : "Normal"}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => setTimelineVisit(v)}
-                          >
-                            Timeline
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={async () => {
-                              const sess = getAdminSession();
-                              if (!sess) return;
-                              setHistoryVisit(v);
-                              const res = await fetch(`${API_URL}/admin/replacements`, {
-                                headers: { Authorization: `Bearer ${sess.token}` },
-                              });
-                              if (res.ok) {
-                                const d = await res.json();
-                                const items: AssignmentHistItem[] = [
-                                  ...(d.covered || []).map((x: Omit<AssignmentHistItem, "kind">) => ({ ...x, kind: "Covered" })),
-                                  ...(d.manually_reassigned || []).map((x: Omit<AssignmentHistItem, "kind">) => ({ ...x, kind: "Admin" })),
-                                ].filter((x) => x.visit_id === v.id);
-                                setHistoryByVisit((prev) => ({ ...prev, [v.id]: items }));
-                              }
-                            }}
-                          >
-                            History
-                          </Button>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">
-                        {v.status === "COMPLETED" ? (
-                          <Button variant="secondary" size="sm" onClick={() => setReportVisitId(v.id)}>
-                            View Report
-                          </Button>
-                        ) : (
-                          <span className="text-slate-400">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : viewMode === "calendar" ? (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-7">
-              {weekDays.map((day) => {
-                const dayVisits = filtered.filter((v) => v.visit_date === day);
-                return (
-                  <div key={day} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                    <div className="mb-2 text-xs font-bold text-slate-600">{day}</div>
-                    {dayVisits.length === 0 ? (
-                      <div className="text-xs text-slate-400">No visits</div>
-                    ) : (
-                      <div className="space-y-2">
-                        {dayVisits.map((dv) => (
-                          <div key={dv.id} className="rounded-lg border border-slate-200 bg-white p-2 text-xs">
-                            <div className="font-semibold text-slate-900">{dv.patient_name}</div>
-                            <div className="text-slate-500">{dv.visit_time}</div>
-                            <div className="mt-1">
-                              <StatusChip status={dv.status} />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <p className="text-sm text-slate-600">
-                  Visits past scheduled end or finish without a submitted report.
-                </p>
-                <Button
-                  size="sm"
-                  disabled={overdueBusy}
-                  onClick={async () => {
-                    const sess = getAdminSession();
-                    if (!sess || overdueBusy) return;
-                    setOverdueBusy(true);
-                    try {
-                      const r = await fetch(`${API_URL}/admin/jobs/check-overdue-reports`, {
-                        method: "POST",
-                        headers: { Authorization: `Bearer ${sess.token}` },
-                      });
-                      if (r.ok) {
-                        const d = await r.json();
-                        setToast({
-                          open: true,
-                          msg: `Checked overdue reports: ${d.nurse_reminders} nurse reminder(s), ${d.admin_alerts} admin alert(s).`,
-                          tone: "success",
-                        });
-                      }
-                    } finally {
-                      setOverdueBusy(false);
-                    }
-                  }}
-                >
-                  {overdueBusy ? "Checking..." : "Send Overdue Reminders"}
-                </Button>
-              </div>
-              {visits
-                .filter((v) => v.status !== "COMPLETED" && v.status !== "CANCELLED" && v.visit_date <= new Date().toISOString().slice(0, 10))
-                .map((ov) => (
-                  <div key={ov.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-sm">
-                    <div>
-                      <div className="font-bold text-slate-900">
-                        Visit #{ov.id} · {ov.patient_name} ({ov.visit_date} {ov.visit_time})
-                      </div>
-                      <div className="text-xs text-slate-600">
-                        Nurse: {ov.nurse_name || "Unassigned"} · Status: {ov.status}
-                        {ov.finished_at ? ` · Finished ${new Date(ov.finished_at).toLocaleTimeString()}` : ""}
-                      </div>
-                    </div>
-                    <Button size="sm" variant="secondary" onClick={() => setTimelineVisit(ov)}>
-                      Timeline
-                    </Button>
-                  </div>
-                ))}
-            </div>
-          )}
-        </Card>
+      {notice && (
+        <div className="mb-4 rounded-2xl border border-[#ABEFC6] bg-[#ECFDF3] px-4 py-2.5 text-sm font-semibold text-[#18845B]">
+          {notice}
+        </div>
+      )}
+
+      {/* Date & Queue Tabs */}
+      <div className="mb-5 flex flex-wrap gap-2" role="tablist" aria-label="Visits schedule tabs">
+        {(
+          [
+            { key: "today", label: "Today", count: tc?.today ?? 0 },
+            { key: "tomorrow", label: "Tomorrow", count: tc?.tomorrow ?? 0 },
+            { key: "day_after", label: "Day after", count: tc?.day_after ?? 0 },
+            { key: "this_week", label: "This week", count: tc?.this_week ?? 0 },
+            { key: "later", label: "Later", count: tc?.later ?? 0 },
+            { key: "completed", label: "Completed", count: tc?.completed ?? 0 },
+            { key: "needs_attention", label: "Needs attention", count: tc?.needs_attention ?? 0 },
+            { key: "to_schedule", label: "To schedule", count: tc?.to_schedule ?? plans.length },
+          ] as Array<{ key: DayTabKey; label: string; count: number }>
+        ).map((t) => {
+          const active = dayTab === t.key;
+          const isSched = t.key === "to_schedule";
+          return (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                setDayTab(t.key);
+                setPage(1);
+              }}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                active
+                  ? "bg-[#4520B8] text-white shadow-xs"
+                  : isSched
+                    ? "border border-[#FDE68A] bg-[#FFF4E5] text-[#8A4B00]"
+                    : "border border-[#E4DFF5] bg-white text-[#17143A] hover:bg-[#F3EFFE]"
+              }`}
+            >
+              {t.label} <span className={active ? "text-white/90" : "opacity-80"}>{t.count}</span>
+            </button>
+          );
+        })}
       </div>
 
-      <Modal open={reportVisitId !== null} title={`Visit #${reportVisitId} Report`} onClose={() => setReportVisitId(null)}>
-        {reportVisitId !== null && (
-          <VisitReportCard visitId={reportVisitId} onClose={() => setReportVisitId(null)} />
-        )}
-      </Modal>
-
-      <Modal
-        open={timelineVisit !== null}
-        onClose={() => setTimelineVisit(null)}
-        title={timelineVisit ? `Visit #${timelineVisit.id} Timeline` : "Timeline"}
-      >
-        {timelineVisit ? (
-          <div className="space-y-2 text-sm text-slate-700">
-            <div><span className="font-semibold">Scheduled:</span> {timelineVisit.visit_date} at {timelineVisit.visit_time}</div>
-            <div><span className="font-semibold">Arrived:</span> {timelineVisit.arrived_at ? new Date(timelineVisit.arrived_at).toLocaleString() : "Not recorded"}</div>
-            <div><span className="font-semibold">Finished:</span> {timelineVisit.finished_at ? new Date(timelineVisit.finished_at).toLocaleString() : "Not recorded"}</div>
-            <div><span className="font-semibold">Actual Duration:</span> {timelineVisit.actual_duration_minutes !== null && timelineVisit.actual_duration_minutes !== undefined ? `${timelineVisit.actual_duration_minutes} min` : "—"}</div>
-            <div>
-              <span className="font-semibold">Arrive GPS:</span>{" "}
-              {timelineVisit.arrive_lat != null && timelineVisit.arrive_lng != null
-                ? `${timelineVisit.arrive_lat.toFixed(5)}, ${timelineVisit.arrive_lng.toFixed(5)}${timelineVisit.arrive_accuracy_m != null ? ` (±${Math.round(timelineVisit.arrive_accuracy_m)}m)` : ""}`
-                : timelineVisit.arrive_location_status === "unavailable"
-                ? "Unavailable (permission denied / GPS off)"
-                : "Not recorded"}
-            </div>
-            <div>
-              <span className="font-semibold">Distance from patient:</span>{" "}
-              {timelineVisit.arrive_distance_m != null ? `${Math.round(timelineVisit.arrive_distance_m)} m` : "—"}
-              {timelineVisit.arrive_distance_flagged ? (
-                <span className="ml-2 inline-block rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700">
-                  Flagged
-                </span>
-              ) : null}
-            </div>
-            <div>
-              <span className="font-semibold">Finish GPS:</span>{" "}
-              {timelineVisit.finish_lat != null && timelineVisit.finish_lng != null
-                ? `${timelineVisit.finish_lat.toFixed(5)}, ${timelineVisit.finish_lng.toFixed(5)}${timelineVisit.finish_accuracy_m != null ? ` (±${Math.round(timelineVisit.finish_accuracy_m)}m)` : ""}`
-                : timelineVisit.finish_location_status === "unavailable"
-                ? "Unavailable (permission denied / GPS off)"
-                : "Not recorded"}
-            </div>
-            <div><span className="font-semibold">Report / Completed:</span> {timelineVisit.completed_at ? new Date(timelineVisit.completed_at).toLocaleString() : "Pending"}</div>
-            <div><span className="font-semibold">Visit Total (fixed + approved extras):</span> ₹{timelineVisit.visit_total ?? 0}</div>
-          </div>
-        ) : null}
-      </Modal>
-
-      <Modal
-        open={historyVisit !== null}
-        onClose={() => setHistoryVisit(null)}
-        title={historyVisit ? `Assignment History · Visit #${historyVisit.id}` : "Assignment History"}
-      >
-        <div className="space-y-2 text-sm">
-          {historyVisit && (historyByVisit[historyVisit.id] || []).length === 0 ? (
-            <p className="text-slate-500">No cover or reassignment history recorded for this visit.</p>
-          ) : historyVisit ? (
-            (historyByVisit[historyVisit.id] || []).map((h) => (
-              <div key={h.id} className="rounded-lg border border-slate-200 p-3">
-                <div className="font-semibold text-slate-900">
-                  {h.kind}: {h.from_nurse ? nurses.find((n) => n.id === h.from_nurse)?.full_name || `Nurse #${h.from_nurse}` : "—"} → {h.to_nurse ? nurses.find((n) => n.id === h.to_nurse)?.full_name || `Nurse #${h.to_nurse}` : "—"}
+      {/* Pending Plans to Schedule (shown at top on Today or To schedule tab) */}
+      {(dayTab === "to_schedule" || dayTab === "today") && plans.length > 0 && (
+        <div className="mb-5 space-y-3">
+          {plans.map((pl) => (
+            <div
+              key={pl.id}
+              className="rounded-[20px] border border-[#FDBA74] bg-gradient-to-r from-[#FFF8F1] to-[#FFFDFB] p-5 shadow-xs"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#C2410C]">
+                    New plan to schedule
+                  </div>
+                  <h2 className="mt-0.5 text-lg font-extrabold text-[#17143A]">
+                    {pl.patient_short_name} · {pl.service_city}, {pl.service_area}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#667085]">
+                    Discharge summary #{pl.id} · Doctor&apos;s plan: {pl.visit_count} visits,{" "}
+                    {pl.visit_pattern}
+                  </p>
                 </div>
-                <div className="text-xs text-slate-500 mt-0.5">{h.reason} · {new Date(h.at).toLocaleString()}</div>
+                <StatusChip status="Waiting for admin" />
               </div>
-            ))
-          ) : null}
-        </div>
-      </Modal>
 
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {pl.proposed_schedule.slice(0, 10).map((s) => (
+                  <span
+                    key={s.visit_number}
+                    className="rounded-full bg-[#EAE4FF] px-3 py-1 text-[11px] font-bold text-[#3A1A9C]"
+                  >
+                    {s.visit_number} · {fmtChipDate(s.visit_date)}, {s.visit_time}
+                  </span>
+                ))}
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                <select
+                  aria-label={`Select nurse for Plan #${pl.id}`}
+                  value={selectedPlanNurse[pl.id] ?? ""}
+                  onChange={(e) =>
+                    setSelectedPlanNurse((prev) => ({
+                      ...prev,
+                      [pl.id]: e.target.value ? Number(e.target.value) : "",
+                    }))
+                  }
+                  className="rounded-xl border border-[#D9D2EE] bg-white px-3 py-2 text-xs font-bold text-[#17143A]"
+                >
+                  <option value="">Leave unassigned (Needs nurse)</option>
+                  {pl.matching_nurses.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      Nurse for all {pl.visit_count} visits: {n.display_name} (free, {n.distance_km} km)
+                    </option>
+                  ))}
+                </select>
+
+                <a
+                  href={`${API_URL}${pl.document_url}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#F3EFFE] px-3.5 py-2 text-xs font-bold text-[#4520B8] hover:bg-[#EAE4FF]"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  Review document
+                </a>
+
+                <Button variant="primary" size="sm" onClick={() => setConfirmPlan(pl)}>
+                  Schedule all {pl.visit_count} visits
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Day Summary Card */}
+      {dayTab !== "to_schedule" && summary && (
+        <Card className="mb-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-extrabold text-[#17143A]">
+              {dayTab === "today" ? `Today, ${fmtChipDate(summary.today_ist)}` : "Selected view summary"}
+            </h2>
+            <span className="text-xs font-semibold text-[#667085]">
+              {ds?.completed ?? 0} of {totalDay} visits completed
+            </span>
+          </div>
+
+          <div className="mt-2.5 flex h-2 w-full overflow-hidden rounded-full bg-[#EFEAFF]">
+            <div style={{ width: `${pctCompleted}%` }} className="bg-[#18845B]" />
+            <div style={{ width: `${pctOngoing}%` }} className="bg-[#6D42E8]" />
+            <div style={{ width: `${pctRemaining}%` }} className="bg-[#F59E0B]" />
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="rounded-2xl bg-[#FAF8FF] p-3.5">
+              <div className="text-xs font-semibold text-[#667085]">Total</div>
+              <div className="mt-1 text-2xl font-extrabold text-[#17143A]">{ds?.total ?? 0}</div>
+            </div>
+            <div className="rounded-2xl bg-[#ECFDF5] p-3.5">
+              <div className="text-xs font-semibold text-[#18845B]">Completed</div>
+              <div className="mt-1 text-2xl font-extrabold text-[#18845B]">{ds?.completed ?? 0}</div>
+            </div>
+            <div className="rounded-2xl bg-[#F3EFFE] p-3.5">
+              <div className="text-xs font-semibold text-[#4520B8]">Ongoing now</div>
+              <div className="mt-1 text-2xl font-extrabold text-[#4520B8]">{ds?.ongoing ?? 0}</div>
+            </div>
+            <div className="rounded-2xl bg-[#FFFBEB] p-3.5">
+              <div className="text-xs font-semibold text-[#8A4B00]">Remaining</div>
+              <div className="mt-1 text-2xl font-extrabold text-[#8A4B00]">{ds?.remaining ?? 0}</div>
+            </div>
+            <div className="rounded-2xl bg-[#FEF2F2] p-3.5">
+              <div className="text-xs font-semibold text-[#B42318]">Needs nurse</div>
+              <div className="mt-1 text-2xl font-extrabold text-[#B42318]">{ds?.needs_nurse ?? 0}</div>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {/* City Tabs + Filters */}
+      {dayTab !== "to_schedule" && summary && (
+        <>
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold text-[#667085]">Maharashtra · cities with visits</span>
+            <button
+              type="button"
+              onClick={() => setCityFilter("all")}
+              className={`rounded-full px-3 py-1 text-xs font-bold cursor-pointer ${
+                cityFilter === "all"
+                  ? "bg-[#4520B8] text-white"
+                  : "border border-[#E4DFF5] bg-white text-[#17143A]"
+              }`}
+            >
+              All {ds?.total ?? 0}
+            </button>
+            {Object.entries(summary.city_counts).map(([cName, cCount]) => (
+              <button
+                key={cName}
+                type="button"
+                onClick={() => setCityFilter(cName)}
+                className={`rounded-full px-3 py-1 text-xs font-bold cursor-pointer ${
+                  cityFilter === cName
+                    ? "bg-[#4520B8] text-white"
+                    : "border border-[#E4DFF5] bg-white text-[#17143A]"
+                }`}
+              >
+                {cName} {cCount}
+              </button>
+            ))}
+          </div>
+
+          <div className="mb-5 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
+            <select
+              aria-label="Filter by area"
+              value={areaFilter}
+              onChange={(e) => setAreaFilter(e.target.value)}
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold lg:col-span-2"
+            >
+              <option value="all">Area: All</option>
+              {allAreas.map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold lg:col-span-2"
+            >
+              <option value="all">Status: All</option>
+              <option value="Confirmed">Confirmed</option>
+              <option value="Pending patient acceptance">Pending patient acceptance</option>
+              <option value="Ongoing">Ongoing</option>
+              <option value="Visit done / report pending">Visit done / report pending</option>
+              <option value="Completed">Completed</option>
+              <option value="Needs nurse">Needs nurse</option>
+              <option value="Cancelled">Cancelled</option>
+            </select>
+
+            <select
+              aria-label="Filter by nurse"
+              value={nurseFilter}
+              onChange={(e) => setNurseFilter(e.target.value)}
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold lg:col-span-2"
+            >
+              <option value="all">Nurse: All</option>
+              {nurses.map((n) => (
+                <option key={n.id} value={String(n.id)}>
+                  {n.full_name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by plan"
+              value={planFilter}
+              onChange={(e) => setPlanFilter(e.target.value)}
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold lg:col-span-2"
+            >
+              <option value="all">Plan: All</option>
+              {Array.from(
+                new Set((summary.items || []).map((v) => v.plan_id).filter(Boolean)),
+              ).map((pid) => (
+                <option key={pid} value={String(pid)}>
+                  Plan #{pid}
+                </option>
+              ))}
+            </select>
+
+            <div className="relative sm:col-span-2 lg:col-span-4">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#667085]" />
+              <input
+                type="search"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="Search by patient or visit number"
+                aria-label="Search by patient or visit number"
+                className="w-full rounded-xl border border-[#E4DFF5] bg-white py-2 pl-9 pr-3 text-xs focus:border-[#4520B8] focus:outline-none"
+              />
+            </div>
+          </div>
+        </>
+      )}
+
+      {error && (
+        <div className="mb-5">
+          <ErrorState
+            message={error}
+            onRetry={() => {
+              const s = getAdminSession();
+              if (s) loadAll(s.token, false);
+            }}
+          />
+        </div>
+      )}
+
+      {loading ? (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <div className="space-y-4 lg:col-span-8">
+            <Skeleton className="h-56 rounded-[20px]" />
+            <Skeleton className="h-40 rounded-[20px]" />
+          </div>
+          <div className="space-y-4 lg:col-span-4">
+            <Skeleton className="h-48 rounded-[20px]" />
+            <Skeleton className="h-40 rounded-[20px]" />
+          </div>
+        </div>
+      ) : (
+        dayTab !== "to_schedule" && (
+          <div className="grid gap-6 lg:grid-cols-12">
+            {/* Left Collapsible City Groups */}
+            <div className="space-y-4 lg:col-span-8">
+              {groupedByCity.length === 0 ? (
+                <Card>
+                  <EmptyState
+                    icon={<Calendar className="h-7 w-7 text-[#4520B8]" />}
+                    title="No discharge visits in this view"
+                    description="Try another day tab or clear your filters."
+                  />
+                </Card>
+              ) : (
+                groupedByCity.map(([cName, cVisits]) => {
+                  const isCollapsed = !!collapsedCities[cName];
+                  const needsNurseCount = cVisits.filter((v) => v.display_status === "Needs nurse").length;
+                  return (
+                    <Card key={cName}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedCities((prev) => ({ ...prev, [cName]: !prev[cName] }))
+                        }
+                        className="flex w-full items-center justify-between text-left cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="h-2.5 w-2.5 rounded-full bg-[#4520B8]" />
+                          <span className="text-base font-extrabold text-[#17143A]">{cName}</span>
+                          <span className="text-xs font-medium text-[#667085]">
+                            {cVisits.length} visits{needsNurseCount > 0 ? ` · ${needsNurseCount} needs a nurse` : ""}
+                          </span>
+                        </div>
+                        {isCollapsed ? (
+                          <ChevronDown className="h-4 w-4 text-[#667085]" />
+                        ) : (
+                          <ChevronUp className="h-4 w-4 text-[#667085]" />
+                        )}
+                      </button>
+
+                      {!isCollapsed && (
+                        <div className="mt-3 divide-y divide-[#EFEAFF]">
+                          {cVisits.map((v) => (
+                            <div
+                              key={v.id}
+                              className="flex flex-wrap items-center justify-between gap-3 py-3"
+                            >
+                              <div className="flex min-w-0 items-center gap-4">
+                                <span className="w-16 shrink-0 text-xs font-bold text-[#17143A]">
+                                  {v.visit_time}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-sm font-bold text-[#17143A]">
+                                    {v.patient_short_name}
+                                  </div>
+                                  <div className="text-xs text-[#667085]">
+                                    {v.service_area || v.service_city}
+                                    {v.visit_number && v.visit_total
+                                      ? ` · Visit ${v.visit_number} of ${v.visit_total}`
+                                      : ""}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-3">
+                                <span
+                                  className={`text-xs font-semibold ${
+                                    v.nurse_short_name ? "text-[#17143A]" : "text-[#B42318]"
+                                  }`}
+                                >
+                                  {v.nurse_short_name || "Not assigned"}
+                                </span>
+                                <StatusChip status={v.display_status} />
+                                <Button
+                                  variant={v.display_status === "Needs nurse" ? "primary" : "secondary"}
+                                  size="sm"
+                                  onClick={() => {
+                                    setDetailVisit(v);
+                                    setAssignNurseId(v.nurse_id ? String(v.nurse_id) : "");
+                                  }}
+                                >
+                                  {v.display_status === "Needs nurse" ? "Assign" : "View"}
+                                </Button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Right Column: Coming days + Totals + Info box */}
+            <div className="space-y-4 lg:col-span-4">
+              <Card title="Coming days" subtitle="Visits planned in the next 7 days">
+                <div className="mt-2 flex h-36 items-end justify-between gap-2">
+                  {(summary?.coming_days || []).map((d, idx) => {
+                    const hPct = Math.max(8, Math.round((d.count / maxComing) * 100));
+                    return (
+                      <div key={d.date} className="flex flex-1 flex-col items-center gap-1">
+                        <span className="text-[11px] font-bold text-[#17143A]">{d.count}</span>
+                        <div className="flex h-24 w-full items-end justify-center">
+                          <div
+                            style={{ height: `${hPct}%` }}
+                            className={`w-6 rounded-t-lg transition-all ${
+                              idx === 0 ? "bg-[#4520B8]" : "bg-[#B7A1F7]"
+                            }`}
+                          />
+                        </div>
+                        <span className="text-[10px] font-medium text-[#667085]">{d.label}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Card>
+
+              <Card title="Totals">
+                <dl className="space-y-2.5 text-sm">
+                  <div className="flex items-center justify-between">
+                    <dt className="text-[#667085]">Today</dt>
+                    <dd className="font-extrabold text-[#17143A]">{summary?.totals.today ?? 0}</dd>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <dt className="text-[#667085]">Tomorrow</dt>
+                    <dd className="font-extrabold text-[#17143A]">{summary?.totals.tomorrow ?? 0}</dd>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <dt className="text-[#667085]">Later</dt>
+                    <dd className="font-extrabold text-[#17143A]">{summary?.totals.later ?? 0}</dd>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <dt className="text-[#667085]">Completed this month</dt>
+                    <dd className="font-extrabold text-[#18845B]">
+                      {summary?.totals.completed_month ?? 0}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <dt className="text-[#667085]">Not assigned (all days)</dt>
+                    <dd className="font-extrabold text-[#B42318]">
+                      {summary?.totals.not_assigned_all ?? 0}
+                    </dd>
+                  </div>
+                </dl>
+              </Card>
+
+              <div className="rounded-[20px] bg-[#F3EFFE] p-4 text-xs leading-relaxed text-[#3A1A9C]">
+                <div className="font-extrabold text-[#17143A]">Where visits come from</div>
+                <p className="mt-1">
+                  When a patient scans a discharge summary, it waits under <strong>To schedule</strong>.
+                  Pick a nurse and the visits from the doctor&apos;s plan are created here.
+                </p>
+              </div>
+            </div>
+          </div>
+        )
+      )}
+
+      {/* Confirm Schedule All N Visits */}
       <ConfirmDialog
-        open={confirmBulkAssignOpen}
-        title={`Assign ${selectedIds.length} visit(s) to selected nurse?`}
-        message="This bulk action will assign the selected nurse to all checked unassigned visits."
-        confirmLabel="Confirm Assignment"
-        loading={assignBusy}
-        onCancel={() => setConfirmBulkAssignOpen(false)}
-        onConfirm={async () => {
-          setConfirmBulkAssignOpen(false);
-          await handleBulkAssign();
-        }}
+        open={!!confirmPlan}
+        title={`Schedule all ${confirmPlan?.visit_count ?? 0} visits?`}
+        message={`This will create ${confirmPlan?.visit_count ?? 0} home visits in ${confirmPlan?.service_city}, ${confirmPlan?.service_area} and notify the patient and assigned nurse.`}
+        confirmLabel={busySchedule ? "Scheduling..." : "Schedule all visits"}
+        onCancel={() => setConfirmPlan(null)}
+        onConfirm={handleScheduleAllVisits}
       />
 
-      <Toast open={toast.open} tone={toast.tone} message={toast.msg} onClose={() => setToast((t) => ({ ...t, open: false }))} />
+      {/* Visit Detail & Nurse Assign Modal */}
+      <Modal
+        open={!!detailVisit}
+        onClose={() => setDetailVisit(null)}
+        title={`Visit #${detailVisit?.id ?? ""} · ${detailVisit?.patient_short_name ?? ""}`}
+      >
+        {detailVisit && (
+          <div className="space-y-4 text-sm">
+            <div className="rounded-2xl bg-[#FAF8FF] p-3.5 text-xs space-y-1">
+              <div>
+                <strong>Schedule:</strong> {detailVisit.visit_date} · {detailVisit.visit_time}
+              </div>
+              <div>
+                <strong>Location:</strong> {detailVisit.service_city}, {detailVisit.service_area}
+              </div>
+              {detailVisit.plan_id && (
+                <div>
+                  <strong>Discharge plan:</strong> Plan #{detailVisit.plan_id} (Visit{" "}
+                  {detailVisit.visit_number ?? "—"} of {detailVisit.visit_total ?? "—"})
+                </div>
+              )}
+              <div>
+                <strong>Status:</strong> {detailVisit.display_status}
+              </div>
+            </div>
+
+            <label className="block text-xs font-bold text-[#17143A]">
+              Assign / Reassign Nurse
+              <select
+                value={assignNurseId}
+                onChange={(e) => setAssignNurseId(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#D9D2EE] px-3 py-2 text-sm"
+              >
+                <option value="">Select a nurse</option>
+                {nurses.map((n) => (
+                  <option key={n.id} value={String(n.id)}>
+                    {n.full_name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setDetailVisit(null)}>
+                Close
+              </Button>
+              <Button
+                variant="primary"
+                onClick={handleAssignSingleVisit}
+                disabled={!assignNurseId || busyVisitAction}
+              >
+                <UserCheck className="h-4 w-4" />
+                {busyVisitAction ? "Saving..." : "Save nurse"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </AppShell>
   );
 }

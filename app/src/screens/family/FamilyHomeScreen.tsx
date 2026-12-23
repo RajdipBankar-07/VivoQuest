@@ -25,6 +25,7 @@ import {
 } from "lucide-react-native";
 import { FamilyHomeResponse, fetchFamilyHome } from "../../api";
 import { FamilyHeader } from "../../components/FamilyHeader";
+import { DischargeScanCard } from "../../components/patient/DischargeScanCard";
 import { ErrorState, LoadingState } from "../../components/States";
 import { theme } from "../../theme";
 import { formatFriendlyDate } from "../../utils/dateFormat";
@@ -205,6 +206,7 @@ export default function FamilyHomeScreen({
             <LoadingState count={4} />
           ) : data ? (
             <>
+              <DischargeScanCard token={token} patientId={data.patient_id} onUpdated={() => load("refresh")} />
               {/* PATIENT CARD */}
               <View style={styles.patientCard}>
                 <View style={styles.patientTopRow}>

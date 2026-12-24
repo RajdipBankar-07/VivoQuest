@@ -1187,6 +1187,7 @@ export function createPatientCareRequest(
     original_lang?: string;
     input_method?: CheckinInputMethod;
     terms_accepted?: boolean;
+    request_only?: boolean;
   }
 ): Promise<CareRequestItem> {
   return apiFetch("/patient/care-requests", token, {
@@ -2609,8 +2610,15 @@ export function startStaffCareJob(token: string, careRequestId: number): Promise
   return apiFetch(`/staff/care-requests/${careRequestId}/start`, token, { method: "POST" });
 }
 
-export function completeStaffCareJob(token: string, careRequestId: number): Promise<{ ok: boolean; stage: string }> {
-  return apiFetch(`/staff/care-requests/${careRequestId}/complete`, token, { method: "POST" });
+export function completeStaffCareJob(
+  token: string,
+  careRequestId: number,
+  payload?: { care_notes?: string; completion_photo_data_url?: string | null }
+): Promise<{ ok: boolean; stage: string }> {
+  return apiFetch(`/staff/care-requests/${careRequestId}/complete`, token, {
+    method: "POST",
+    body: JSON.stringify(payload || {}),
+  });
 }
 
 export function fetchOpenStaffRequests(token: string): Promise<StaffOpenRequest[]> {

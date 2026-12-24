@@ -597,6 +597,8 @@ class CareRequest(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    staff_care_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    completion_photo_data_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     service_area: Mapped[str] = mapped_column(String(64), default="Mumbai", nullable=False)
     matching_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     matching_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

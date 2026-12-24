@@ -379,8 +379,7 @@ export default function PatientExtraCareScreen({
     Boolean(careType) &&
     isDateValid &&
     durationValue >= 1 &&
-    cleanNote.length >= 10 &&
-    (!isFixedRate || (Boolean(quote) && termsAccepted));
+    cleanNote.length >= 10;
 
   async function openPayForRequest(req: CareRequestItem) {
     setPayModalReq(req);
@@ -472,19 +471,15 @@ export default function PatientExtraCareScreen({
         original_text: cleanNote,
         original_lang: detected,
         input_method: inputMethod,
-        terms_accepted: isFixedRate ? termsAccepted : false,
+        terms_accepted: false,
+        request_only: true,
       });
       setRequests((prev) => [created, ...prev]);
       setNote("");
       setInputMethod("TYPED");
       setTermsAccepted(false);
-      if (created.status === "awaiting_payment") {
-        setViewMode("requests");
-        await openPayForRequest(created);
-      } else {
-        setSuccess("Request sent. We will send you the price shortly.");
-        setViewMode("requests");
-      }
+      setSuccess("Request sent. VivoQuest will message you on WhatsApp with the rate and payment details.");
+      setViewMode("requests");
     } catch (e: unknown) {
       console.warn("[ExtraCare] Failed to submit request:", e);
       setSubmitError(e instanceof Error ? e.message : "We could not send your request right now.");
@@ -1337,78 +1332,21 @@ export default function PatientExtraCareScreen({
                 ) : null}
               </View>
 
-              {/* Live Quote + Terms (for Nursing / Non-nursing) or Notice box (for Not sure) */}
-              {isFixedRate ? (
-                <>
-                  <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 8, borderWidth: 1.5, borderColor: "#D9CEFF" }}>
-                    <Text style={{ fontSize: 11.5, fontWeight: "800", color: "#5B33D6", letterSpacing: 0.6 }}>
-                      ESTIMATED TOTAL
-                    </Text>
-                    {quoteLoading ? (
-                      <ActivityIndicator color="#5B33D6" />
-                    ) : quoteError ? (
-                      <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#B3261E" }}>{quoteError}</Text>
-                    ) : quote ? (
-                      <>
-                        <Text style={{ fontSize: 28, fontWeight: "800", color: "#3F1FA8" }}>
-                          {formatInr(quote.total_paise / 100)}
-                        </Text>
-                        <Text style={{ fontSize: 13, color: "#5B5478" }}>
-                          {quote.day_hours} day hr(s) · {quote.night_hours} night hr(s) · {quote.total_hours} hr(s) total
-                        </Text>
-                      </>
-                    ) : null}
-                  </View>
-
-                  {quote ? (
-                    <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 10 }}>
-                      <Text style={{ fontSize: 14.5, fontWeight: "800", color: "#1E1540" }}>
-                        Terms &amp; Cancellation Policy (v{quote.terms_version})
-                      </Text>
-                      <Text style={{ fontSize: 12.5, color: "#5B5478", lineHeight: 18 }}>
-                        {quote.terms_text}
-                      </Text>
-                      <TouchableOpacity
-                        onPress={() => setTermsAccepted((v) => !v)}
-                        style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingTop: 4 }}
-                      >
-                        <View
-                          style={{
-                            width: 24,
-                            height: 24,
-                            borderRadius: 6,
-                            borderWidth: 1.8,
-                            borderColor: termsAccepted ? "#5B33D6" : "#9CA3AF",
-                            backgroundColor: termsAccepted ? "#5B33D6" : "#FFFFFF",
-                            alignItems: "center",
-                            justifyContent: "center",
-                          }}
-                        >
-                          {termsAccepted ? <Check size={15} color="#FFFFFF" /> : null}
-                        </View>
-                        <Text style={{ flex: 1, fontSize: 13.5, fontWeight: "700", color: "#1E1540" }}>
-                          I accept the terms and cancellation policy
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  ) : null}
-                </>
-              ) : (
-                <View
-                  style={{
-                    backgroundColor: "#FEF3C7",
-                    borderRadius: 14,
-                    padding: 14,
-                  }}
-                >
-                  <Text style={{ fontSize: 13.5, fontWeight: "600", color: "#78350F", lineHeight: 19 }}>
-                    Tell us how many hours or days of care you need. After you send the request, we will send you the price based on that. Care starts only if you agree.
-                  </Text>
-                </View>
-              )}
+              <View
+                style={{
+                  backgroundColor: "#F3EFFE",
+                  borderRadius: 16,
+                  padding: 14,
+                }}
+              >
+                <Text style={{ fontSize: 13.5, fontWeight: "600", color: "#3A1A9C", lineHeight: 19 }}>
+                  After you send this request, VivoQuest will message you on WhatsApp with the rate and
+                  payment scanner. Once payment is confirmed, we will assign your care provider.
+                </Text>
+              </View>
 
               <TouchableOpacity
-                accessibilityLabel={isFixedRate ? "Continue to Pay" : "Send request"}
+                accessibilityLabel="Send request"
                 disabled={submitting || !isFormValid}
                 onPress={handleSubmit}
                 style={{
@@ -1424,7 +1362,7 @@ export default function PatientExtraCareScreen({
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
                   <Text style={{ fontSize: 16, fontWeight: "700", color: "#FFFFFF" }}>
-                    {isFixedRate ? "Continue to Pay" : "Send request"}
+                    Send request
                   </Text>
                 )}
               </TouchableOpacity>

@@ -92,12 +92,6 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
       items: [
         { label: "Overview", href: "/admin", icon: <Home className="h-4 w-4 shrink-0" /> },
         {
-          label: "Support Queue",
-          href: "/admin/support-requests",
-          badgeKey: "support_queue",
-          icon: <AlertTriangle className="h-4 w-4 shrink-0" />,
-        },
-        {
           label: "Extra care requests",
           href: "/admin/care-requests",
           badgeKey: "extra_care_requests",
@@ -118,12 +112,6 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
         { label: "Patients", href: "/admin/patients", icon: <Users className="h-4 w-4 shrink-0" /> },
         { label: "Visits & Assignment", href: "/admin/visits", icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
         { label: "Nurses", href: "/admin/nurses", icon: <UserCheck className="h-4 w-4 shrink-0" /> },
-        {
-          label: "Patient Support",
-          href: "/admin/support",
-          badgeKey: "patient_support",
-          icon: <MessageSquare className="h-4 w-4 shrink-0" />,
-        },
       ],
     },
     {
@@ -159,6 +147,17 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
         },
         { label: "Early Access", href: "/admin/early-access", icon: <Users className="h-4 w-4 shrink-0" /> },
         { label: "Settings", href: "/admin/settings", icon: <Settings className="h-4 w-4 shrink-0" /> },
+      ],
+    },
+    {
+      group: "SUPPORT",
+      items: [
+        {
+          label: "Support Queue",
+          href: "/admin/support-requests",
+          badgeKey: "support_queue",
+          icon: <MessageSquare className="h-4 w-4 shrink-0" />,
+        },
       ],
     },
   ],

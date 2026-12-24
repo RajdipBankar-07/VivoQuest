@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Image,
   Modal,
   RefreshControl,
   ScrollView,
@@ -10,7 +11,8 @@ import {
   View,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { ArrowLeft, Briefcase, Calendar, Clock, MapPin, Phone, WifiOff } from "lucide-react-native";
+import * as ImagePicker from "expo-image-picker";
+import { ArrowLeft, Briefcase, Calendar, Camera, Clock, MapPin, Phone, WifiOff } from "lucide-react-native";
 import {
   acceptStaffCareJob,
   completeStaffCareJob,
@@ -76,6 +78,9 @@ export default function StaffRequestsScreen({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [declineTarget, setDeclineTarget] = useState<StaffCareJob | null>(null);
   const [declineReason, setDeclineReason] = useState("");
+  const [completeTarget, setCompleteTarget] = useState<StaffCareJob | null>(null);
+  const [careNotes, setCareNotes] = useState("");
+  const [completionPhotoDataUrl, setCompletionPhotoDataUrl] = useState<string | null>(null);
   const { isOnline } = useNurseConnectivity(token);
 
   const loadJobs = useCallback(
@@ -177,16 +182,58 @@ export default function StaffRequestsScreen({
     }
   }
 
-  async function handleStartOrComplete(job: StaffCareJob, mode: "start" | "complete") {
+  async function handleStartJob(job: StaffCareJob) {
     if (!isOnline || busyId !== null) return;
     setBusyId(job.care_request_id);
     setErrorMsg("");
     try {
-      if (mode === "start") await startStaffCareJob(token, job.care_request_id);
-      else await completeStaffCareJob(token, job.care_request_id);
+      await startStaffCareJob(token, job.care_request_id);
       await loadJobs(false, tab);
     } catch (e: unknown) {
-      setErrorMsg(e instanceof Error ? e.message : "Action failed");
+      setErrorMsg(e instanceof Error ? e.message : "Could not mark arrival");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function pickCompletionPhoto() {
+    setErrorMsg("");
+    try {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        setErrorMsg("Camera permission is required for completion photo.");
+        return;
+      }
+      const res = await ImagePicker.launchCameraAsync({
+        mediaTypes: ["images"],
+        quality: 0.6,
+        base64: true,
+      });
+      if (res.canceled || !res.assets?.length) return;
+      const asset = res.assets[0];
+      if (asset.base64) {
+        setCompletionPhotoDataUrl(`data:${asset.mimeType || "image/jpeg"};base64,${asset.base64}`);
+      }
+    } catch (e: unknown) {
+      setErrorMsg(e instanceof Error ? e.message : "Could not capture photo.");
+    }
+  }
+
+  async function handleConfirmComplete() {
+    if (!completeTarget || !isOnline || busyId !== null) return;
+    setBusyId(completeTarget.care_request_id);
+    setErrorMsg("");
+    try {
+      await completeStaffCareJob(token, completeTarget.care_request_id, {
+        care_notes: careNotes.trim(),
+        completion_photo_data_url: completionPhotoDataUrl,
+      });
+      setCompleteTarget(null);
+      setCareNotes("");
+      setCompletionPhotoDataUrl(null);
+      await loadJobs(false, tab);
+    } catch (e: unknown) {
+      setErrorMsg(e instanceof Error ? e.message : "Could not complete visit");
     } finally {
       setBusyId(null);
     }
@@ -448,7 +495,7 @@ export default function StaffRequestsScreen({
                     {job.stage === "accepted" ? (
                       <TouchableOpacity
                         disabled={!isOnline || isBusy}
-                        onPress={() => handleStartOrComplete(job, "start")}
+                        onPress={() => handleStartJob(job)}
                         style={{
                           flex: 1,
                           borderRadius: 12,
@@ -458,13 +505,17 @@ export default function StaffRequestsScreen({
                         }}
                       >
                         <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>
-                          On the way
+                          Arrived at home
                         </Text>
                       </TouchableOpacity>
                     ) : (
                       <TouchableOpacity
                         disabled={!isOnline || isBusy}
-                        onPress={() => handleStartOrComplete(job, "complete")}
+                        onPress={() => {
+                          setCompleteTarget(job);
+                          setCareNotes("");
+                          setCompletionPhotoDataUrl(null);
+                        }}
                         style={{
                           flex: 1,
                           borderRadius: 12,
@@ -474,7 +525,7 @@ export default function StaffRequestsScreen({
                         }}
                       >
                         <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>
-                          Mark completed
+                          Complete visit (notes &amp; photo)
                         </Text>
                       </TouchableOpacity>
                     )}
@@ -485,6 +536,98 @@ export default function StaffRequestsScreen({
           })
         )}
       </ScrollView>
+
+      {/* Complete Visit (Care notes + Photo) modal */}
+      <Modal
+        visible={!!completeTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCompleteTarget(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(23,20,58,0.45)",
+            justifyContent: "center",
+            padding: 20,
+          }}
+        >
+          <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 18, gap: 12 }}>
+            <Text style={{ fontSize: 16, fontWeight: "800", color: "#17143A" }}>
+              Complete visit #{completeTarget?.care_request_id}
+            </Text>
+            <Text style={{ fontSize: 13, color: "#667085" }}>
+              Record care details and take a completion photo before finishing.
+            </Text>
+            <TextInput
+              value={careNotes}
+              onChangeText={setCareNotes}
+              placeholder="Care notes (tasks completed, patient status)"
+              multiline
+              style={{
+                borderWidth: 1,
+                borderColor: "#D9D2EE",
+                borderRadius: 12,
+                padding: 12,
+                minHeight: 80,
+                fontSize: 14,
+                color: "#17143A",
+              }}
+            />
+            <TouchableOpacity
+              onPress={pickCompletionPhoto}
+              style={{
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: "#4520B8",
+                paddingVertical: 10,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 8,
+              }}
+            >
+              <Camera size={16} color="#4520B8" />
+              <Text style={{ fontWeight: "700", color: "#4520B8" }}>
+                {completionPhotoDataUrl ? "Retake completion photo" : "Take completion photo"}
+              </Text>
+            </TouchableOpacity>
+            {completionPhotoDataUrl ? (
+              <Image
+                source={{ uri: completionPhotoDataUrl }}
+                style={{ width: "100%", height: 140, borderRadius: 12 }}
+              />
+            ) : null}
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              <TouchableOpacity
+                onPress={() => setCompleteTarget(null)}
+                style={{
+                  flex: 1,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: "#D9D2EE",
+                  paddingVertical: 11,
+                  alignItems: "center",
+                }}
+              >
+                <Text style={{ fontWeight: "700", color: "#17143A" }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleConfirmComplete}
+                style={{
+                  flex: 1,
+                  borderRadius: 12,
+                  backgroundColor: "#18845B",
+                  paddingVertical: 11,
+                  alignItems: "center",
+                }}
+              >
+                <Text style={{ fontWeight: "700", color: "#FFFFFF" }}>Confirm Complete</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Decline reason modal */}
       <Modal

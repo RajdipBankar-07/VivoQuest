@@ -390,6 +390,8 @@ def _ensure_patient_columns() -> None:
         ("care_requests", "accepted_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMPTZ"),
         ("care_requests", "started_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ"),
         ("care_requests", "completed_at", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ"),
+        ("care_requests", "staff_care_notes", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS staff_care_notes TEXT NOT NULL DEFAULT ''"),
+        ("care_requests", "completion_photo_data_url", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS completion_photo_data_url TEXT"),
         ("care_requests", "service_area", "ALTER TABLE care_requests ADD COLUMN IF NOT EXISTS service_area VARCHAR(64) NOT NULL DEFAULT 'Mumbai'"),
         ("extra_care_matching_configs", "staff_response_timeout_minutes", "ALTER TABLE extra_care_matching_configs ADD COLUMN IF NOT EXISTS staff_response_timeout_minutes INTEGER NOT NULL DEFAULT 30"),
         ("extra_care_matching_configs", "max_hours_per_request", "ALTER TABLE extra_care_matching_configs ADD COLUMN IF NOT EXISTS max_hours_per_request INTEGER NOT NULL DEFAULT 24"),
@@ -425,6 +427,8 @@ def _ensure_patient_columns() -> None:
         "CREATE INDEX IF NOT EXISTS ix_visits_plan_id ON visits (plan_id)",
         "CREATE INDEX IF NOT EXISTS ix_visits_status ON visits (status)",
         "CREATE INDEX IF NOT EXISTS ix_visits_nurse_id ON visits (nurse_id)",
+        "DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='extra_care_matching_configs' AND column_name='offer_expiry_minutes') THEN ALTER TABLE extra_care_matching_configs ALTER COLUMN offer_expiry_minutes SET DEFAULT 30; ALTER TABLE extra_care_matching_configs ALTER COLUMN offer_expiry_minutes DROP NOT NULL; END IF; END $$;",
+        "DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='extra_care_matching_configs' AND column_name='max_offers_per_request') THEN ALTER TABLE extra_care_matching_configs ALTER COLUMN max_offers_per_request SET DEFAULT 10; ALTER TABLE extra_care_matching_configs ALTER COLUMN max_offers_per_request DROP NOT NULL; END IF; END $$;",
         "CREATE INDEX IF NOT EXISTS ix_audit_log_created_at ON audit_log (created_at)",
         "CREATE INDEX IF NOT EXISTS ix_visits_nurse_status_date ON visits (nurse_id, status, visit_date)",
     ]
@@ -11890,6 +11894,7 @@ class CareRequestCreate(BaseModel):
     original_lang: str = "en"
     input_method: Literal["TYPED", "VOICE"] = "TYPED"
     terms_accepted: bool = False
+    request_only: bool = False
 
 
 class AdminOfferPriceRequest(BaseModel):
@@ -12179,6 +12184,8 @@ def _serialize_care_request(db: Session, row: CareRequest, *, include_price: boo
         "accepted_at": row.accepted_at.isoformat() if getattr(row, "accepted_at", None) else None,
         "started_at": row.started_at.isoformat() if getattr(row, "started_at", None) else None,
         "completed_at": row.completed_at.isoformat() if getattr(row, "completed_at", None) else None,
+        "staff_care_notes": getattr(row, "staff_care_notes", "") or "",
+        "completion_photo_data_url": getattr(row, "completion_photo_data_url", None),
         "matching_started_at": row.matching_started_at.isoformat() if getattr(row, "matching_started_at", None) else None,
         "matching_deadline_at": row.matching_deadline_at.isoformat() if getattr(row, "matching_deadline_at", None) else None,
         "admin_message": row.admin_message,
@@ -12701,7 +12708,7 @@ def create_care_request(
 
     gender_pref = "" if body.care_type == "CHECKUP_VISIT" else (body.gender_preference or "")
 
-    if body.staff_type in ("nursing", "non_nursing"):
+    if body.staff_type in ("nursing", "non_nursing") and not body.request_only:
         if not body.terms_accepted:
             raise HTTPException(
                 status_code=422,
@@ -20312,13 +20319,19 @@ def staff_start_care_request(
     return {"ok": True, "care_request_id": cr.id, "stage": "in_progress"}
 
 
+class StaffCompleteCareJobBody(BaseModel):
+    care_notes: str = Field(default="", max_length=2000)
+    completion_photo_data_url: str | None = None
+
+
 @app.post("/staff/care-requests/{request_id}/complete")
 def staff_complete_care_request(
     request_id: int,
+    body: StaffCompleteCareJobBody | None = None,
     user: User = Depends(require_roles("nurse")),
     db: Session = Depends(get_db),
 ):
-    """Assigned staff completes care job -> notifies patient & family safely."""
+    """Assigned staff completes care job with notes & optional completion photo -> notifies patient & family safely."""
     cr = db.query(CareRequest).filter(CareRequest.id == request_id).first()
     if not cr:
         raise HTTPException(status_code=404, detail="Care request not found")
@@ -20330,6 +20343,11 @@ def staff_complete_care_request(
     now = datetime.now(timezone.utc)
     cr.status = "completed"
     cr.completed_at = now
+    if body:
+        if body.care_notes.strip():
+            cr.staff_care_notes = body.care_notes.strip()
+        if body.completion_photo_data_url and body.completion_photo_data_url.startswith("data:image/"):
+            cr.completion_photo_data_url = body.completion_photo_data_url[:3_000_000]
     cr.updated_at = now
     try:
         vids = json.loads(cr.confirmed_visit_ids_json or "[]")
@@ -20482,11 +20500,19 @@ def admin_list_extra_care_matching_requests(
             .order_by(ExtraCarePayment.id.desc())
             .first()
         )
+        pat_row = db.query(Patient).filter(Patient.id == cr.patient_id).first()
+        pat_u_row = (
+            db.query(User).filter(User.id == pat_row.patient_user_id).first()
+            if (pat_row and pat_row.patient_user_id)
+            else None
+        )
+        pat_phone = (pat_u_row.phone if (pat_u_row and pat_u_row.phone) else (pat_row.emergency_contact_phone if pat_row else "")) or ""
         items.append(
             {
                 **base,
                 "stage": st,
                 "patient_short_name": pat_short,
+                "patient_phone": pat_phone,
                 "service_area": cr_area,
                 "starts_in_hours": starts_in_hours,
                 "is_urgent": is_urgent,
@@ -20522,6 +20548,80 @@ def admin_list_extra_care_matching_requests(
         "staff_response_timeout_minutes": int(getattr(cfg, "staff_response_timeout_minutes", 30) or 30),
         "service_areas": get_configured_service_areas(cfg),
     }
+
+
+class AdminConfirmPaymentBody(BaseModel):
+    amount_inr: float | None = Field(default=None, ge=0, le=500000)
+
+
+@app.post("/admin/extra-care-requests/{request_id}/confirm-payment")
+def admin_confirm_extra_care_payment(
+    request_id: int,
+    body: AdminConfirmPaymentBody | None = None,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: confirm WhatsApp/manual payment and move request to 'paid' ready for nurse assignment."""
+    cr = db.query(CareRequest).filter(CareRequest.id == request_id).with_for_update().first()
+    if not cr:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    stage = map_care_request_stage(db, cr)
+    if stage in ("completed", "cancelled", "refunded"):
+        raise HTTPException(status_code=400, detail=f"Cannot confirm payment from stage {stage}")
+    now = datetime.now(timezone.utc)
+    if body and body.amount_inr is not None:
+        paise = int(round(body.amount_inr * 100))
+        cr.price_total_paise = paise
+        cr.price_total = paise // 100
+    cr.payment_status = "paid"
+    if stage in ("requested", "quote_sent", "awaiting_payment"):
+        cr.status = "paid"
+    cr.updated_at = now
+    notify_patient_and_family_safe(
+        db,
+        cr.patient_id,
+        f"Payment confirmed for Extra Care request #{cr.id}. We are assigning your care provider now.",
+        "VivoQuest",
+        "Payment confirmed. We are assigning your care provider.",
+        cr.id,
+    )
+    log_audit(
+        db,
+        action="extra_care_payment_confirmed_by_admin",
+        user_id=admin.id,
+        resource=f"care_request:{cr.id}",
+        details=f"price_total_paise={cr.price_total_paise}",
+    )
+    db.commit()
+    return _serialize_care_request(db, cr, include_price=True)
+
+
+@app.delete("/admin/extra-care-requests/{request_id}")
+def admin_delete_extra_care_request(
+    request_id: int,
+    admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: delete an uncompleted extra care request."""
+    cr = db.query(CareRequest).filter(CareRequest.id == request_id).with_for_update().first()
+    if not cr:
+        raise HTTPException(status_code=404, detail="Care request not found")
+    stage = map_care_request_stage(db, cr)
+    if stage == "completed":
+        raise HTTPException(status_code=400, detail="Completed requests cannot be deleted")
+    db.query(StaffOffer).filter(StaffOffer.care_request_id == cr.id).delete(synchronize_session=False)
+    db.query(ExtraCarePayment).filter(ExtraCarePayment.care_request_id == cr.id).delete(synchronize_session=False)
+    db.query(Visit).filter(Visit.care_request_id == cr.id).update({"care_request_id": None}, synchronize_session=False)
+    db.delete(cr)
+    log_audit(
+        db,
+        action="extra_care_request_deleted",
+        user_id=admin.id,
+        resource=f"care_request:{request_id}",
+        details=f"stage={stage}",
+    )
+    db.commit()
+    return {"ok": True, "deleted_id": request_id}
 
 
 @app.get("/admin/extra-care-requests/{request_id}/matching-staff")

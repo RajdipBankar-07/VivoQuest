@@ -135,6 +135,11 @@ export default function AdminCoversPage() {
         eyebrow="MONITOR"
         title="Cover requests"
         subtitle="Visits needing nurse cover and accepted single-visit covers"
+        action={
+          <Button variant="secondary" onClick={() => router.push("/admin/visits?day_tab=needs_attention")}>
+            Open Discharge Visits
+          </Button>
+        }
       />
       <div className="space-y-6">
         <Card title="Visits Needing Cover or Nurse">

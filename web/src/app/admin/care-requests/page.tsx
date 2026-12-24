@@ -1,251 +1,546 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, IndianRupee, Languages, UserPlus, XCircle } from "lucide-react";
+import { Download, MessageCircle, Search, Settings, ShieldAlert, Trash2, UserCheck, Users } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import {
-  Badge,
   Button,
   Card,
   EmptyState,
-  Input,
+  ErrorState,
   Modal,
   PageHeader,
-  Select,
   Skeleton,
-  Textarea,
-  Toast,
+  StatusChip,
 } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
+import { csvSafeCell, formatInr } from "@/lib/formatters";
 
-interface CareRequestRow {
+interface ExtraCareItem {
   id: number;
   patient_id: number;
   patient_name: string;
+  patient_short_name: string;
+  patient_phone?: string;
+  staff_type: string;
   care_type: string;
+  gender_preference: string;
+  service_area: string;
   start_date: string;
+  start_time: string;
   duration_text: string;
-  duration_value?: number;
-  duration_unit?: string;
-  hours_per_day?: number | null;
+  duration_value: number;
+  duration_unit: string;
   note: string;
-  original_text?: string;
-  original_lang?: string;
-  translated_en?: string | null;
-  translation_status?: string;
-  input_method?: string;
   status: string;
-  payment_status?: string;
-  staff_type?: string;
-  gender_preference?: string;
-  start_time?: string;
-  price_total?: number | null;
-  price_total_paise?: number | null;
-  price_per_day?: number | null;
-  assigned_nurse_id?: number | null;
-  assigned_nurse_name?: string | null;
-  admin_message?: string | null;
-  decline_reason?: string | null;
-  created_at?: string | null;
+  stage: string;
+  payment_status: string;
+  patient_price_paise: number;
+  platform_fee_percent: number | null;
+  staff_amount_paise: number;
+  matched_staff_name: string | null;
+  assigned_nurse_id: number | null;
+  assignment_expires_at: string | null;
+  accepted_at?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  staff_care_notes?: string;
+  completion_photo_data_url?: string | null;
+  starts_in_hours: number | null;
+  is_urgent: boolean;
+  notified_count: number;
 }
 
-const CARE_TYPE_LABELS: Record<string, string> = {
-  CHECKUP_VISIT: "Checkup visit",
-  FEW_HOURS: "Stay a few hours",
-  FULL_DAY: "Full day care",
-  BED_CARE: "Bed care",
-  OTHER: "Other",
-};
-
-function getStatusTone(status: string): { label: string; tone: "neutral" | "info" | "warning" | "success" | "danger" } {
-  switch (status) {
-    case "sent":
-    case "REQUESTED":
-      return { label: "Sent", tone: "info" };
-    case "admin_reviewing":
-      return { label: "Reviewing", tone: "info" };
-    case "price_offered":
-      return { label: "Price offered", tone: "warning" };
-    case "awaiting_payment":
-      return { label: "Awaiting payment", tone: "warning" };
-    case "paid":
-      return { label: "Paid · Assign provider", tone: "success" };
-    case "patient_agreed":
-      return { label: "Patient agreed · Assign nurse", tone: "success" };
-    case "confirmed":
-    case "ASSIGNED":
-      return { label: "Confirmed", tone: "success" };
-    case "patient_declined":
-      return { label: "Patient declined", tone: "danger" };
-    case "admin_declined":
-    case "NOT_AVAILABLE":
-      return { label: "Declined", tone: "danger" };
-    case "cancelled":
-    case "CANCELLED":
-      return { label: "Cancelled", tone: "neutral" };
-    case "expired":
-      return { label: "Expired", tone: "neutral" };
-    default:
-      return { label: status, tone: "neutral" };
-  }
+interface MatchingStaffRow {
+  id: number;
+  display_name: string;
+  staff_type: string;
+  gender: string;
+  distance_km: number | null;
+  free_window: string;
+  is_free_now: boolean;
 }
 
-export default function AdminCareRequestsPage() {
+interface TabCounts {
+  requested: number;
+  quote_sent: number;
+  awaiting_payment: number;
+  paid: number;
+  assigned: number;
+  in_progress: number;
+  completed: number;
+  cancelled_refunded: number;
+}
+
+const TABS: Array<{ key: keyof TabCounts; label: string }> = [
+  { key: "requested", label: "New" },
+  { key: "quote_sent", label: "Quote sent" },
+  { key: "awaiting_payment", label: "Awaiting payment" },
+  { key: "paid", label: "Paid, assign" },
+  { key: "assigned", label: "Assigned" },
+  { key: "in_progress", label: "In progress" },
+  { key: "completed", label: "Completed" },
+  { key: "cancelled_refunded", label: "Cancelled and refunded" },
+];
+
+const PROGRESS_STEPS = ["Requested", "Quote sent", "Paid", "Assigned", "Started", "Done"];
+
+function stepIndexForStage(stage: string): number {
+  if (stage === "requested") return 0;
+  if (stage === "quote_sent" || stage === "awaiting_payment") return 1;
+  if (stage === "paid" || stage === "unmatched") return 2;
+  if (stage === "assigned" || stage === "accepted") return 3;
+  if (stage === "in_progress") return 4;
+  if (stage === "completed") return 5;
+  return 0;
+}
+
+function careLabel(careType: string): string {
+  const k = (careType || "").toUpperCase();
+  if (k === "FEW_HOURS") return "Stay a few hours";
+  if (k === "FULL_DAY") return "Full day care";
+  if (k === "BED_CARE") return "Bed care";
+  if (k === "CHECKUP_VISIT") return "Checkup visit";
+  return careType || "Extra care";
+}
+
+function genderLabel(g: string): string {
+  const low = (g || "").toLowerCase();
+  if (low === "male") return "Male preferred";
+  if (low === "female") return "Female preferred";
+  return "Any";
+}
+
+function stageTone(stage: string): "success" | "warning" | "danger" | "purple" | "neutral" {
+  if (stage === "completed" || stage === "accepted" || stage === "paid") return "success";
+  if (stage === "awaiting_payment" || stage === "assigned" || stage === "in_progress") return "warning";
+  if (stage === "cancelled" || stage === "refunded" || stage === "unmatched") return "danger";
+  return "purple";
+}
+
+function initials(name: string): string {
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() || "")
+      .join("") || "ST"
+  );
+}
+
+export default function AdminExtraCareRequestsPage() {
   const router = useRouter();
   const [userName, setUserName] = useState("VivoQuest Admin");
-  const [requests, setRequests] = useState<CareRequestRow[]>([]);
-  const [nurses, setNurses] = useState<{ id: number; full_name: string }[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [showOriginalMap, setShowOriginalMap] = useState<Record<number, boolean>>({});
-
-  // Offer price modal
-  const [priceTarget, setPriceTarget] = useState<CareRequestRow | null>(null);
-  const [priceTotal, setPriceTotal] = useState("");
-  const [pricePerDay, setPricePerDay] = useState("");
-  const [priceMessage, setPriceMessage] = useState("");
-
-  // Decline modal
-  const [declineTarget, setDeclineTarget] = useState<CareRequestRow | null>(null);
-  const [declineReason, setDeclineReason] = useState("");
-
-  // Assign nurse modal (only after patient_agreed)
-  const [assignTarget, setAssignTarget] = useState<CareRequestRow | null>(null);
-  const [assignNurseId, setAssignNurseId] = useState("");
-  const [assignMessage, setAssignMessage] = useState("");
-
-  const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
-    open: false,
-    msg: "",
-    tone: "success",
+  const [items, setItems] = useState<ExtraCareItem[]>([]);
+  const [counts, setCounts] = useState<TabCounts>({
+    requested: 0,
+    quote_sent: 0,
+    awaiting_payment: 0,
+    paid: 0,
+    assigned: 0,
+    in_progress: 0,
+    completed: 0,
+    cancelled_refunded: 0,
   });
+  const [activeTab, setActiveTab] = useState<keyof TabCounts>("requested");
+  const [careType, setCareType] = useState("all");
+  const [gender, setGender] = useState("all");
+  const [dateFilter, setDateFilter] = useState("all");
+  const [areaFilter, setAreaFilter] = useState("all");
+  const [serviceAreas, setServiceAreas] = useState<string[]>(["Mumbai"]);
+  const [searchText, setSearchText] = useState("");
+  const [timeoutMins, setTimeoutMins] = useState(30);
 
-  const loadAll = useCallback(
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [matchingStaff, setMatchingStaff] = useState<MatchingStaffRow[]>([]);
+  const [staffLoading, setStaffLoading] = useState(false);
+  const [staffSort, setStaffSort] = useState<"nearest" | "name">("nearest");
+  const [staffFreeOnly, setStaffFreeOnly] = useState(false);
+  const [staffSearch, setStaffSearch] = useState("");
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  // Confirm dialogs
+  const [confirmAssignStaff, setConfirmAssignStaff] = useState<MatchingStaffRow | null>(null);
+  const [confirmBroadcast, setConfirmBroadcast] = useState(false);
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  const [confirmPayOpen, setConfirmPayOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [quoteAmountInr, setQuoteAmountInr] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
+  const [busyAction, setBusyAction] = useState(false);
+
+  // Matching settings modal
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [cfgDeadline, setCfgDeadline] = useState("20");
+  const [cfgReminder, setCfgReminder] = useState("120");
+  const [cfgMaxRem, setCfgMaxRem] = useState("2");
+  const [cfgTimeout, setCfgTimeout] = useState("30");
+  const [cfgMaxHrs, setCfgMaxHrs] = useState("24");
+  const [cfgMaxDays, setCfgMaxDays] = useState("30");
+  const [cfgAreas, setCfgAreas] = useState("Mumbai");
+  const [savingCfg, setSavingCfg] = useState(false);
+
+  const loadList = useCallback(
     async (token: string) => {
       setLoading(true);
+      setError("");
       try {
-        const [reqRes, nRes] = await Promise.all([
-          fetch(`${API_URL}/admin/care-requests`, { headers: { Authorization: `Bearer ${token}` } }),
-          fetch(`${API_URL}/admin/nurses`, { headers: { Authorization: `Bearer ${token}` } }),
-        ]);
-        if (reqRes.status === 401 || reqRes.status === 403) {
+        const params = new URLSearchParams();
+        params.set("stage", activeTab);
+        if (careType !== "all") params.set("care_type", careType);
+        if (gender !== "all") params.set("gender", gender);
+        if (dateFilter !== "all") params.set("date_filter", dateFilter);
+        if (areaFilter !== "all") params.set("area", areaFilter);
+        if (searchText.trim()) params.set("q", searchText.trim());
+
+        const res = await fetch(`${API_URL}/admin/extra-care-requests?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401 || res.status === 403) {
           clearSessionAndRedirect(router);
           return;
         }
-        if (reqRes.ok) setRequests(await reqRes.json());
-        if (nRes.ok) setNurses(await nRes.json());
+        if (!res.ok) throw new Error("Failed to load extra care requests.");
+        const data = await res.json();
+        const rows: ExtraCareItem[] = Array.isArray(data?.items) ? data.items : [];
+        setItems(rows);
+        if (data?.counts) setCounts(data.counts);
+        if (data?.staff_response_timeout_minutes) setTimeoutMins(data.staff_response_timeout_minutes);
+        if (Array.isArray(data?.service_areas) && data.service_areas.length > 0) {
+          setServiceAreas(data.service_areas);
+        }
+        setSelectedId((prev) => (prev && rows.some((r) => r.id === prev) ? prev : rows[0]?.id ?? null));
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Failed to load extra care requests.");
       } finally {
         setLoading(false);
       }
     },
-    [router]
+    [activeTab, areaFilter, careType, dateFilter, gender, router, searchText],
   );
 
   useEffect(() => {
     const sess = getAdminSession();
     if (!sess) {
-      router.replace("/login");
+      clearSessionAndRedirect(router);
       return;
     }
-    setUserName(sess.name);
-    loadAll(sess.token);
-  }, [loadAll, router]);
+    setUserName(sess.name || "VivoQuest Admin");
+    loadList(sess.token);
+  }, [loadList, router]);
 
-  async function handleOfferPrice() {
-    if (!priceTarget || busy) return;
-    const total = Number(priceTotal);
-    if (!Number.isFinite(total) || total <= 0) {
-      setToast({ open: true, msg: "Enter a valid total price.", tone: "error" });
+  const selected = useMemo(
+    () => items.find((it) => it.id === selectedId) ?? items[0] ?? null,
+    [items, selectedId],
+  );
+
+  const loadMatchingStaff = useCallback(async () => {
+    if (!selected) {
+      setMatchingStaff([]);
       return;
     }
-    const perDay = pricePerDay.trim() ? Number(pricePerDay) : null;
     const sess = getAdminSession();
     if (!sess) return;
-    setBusy(true);
+    setStaffLoading(true);
     try {
-      const res = await fetch(`${API_URL}/admin/care-requests/${priceTarget.id}/offer-price`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+      const p = new URLSearchParams();
+      p.set("sort_by", staffSort);
+      if (staffFreeOnly) p.set("free_only", "true");
+      if (staffSearch.trim()) p.set("q", staffSearch.trim());
+      const res = await fetch(
+        `${API_URL}/admin/extra-care-requests/${selected.id}/matching-staff?${p.toString()}`,
+        { headers: { Authorization: `Bearer ${sess.token}` } },
+      );
+      if (res.ok) {
+        setMatchingStaff(await res.json());
+      } else {
+        setMatchingStaff([]);
+      }
+    } catch {
+      setMatchingStaff([]);
+    } finally {
+      setStaffLoading(false);
+    }
+  }, [selected, staffFreeOnly, staffSearch, staffSort]);
+
+  useEffect(() => {
+    loadMatchingStaff();
+  }, [loadMatchingStaff]);
+
+  async function openSettingsModal() {
+    const sess = getAdminSession();
+    if (!sess) return;
+    setSettingsOpen(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/extra-care-matching-config`, {
+        headers: { Authorization: `Bearer ${sess.token}` },
+      });
+      if (res.ok) {
+        const cfg = await res.json();
+        setCfgDeadline(String(cfg.matching_deadline_hours ?? 20));
+        setCfgReminder(String(cfg.reminder_after_minutes ?? 120));
+        setCfgMaxRem(String(cfg.max_reminders ?? 2));
+        setCfgTimeout(String(cfg.staff_response_timeout_minutes ?? 30));
+        setCfgMaxHrs(String(cfg.max_hours_per_request ?? 24));
+        setCfgMaxDays(String(cfg.max_days_per_request ?? 30));
+        setCfgAreas(Array.isArray(cfg.service_areas) ? cfg.service_areas.join(", ") : "Mumbai");
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    const sess = getAdminSession();
+    if (!sess) return;
+    setSavingCfg(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/extra-care-matching-config`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sess.token}`,
+        },
         body: JSON.stringify({
-          price_total: Math.round(total),
-          price_per_day: perDay && Number.isFinite(perDay) ? Math.round(perDay) : null,
-          admin_message: priceMessage.trim() || null,
+          matching_deadline_hours: Number(cfgDeadline) || 20,
+          reminder_after_minutes: Number(cfgReminder) || 120,
+          max_reminders: Number(cfgMaxRem) || 2,
+          staff_response_timeout_minutes: Number(cfgTimeout) || 30,
+          max_hours_per_request: Number(cfgMaxHrs) || 24,
+          max_days_per_request: Number(cfgMaxDays) || 30,
+          service_areas: cfgAreas
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
         }),
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        setToast({ open: true, msg: err.detail || "Could not send price.", tone: "error" });
-        return;
-      }
-      setPriceTarget(null);
-      setPriceTotal("");
-      setPricePerDay("");
-      setPriceMessage("");
-      setToast({ open: true, msg: "Price sent to patient.", tone: "success" });
-      await loadAll(sess.token);
+      if (!res.ok) throw new Error("Failed to save matching settings.");
+      setSettingsOpen(false);
+      setNotice("Matching settings saved.");
+      loadList(sess.token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save settings.");
     } finally {
-      setBusy(false);
+      setSavingCfg(false);
     }
   }
 
-  async function handleDecline() {
-    if (!declineTarget || busy) return;
-    if (!declineReason.trim()) {
-      setToast({ open: true, msg: "Please enter a decline reason.", tone: "error" });
-      return;
-    }
+  async function handleConfirmAssign() {
+    if (!selected || !confirmAssignStaff) return;
     const sess = getAdminSession();
     if (!sess) return;
-    setBusy(true);
+    setBusyAction(true);
+    setError("");
     try {
-      const res = await fetch(`${API_URL}/admin/care-requests/${declineTarget.id}/decline`, {
+      const isReassign = selected.stage === "assigned" || selected.stage === "accepted";
+      const ep = isReassign
+        ? `${API_URL}/admin/extra-care-requests/${selected.id}/reassign`
+        : `${API_URL}/admin/extra-care-requests/${selected.id}/assign`;
+      const res = await fetch(ep, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
-        body: JSON.stringify({ reason: declineReason.trim() }),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sess.token}`,
+        },
+        body: JSON.stringify({ staff_id: confirmAssignStaff.id }),
       });
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        setToast({ open: true, msg: err.detail || "Could not decline request.", tone: "error" });
-        return;
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.detail || "Assignment failed.");
       }
-      setDeclineTarget(null);
-      setDeclineReason("");
-      setToast({ open: true, msg: "Request declined.", tone: "success" });
-      await loadAll(sess.token);
+      setNotice(`Assigned ${confirmAssignStaff.display_name} to Request #${selected.id}.`);
+      setConfirmAssignStaff(null);
+      await loadList(sess.token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Assignment failed.");
     } finally {
-      setBusy(false);
+      setBusyAction(false);
     }
   }
 
-  async function handleAssign() {
-    if (!assignTarget || busy || !assignNurseId) return;
+  async function handleConfirmBroadcast() {
+    if (!selected) return;
     const sess = getAdminSession();
     if (!sess) return;
-    setBusy(true);
+    setBusyAction(true);
+    setError("");
     try {
-      const res = await fetch(`${API_URL}/admin/care-requests/${assignTarget.id}/assign`, {
+      const res = await fetch(`${API_URL}/admin/extra-care-requests/${selected.id}/retry-matching`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
-        body: JSON.stringify({
-          assigned_nurse_id: Number(assignNurseId),
-          admin_message: assignMessage.trim() || null,
-        }),
+        headers: { Authorization: `Bearer ${sess.token}` },
       });
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        setToast({ open: true, msg: err.detail || "Could not assign care provider.", tone: "error" });
-        return;
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.detail || "Broadcast failed.");
       }
-      setAssignTarget(null);
-      setAssignNurseId("");
-      setAssignMessage("");
-      setToast({ open: true, msg: "Care provider assigned and visit(s) scheduled.", tone: "success" });
-      await loadAll(sess.token);
+      const d = await res.json();
+      setNotice(`Sent to ${d.new_offers ?? 0} matching staff for Request #${selected.id}.`);
+      setConfirmBroadcast(false);
+      await loadList(sess.token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Broadcast failed.");
     } finally {
-      setBusy(false);
+      setBusyAction(false);
     }
   }
+
+  async function handleConfirmCancel() {
+    if (!selected) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyAction(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_URL}/admin/extra-care-requests/${selected.id}/cancel`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sess.token}`,
+        },
+        body: JSON.stringify({ reason: cancelReason.trim() || "Cancelled by admin" }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.detail || "Cancel failed.");
+      }
+      setNotice(`Request #${selected.id} cancelled.`);
+      setConfirmCancelOpen(false);
+      setCancelReason("");
+      await loadList(sess.token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Cancel failed.");
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleConfirmPayment() {
+    if (!selected) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyAction(true);
+    setError("");
+    try {
+      const amt = quoteAmountInr.trim() ? Number(quoteAmountInr.trim()) : undefined;
+      if (amt !== undefined && (Number.isNaN(amt) || amt < 0)) {
+        throw new Error("Please enter a valid rupee amount.");
+      }
+      const res = await fetch(`${API_URL}/admin/extra-care-requests/${selected.id}/confirm-payment`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sess.token}`,
+        },
+        body: JSON.stringify(amt !== undefined ? { amount_inr: amt } : {}),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.detail || "Could not confirm payment.");
+      }
+      const confirmedId = selected.id;
+      setNotice(`Payment confirmed for Request #${confirmedId}. Ready to assign a nurse.`);
+      setConfirmPayOpen(false);
+      setQuoteAmountInr("");
+      setSelectedId(confirmedId);
+      setActiveTab("paid");
+      await loadList(sess.token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not confirm payment.");
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleDeleteRequest() {
+    if (!selected) return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyAction(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_URL}/admin/extra-care-requests/${selected.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${sess.token}` },
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.detail || "Could not delete request.");
+      }
+      setNotice(`Deleted Request #${selected.id}.`);
+      setConfirmDeleteOpen(false);
+      await loadList(sess.token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete request.");
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  function buildWhatsAppHref(item: ExtraCareItem): string | null {
+    const digits = (item.patient_phone || "").replace(/\D/g, "");
+    if (digits.length < 10) return null;
+    const e164 = digits.length === 10 ? `91${digits}` : digits;
+    const amtText = quoteAmountInr.trim()
+      ? `Total charges: ₹${quoteAmountInr.trim()}. `
+      : item.patient_price_paise > 0
+        ? `Total charges: ₹${Math.round(item.patient_price_paise / 100)}. `
+        : "";
+    const msg = `Hello ${item.patient_name || item.patient_short_name}, this is VivoQuest Care Team regarding your Extra Care Request #${item.id} (${item.staff_type === "non_nursing" ? "Non-nursing" : "Nursing"}, ${item.start_date} at ${item.start_time}, ${item.duration_text}). ${amtText}Please reply or complete payment using our scanner so we can assign your care provider.`;
+    return `https://wa.me/${e164}?text=${encodeURIComponent(msg)}`;
+  }
+
+  function handleExportCsv() {
+    const header = [
+      "Request",
+      "Patient",
+      "Phone",
+      "Staff Type",
+      "Gender",
+      "Start Date",
+      "Start Time",
+      "Duration",
+      "Area",
+      "Stage",
+      "Payment",
+      "Total (INR)",
+    ];
+    const lines = [header.map(csvSafeCell).join(",")];
+    for (const r of items) {
+      lines.push(
+        [
+          `#${r.id}`,
+          r.patient_name || r.patient_short_name,
+          r.patient_phone || "—",
+          r.staff_type,
+          genderLabel(r.gender_preference),
+          r.start_date,
+          r.start_time,
+          r.duration_text,
+          r.service_area,
+          r.stage,
+          r.payment_status || "none",
+          (r.patient_price_paise / 100).toFixed(2),
+        ]
+          .map(csvSafeCell)
+          .join(","),
+      );
+    }
+    const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `extra-care-${activeTab}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const activeStep = selected ? stepIndexForStage(selected.stage) : 0;
 
   return (
     <AppShell
@@ -254,258 +549,873 @@ export default function AdminCareRequestsPage() {
       role="admin"
       onLogout={() => clearSessionAndRedirect(router)}
     >
-      <div className="space-y-5">
-        <div className="flex items-center justify-between">
-          <p className="text-sm text-slate-600">
-            Review patient requests, send a price quote, and assign a care provider only after the patient agrees.
-          </p>
+      <PageHeader
+        eyebrow="MONITOR"
+        title="Extra care requests"
+        subtitle="Requests come from the Patient & Family app. Message on WhatsApp with the rate, confirm payment, then assign a nurse."
+        action={
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button variant="secondary" onClick={openSettingsModal} className="!flex-row whitespace-nowrap">
+              <Settings className="h-4 w-4 shrink-0" />
+              <span>Matching settings</span>
+            </Button>
+            <Button
+              variant="primary"
+              onClick={handleExportCsv}
+              disabled={items.length === 0}
+              className="!flex-row whitespace-nowrap"
+            >
+              <Download className="h-4 w-4 shrink-0" />
+              <span>Export Excel CSV</span>
+            </Button>
+          </div>
+        }
+      />
+
+      {/* Simple 4-step Admin Guide */}
+      <div className="mb-5 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+        {[
+          {
+            step: "1. Request arrives",
+            desc: "Patient or family sends hours/days from the mobile app (no price shown yet).",
+          },
+          {
+            step: "2. Message on WhatsApp",
+            desc: "Click Message on WhatsApp to send the VivoQuest rate & payment scanner.",
+          },
+          {
+            step: "3. Confirm payment",
+            desc: "Once they pay, click Confirm payment received to move it to Paid, assign.",
+          },
+          {
+            step: "4. Assign staff",
+            desc: `Pick nearest matching staff. They get a push & have ${timeoutMins} mins to accept.`,
+          },
+        ].map((g) => (
+          <div
+            key={g.step}
+            className="rounded-2xl border border-[#E4DFF5] bg-white/90 px-3.5 py-2.5 shadow-2xs"
+          >
+            <div className="text-xs font-extrabold text-[#4520B8]">{g.step}</div>
+            <div className="mt-0.5 text-[11px] leading-snug text-[#667085]">{g.desc}</div>
+          </div>
+        ))}
+      </div>
+
+      {notice && (
+        <div className="mb-4 rounded-2xl border border-[#ABEFC6] bg-[#ECFDF3] px-4 py-2.5 text-sm font-semibold text-[#18845B]">
+          {notice}
         </div>
+      )}
 
-        {loading ? (
-          <Card title="Loading Extra Care Requests">
-            <Skeleton className="h-40 w-full" />
-          </Card>
-        ) : requests.length === 0 ? (
-          <Card title="Extra care requests">
-            <EmptyState
-              title="No extra care requests"
-              description="Patient requests for additional care will appear here."
-            />
-          </Card>
-        ) : (
-          <div className="space-y-4">
-            {requests.map((r) => {
-              const st = getStatusTone(r.status);
-              const hasTranslation = Boolean(
-                r.translated_en &&
-                  r.original_text &&
-                  r.translated_en.trim() !== r.original_text.trim()
-              );
-              const showOriginal = Boolean(showOriginalMap[r.id]);
-              const canSendPrice = r.status === "sent" || r.status === "admin_reviewing" || r.status === "REQUESTED";
-              const canAssign = r.status === "patient_agreed" || r.status === "paid";
-              const canDecline =
-                r.status === "sent" ||
-                r.status === "admin_reviewing" ||
-                r.status === "price_offered" ||
-                r.status === "REQUESTED";
+      {/* Status tabs with real counts */}
+      <div className="mb-4 flex flex-wrap gap-2" role="tablist" aria-label="Request status tabs">
+        {TABS.map((t) => {
+          const active = activeTab === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTab(t.key)}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                active
+                  ? "bg-[#4520B8] text-white shadow-xs"
+                  : "border border-[#E4DFF5] bg-white text-[#17143A] hover:bg-[#F3EFFE]"
+              }`}
+            >
+              {t.label} <span className={active ? "text-white/90" : "text-[#667085]"}>{counts[t.key]}</span>
+            </button>
+          );
+        })}
+      </div>
 
+      {/* Filters bar */}
+      <div className="mb-5 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
+        <select
+          aria-label="Filter by care type"
+          value={careType}
+          onChange={(e) => setCareType(e.target.value)}
+          className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold text-[#17143A] lg:col-span-2"
+        >
+          <option value="all">Care type: All</option>
+          <option value="nursing">Nursing</option>
+          <option value="non_nursing">Non-nursing</option>
+        </select>
+
+        <select
+          aria-label="Filter by gender"
+          value={gender}
+          onChange={(e) => setGender(e.target.value)}
+          className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold text-[#17143A] lg:col-span-2"
+        >
+          <option value="all">Gender: All</option>
+          <option value="male">Male</option>
+          <option value="female">Female</option>
+          <option value="any">Any</option>
+        </select>
+
+        <select
+          aria-label="Filter by date"
+          value={dateFilter}
+          onChange={(e) => setDateFilter(e.target.value)}
+          className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold text-[#17143A] lg:col-span-2"
+        >
+          <option value="all">Date: All dates</option>
+          <option value="today">Today (IST)</option>
+          <option value="this_week">This week</option>
+        </select>
+
+        <select
+          aria-label="Filter by area"
+          value={areaFilter}
+          onChange={(e) => setAreaFilter(e.target.value)}
+          className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold text-[#17143A] lg:col-span-2"
+        >
+          <option value="all">Area: All</option>
+          {serviceAreas.map((a) => (
+            <option key={a} value={a}>
+              Area: {a}
+            </option>
+          ))}
+        </select>
+
+        <div className="relative sm:col-span-2 lg:col-span-4">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#667085]" />
+          <input
+            type="search"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Search by patient or request number"
+            aria-label="Search by patient or request number"
+            className="w-full rounded-xl border border-[#E4DFF5] bg-white py-2 pl-9 pr-3 text-xs font-medium text-[#17143A] placeholder:text-[#667085] focus:border-[#4520B8] focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {error && (
+        <div className="mb-5">
+          <ErrorState
+            message={error}
+            onRetry={() => {
+              const s = getAdminSession();
+              if (s) loadList(s.token);
+            }}
+          />
+        </div>
+      )}
+
+      {loading ? (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <div className="space-y-3 lg:col-span-5">
+            <Skeleton className="h-28 rounded-[20px]" />
+            <Skeleton className="h-28 rounded-[20px]" />
+            <Skeleton className="h-28 rounded-[20px]" />
+          </div>
+          <div className="space-y-5 lg:col-span-7">
+            <Skeleton className="h-64 rounded-[20px]" />
+            <Skeleton className="h-64 rounded-[20px]" />
+          </div>
+        </div>
+      ) : items.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={<Users className="h-7 w-7 text-[#4520B8]" />}
+            title="No extra care requests in this view"
+            description="Try switching status tabs or clearing your filters."
+          />
+        </Card>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-12">
+          {/* Left Request List */}
+          <div className="space-y-3 lg:col-span-5">
+            {items.map((r) => {
+              const isSelected = selected?.id === r.id;
               return (
-                <Card
+                <button
                   key={r.id}
-                  title={`${r.patient_name} — ${CARE_TYPE_LABELS[r.care_type] || r.care_type}`}
-                  subtitle={`Request #${r.id} · ${r.staff_type || "nursing"}${r.gender_preference ? ` · Pref: ${r.gender_preference}` : ""} · Start ${r.start_date} ${r.start_time || ""} · ${r.duration_text}`}
-                  action={
-                    <div className="flex items-center gap-1.5">
-                      {r.payment_status && r.payment_status !== "none" ? (
-                        <Badge tone={r.payment_status === "paid" ? "success" : "warning"}>
-                          Pay: {r.payment_status}
-                        </Badge>
-                      ) : null}
-                      <Badge tone={st.tone}>{st.label}</Badge>
-                    </div>
-                  }
+                  type="button"
+                  onClick={() => setSelectedId(r.id)}
+                  className={`w-full rounded-[20px] border bg-white p-4 text-left transition-all cursor-pointer ${
+                    isSelected
+                      ? "border-[#4520B8] ring-2 ring-[#4520B8]/15 shadow-md shadow-[#4520B8]/10"
+                      : "border-[#E8E3F7] hover:border-[#CBB8FF]"
+                  }`}
                 >
-                  <div className="space-y-3">
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-800">
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                        <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                          {showOriginal
-                            ? `Original (${r.original_lang || "auto"})`
-                            : hasTranslation
-                              ? `Translated from ${r.original_lang || "patient language"}`
-                              : "Patient note"}
-                        </span>
-                        {hasTranslation && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setShowOriginalMap((prev) => ({ ...prev, [r.id]: !prev[r.id] }))
-                            }
-                            className="inline-flex items-center gap-1 text-xs font-bold text-[#4520B8] hover:underline"
-                          >
-                            <Languages className="h-3.5 w-3.5" />
-                            {showOriginal ? "Show translation" : "Show original"}
-                          </button>
-                        )}
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-extrabold text-[#17143A]">{r.patient_short_name}</div>
+                      <div className="mt-0.5 text-xs text-[#667085]">
+                        Request #{r.id} · {r.start_date}, {r.start_time} · {r.duration_text}
                       </div>
-                      <p className="whitespace-pre-wrap">
-                        {showOriginal ? r.original_text || r.note : r.translated_en || r.note}
-                      </p>
                     </div>
+                    <StatusChip status={r.stage.replace("_", " ")} />
+                  </div>
 
-                    {r.price_total != null && (
-                      <div className="flex flex-wrap items-center gap-3 text-sm text-slate-700">
-                        <span className="font-semibold text-slate-900">
-                          Offered price: ₹{r.price_total.toLocaleString("en-IN")}
+                  <div className="mt-3 flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      <span className="rounded-full bg-[#F3EFFE] px-2.5 py-0.5 text-[11px] font-bold text-[#4520B8]">
+                        {r.staff_type === "non_nursing" ? "Non-nursing" : "Nursing"}
+                      </span>
+                      <span className="rounded-full bg-[#F4F3FA] px-2.5 py-0.5 text-[11px] font-bold text-[#4B5565]">
+                        {genderLabel(r.gender_preference)}
+                      </span>
+                    </div>
+                    <div className="text-sm font-extrabold text-[#17143A]">
+                      {r.patient_price_paise > 0 ? (
+                        formatInr(r.patient_price_paise / 100)
+                      ) : (
+                        <span className="rounded-full bg-[#FFF4E5] px-2.5 py-0.5 text-[11px] font-bold text-[#8A4B00]">
+                          Quote pending
                         </span>
-                        {r.price_per_day != null && (
-                          <span className="text-slate-500">
-                            (₹{r.price_per_day.toLocaleString("en-IN")}/day)
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {r.assigned_nurse_name && (
-                      <div className="flex items-center gap-2 text-sm font-medium text-emerald-700">
-                        <CheckCircle2 className="h-4 w-4" />
-                        Assigned care provider: {r.assigned_nurse_name}
-                      </div>
-                    )}
-
-                    {(r.decline_reason || r.admin_message) && (
-                      <p className="text-xs text-slate-500">Note: {r.decline_reason || r.admin_message}</p>
-                    )}
-
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {canSendPrice && (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            setPriceTarget(r);
-                            setPriceTotal("");
-                            setPricePerDay("");
-                            setPriceMessage("");
-                          }}
-                        >
-                          <IndianRupee className="h-4 w-4" />
-                          Send price
-                        </Button>
-                      )}
-                      {canAssign && (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            setAssignTarget(r);
-                            setAssignNurseId(nurses[0] ? String(nurses[0].id) : "");
-                            setAssignMessage("");
-                          }}
-                        >
-                          <UserPlus className="h-4 w-4" />
-                          Assign care provider
-                        </Button>
-                      )}
-                      {canDecline && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => {
-                            setDeclineTarget(r);
-                            setDeclineReason("");
-                          }}
-                        >
-                          <XCircle className="h-4 w-4" />
-                          Decline request
-                        </Button>
                       )}
                     </div>
                   </div>
-                </Card>
+
+                  {r.is_urgent && (
+                    <div className="mt-2.5 inline-flex items-center gap-1 rounded-full bg-[#FFF4E5] px-2.5 py-0.5 text-[11px] font-bold text-[#8A4B00]">
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      Starts in {Math.max(0, Math.round(r.starts_in_hours ?? 1))} hours
+                    </div>
+                  )}
+                </button>
               );
             })}
           </div>
-        )}
-      </div>
 
-      {/* Send Price Modal */}
+          {/* Right Detail & Assign Column */}
+          {selected && (
+            <div className="space-y-5 lg:col-span-7">
+              <Card>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-extrabold text-[#17143A]">
+                      Request #{selected.id} · {selected.patient_name || selected.patient_short_name}
+                    </h2>
+                    <p className="mt-0.5 text-xs font-medium text-[#667085]">
+                      {careLabel(selected.care_type)} · {selected.service_area} zone
+                      {selected.patient_phone ? ` · Phone: ${selected.patient_phone}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusChip status={`Pay: ${selected.payment_status || "none"}`} />
+                    {(selected.stage === "paid" || selected.stage === "unmatched") && (
+                      <StatusChip status="Assign provider" />
+                    )}
+                    {selected.stage !== "completed" &&
+                      selected.stage !== "cancelled" &&
+                      selected.stage !== "refunded" && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="whitespace-nowrap"
+                          onClick={() => setConfirmCancelOpen(true)}
+                        >
+                          Cancel
+                        </Button>
+                      )}
+                    {selected.stage !== "completed" && (
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        className="!flex-row whitespace-nowrap"
+                        onClick={() => setConfirmDeleteOpen(true)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>Delete</span>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Progress Line */}
+                <div className="mt-5 grid grid-cols-6 gap-2">
+                  {PROGRESS_STEPS.map((label, idx) => {
+                    const done = idx < activeStep;
+                    const current = idx === activeStep;
+                    return (
+                      <div key={label} className="text-center">
+                        <div
+                          className={`h-1.5 rounded-full ${
+                            done
+                              ? "bg-[#18845B]"
+                              : current
+                                ? "bg-[#4520B8]"
+                                : "bg-[#E4DFF5]"
+                          }`}
+                        />
+                        <div
+                          className={`mt-1.5 text-[11px] font-bold ${
+                            done
+                              ? "text-[#18845B]"
+                              : current
+                                ? "text-[#4520B8]"
+                                : "text-[#667085]"
+                          }`}
+                        >
+                          {label}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Step 1: Needs & Patient Note */}
+                <div className="mt-5 rounded-2xl border border-[#EFEAFF] bg-[#FAF8FF] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#4520B8]">
+                      Step 1 · Care needs &amp; schedule
+                    </span>
+                    <span className="text-xs font-bold text-[#17143A]">
+                      {selected.start_date} · {selected.start_time}
+                    </span>
+                  </div>
+                  <div className="mt-2 grid gap-2 text-xs sm:grid-cols-3">
+                    <div className="rounded-xl bg-white px-3 py-2">
+                      <div className="text-[10px] font-bold uppercase text-[#667085]">Staff</div>
+                      <div className="mt-0.5 font-extrabold text-[#17143A]">
+                        {selected.staff_type === "non_nursing" ? "Non-nursing" : "Nursing"} ·{" "}
+                        {genderLabel(selected.gender_preference).replace(" preferred", "")}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-white px-3 py-2">
+                      <div className="text-[10px] font-bold uppercase text-[#667085]">Duration</div>
+                      <div className="mt-0.5 font-extrabold text-[#17143A]">{selected.duration_text}</div>
+                    </div>
+                    <div className="rounded-xl bg-white px-3 py-2">
+                      <div className="text-[10px] font-bold uppercase text-[#667085]">Area</div>
+                      <div className="mt-0.5 font-extrabold text-[#17143A]">{selected.service_area}</div>
+                    </div>
+                  </div>
+                  <div className="mt-2.5 rounded-xl bg-white px-3 py-2 text-xs text-[#17143A]">
+                    <span className="font-bold text-[#667085]">Note: </span>
+                    {selected.note || "No note added."}
+                  </div>
+                </div>
+
+                {/* Step 2: Quote on WhatsApp & Payment Status */}
+                {(() => {
+                  const waHref = buildWhatsAppHref(selected);
+                  const isPaid = selected.payment_status === "paid";
+                  return (
+                    <div
+                      className={`mt-4 rounded-2xl border p-4 ${
+                        isPaid
+                          ? "border-[#ABEFC6] bg-[#ECFDF5]"
+                          : "border-[#D8F3DC] bg-[#F3FCF6]"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#18845B]">
+                          Step 2 · WhatsApp quote &amp; payment
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                            isPaid ? "bg-[#18845B] text-white" : "bg-[#FFF4E5] text-[#8A4B00]"
+                          }`}
+                        >
+                          {isPaid
+                            ? selected.patient_price_paise > 0
+                              ? `Paid · ${formatInr(selected.patient_price_paise / 100)}`
+                              : "Complimentary (Free)"
+                            : "Payment pending"}
+                        </span>
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap items-center gap-2.5">
+                        <input
+                          type="number"
+                          min={0}
+                          value={quoteAmountInr}
+                          onChange={(e) => setQuoteAmountInr(e.target.value)}
+                          placeholder={
+                            selected.patient_price_paise > 0
+                              ? `Amount ₹ (${Math.round(selected.patient_price_paise / 100)})`
+                              : "Enter ₹ amount"
+                          }
+                          aria-label="Quote or payment amount in rupees"
+                          className="w-36 rounded-xl border border-[#C6E8D1] bg-white px-3 py-1.5 text-xs font-bold text-[#17143A]"
+                        />
+                        {waHref ? (
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#18845B] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#146948]"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                            <span>Message on WhatsApp</span>
+                          </a>
+                        ) : (
+                          <span className="rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-[#667085]">
+                            No phone on file
+                          </span>
+                        )}
+                        {!isPaid &&
+                          selected.stage !== "cancelled" &&
+                          selected.stage !== "refunded" && (
+                            <>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                className="whitespace-nowrap"
+                                onClick={() => setConfirmPayOpen(true)}
+                              >
+                                Confirm payment received
+                              </Button>
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                className="whitespace-nowrap"
+                                onClick={() => {
+                                  setQuoteAmountInr("0");
+                                  setConfirmPayOpen(true);
+                                }}
+                              >
+                                Provide free (₹0)
+                              </Button>
+                            </>
+                          )}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </Card>
+
+              {/* Step 4: Live Visit Tracking & Completion Proof */}
+              {(selected.stage === "assigned" ||
+                selected.stage === "accepted" ||
+                selected.stage === "in_progress" ||
+                selected.stage === "completed") && (
+                <Card
+                  title="Step 4 · Live visit tracking & proof"
+                  subtitle="Track arrival, care notes, and completion photo"
+                >
+                  <div className="grid gap-2 text-xs sm:grid-cols-4">
+                    <div className="rounded-xl bg-[#FAF8FF] p-2.5">
+                      <div className="font-bold text-[#667085]">Staff</div>
+                      <div className="mt-0.5 font-extrabold text-[#17143A]">
+                        {selected.matched_staff_name || "Assigned (awaiting accept)"}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[#FAF8FF] p-2.5">
+                      <div className="font-bold text-[#667085]">Accepted</div>
+                      <div className="mt-0.5 font-bold text-[#17143A]">
+                        {selected.accepted_at
+                          ? new Date(selected.accepted_at).toLocaleTimeString("en-IN", {
+                              timeZone: "Asia/Kolkata",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
+                          : "Waiting"}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[#FAF8FF] p-2.5">
+                      <div className="font-bold text-[#667085]">Arrived at home</div>
+                      <div className="mt-0.5 font-bold text-[#17143A]">
+                        {selected.started_at
+                          ? new Date(selected.started_at).toLocaleTimeString("en-IN", {
+                              timeZone: "Asia/Kolkata",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
+                          : "Not arrived yet"}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[#FAF8FF] p-2.5">
+                      <div className="font-bold text-[#667085]">Completed</div>
+                      <div className="mt-0.5 font-bold text-[#18845B]">
+                        {selected.completed_at
+                          ? new Date(selected.completed_at).toLocaleTimeString("en-IN", {
+                              timeZone: "Asia/Kolkata",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
+                          : "In progress"}
+                      </div>
+                    </div>
+                  </div>
+                  {selected.staff_care_notes && (
+                    <div className="mt-3 rounded-xl bg-[#FAF8FF] p-3 text-xs text-[#17143A]">
+                      <strong>Staff care notes:</strong> {selected.staff_care_notes}
+                    </div>
+                  )}
+                  {selected.completion_photo_data_url && (
+                    <div className="mt-3">
+                      <div className="mb-1 text-xs font-bold text-[#667085]">Completion photo</div>
+                      <img
+                        src={selected.completion_photo_data_url}
+                        alt="Visit completion proof"
+                        className="max-h-48 rounded-xl border border-[#E4DFF5] object-cover"
+                      />
+                    </div>
+                  )}
+                </Card>
+              )}
+
+              {/* Step 3: Assign Care Provider (unlocked after payment or free approval) */}
+              {selected.payment_status !== "paid" &&
+              selected.stage !== "paid" &&
+              selected.stage !== "unmatched" &&
+              selected.stage !== "assigned" &&
+              selected.stage !== "accepted" ? (
+                <Card
+                  title="Step 3 · Assign care provider"
+                  subtitle="Locked until payment is confirmed (or marked free) in Step 2"
+                >
+                  <div className="rounded-2xl border border-dashed border-[#D9D2EE] bg-[#FAF8FF] p-4 text-xs text-[#4B5565]">
+                    Send the rate &amp; scanner on WhatsApp in Step 2. Once you click{" "}
+                    <strong>Confirm payment received</strong> (or <strong>Provide free (₹0)</strong>), the
+                    matching nurse/attendant list will unlock here automatically.
+                  </div>
+                </Card>
+              ) : (
+                <Card
+                  title="Step 3 · Assign care provider"
+                subtitle={`${matchingStaff.length} available staff match: ${
+                  selected.staff_type === "non_nursing" ? "non-nursing" : "nursing"
+                }, ${genderLabel(selected.gender_preference).toLowerCase()}`}
+                action={
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setConfirmBroadcast(true)}
+                    disabled={selected.stage !== "paid" && selected.stage !== "unmatched"}
+                  >
+                    Send to all matching
+                  </Button>
+                }
+              >
+                <div className="mb-4 flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Sort matching staff"
+                    value={staffSort}
+                    onChange={(e) => setStaffSort(e.target.value as "nearest" | "name")}
+                    className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-1.5 text-xs font-semibold text-[#17143A]"
+                  >
+                    <option value="nearest">Nearest first</option>
+                    <option value="name">Name A–Z</option>
+                  </select>
+
+                  <select
+                    aria-label="Filter staff availability"
+                    value={staffFreeOnly ? "free_now" : "at_time"}
+                    onChange={(e) => setStaffFreeOnly(e.target.value === "free_now")}
+                    className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-1.5 text-xs font-semibold text-[#17143A]"
+                  >
+                    <option value="at_time">Free at this time</option>
+                    <option value="free_now">Free now</option>
+                  </select>
+
+                  <div className="relative min-w-[180px] flex-1">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#667085]" />
+                    <input
+                      type="search"
+                      value={staffSearch}
+                      onChange={(e) => setStaffSearch(e.target.value)}
+                      placeholder="Search staff by name"
+                      aria-label="Search staff by name"
+                      className="w-full rounded-xl border border-[#E4DFF5] bg-white py-1.5 pl-8 pr-3 text-xs text-[#17143A] placeholder:text-[#667085] focus:border-[#4520B8] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {staffLoading ? (
+                  <div className="space-y-2">
+                    <Skeleton className="h-14 rounded-xl" />
+                    <Skeleton className="h-14 rounded-xl" />
+                  </div>
+                ) : matchingStaff.length === 0 ? (
+                  <EmptyState
+                    icon={<UserCheck className="h-6 w-6 text-[#4520B8]" />}
+                    title="No matching staff available"
+                    description="No active verified staff match this window and preference."
+                  />
+                ) : (
+                  <div className="divide-y divide-[#EFEAFF]">
+                    {matchingStaff.map((st, idx) => (
+                      <div key={st.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                        <div className="flex items-center gap-3">
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#F3EFFE] text-xs font-extrabold text-[#4520B8]">
+                            {initials(st.display_name)}
+                          </span>
+                          <div>
+                            <div className="text-sm font-bold text-[#17143A]">{st.display_name}</div>
+                            <div className="text-xs text-[#667085]">
+                              {st.staff_type === "non_nursing" ? "Non-nursing" : "Nursing"} ·{" "}
+                              {st.gender}
+                              {st.distance_km != null ? ` · ${st.distance_km} km away` : ""}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2.5">
+                          <span className="rounded-full bg-[#ECFDF5] px-2.5 py-1 text-[11px] font-bold text-[#18845B]">
+                            {st.free_window}
+                          </span>
+                          <Button
+                            variant={idx === 0 ? "primary" : "secondary"}
+                            size="sm"
+                            disabled={
+                              selected.stage !== "paid" &&
+                              selected.stage !== "unmatched" &&
+                              selected.stage !== "assigned" &&
+                              selected.stage !== "accepted"
+                            }
+                            onClick={() => setConfirmAssignStaff(st)}
+                          >
+                            {selected.stage === "assigned" || selected.stage === "accepted"
+                              ? "Reassign"
+                              : "Assign"}
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-4 rounded-2xl bg-[#F3EFFE] p-3.5 text-xs leading-relaxed text-[#3A1A9C]">
+                  <strong>What happens after Assign:</strong> the staff member gets a push notification on the
+                  phone and can accept or decline in the app. The patient and family are told when the staff
+                  accepts. If there is no answer in {timeoutMins} minutes, the request goes back to this list.
+                </div>
+              </Card>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Confirm Assign Modal */}
       <Modal
-        open={Boolean(priceTarget)}
-        onClose={() => setPriceTarget(null)}
-        title={`Send Price — Request #${priceTarget?.id ?? ""}`}
+        open={!!confirmAssignStaff}
+        onClose={() => setConfirmAssignStaff(null)}
+        title={`Assign ${confirmAssignStaff?.display_name ?? "staff"}?`}
       >
-        <div className="space-y-4">
-          <Input
-            label="Total amount (₹)"
-            type="number"
-            value={priceTotal}
-            onChange={(e) => setPriceTotal(e.target.value)}
-            placeholder="e.g. 5400"
-          />
-          <Input
-            label="Per-day amount (₹, optional for multi-day)"
-            type="number"
-            value={pricePerDay}
-            onChange={(e) => setPricePerDay(e.target.value)}
-            placeholder="e.g. 1800"
-          />
-          <Textarea
-            label="Message to patient (optional)"
-            value={priceMessage}
-            onChange={(e) => setPriceMessage(e.target.value)}
-            placeholder="e.g. Includes 8 hours/day bedside care."
-          />
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setPriceTarget(null)}>
-              Cancel
-            </Button>
-            <Button onClick={handleOfferPrice} disabled={busy}>
-              Send price
-            </Button>
-          </div>
+        <p className="text-sm text-[#4B5565]">
+          {confirmAssignStaff?.display_name} will receive a push notification and has {timeoutMins} minutes to
+          accept Request #{selected?.id}.
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setConfirmAssignStaff(null)}>
+            Cancel
+          </Button>
+          <Button variant="primary" onClick={handleConfirmAssign} disabled={busyAction}>
+            {busyAction ? "Assigning..." : "Confirm Assign"}
+          </Button>
         </div>
       </Modal>
 
-      {/* Decline Modal */}
+      {/* Confirm Broadcast Modal */}
       <Modal
-        open={Boolean(declineTarget)}
-        onClose={() => setDeclineTarget(null)}
-        title={`Decline Request #${declineTarget?.id ?? ""}`}
+        open={confirmBroadcast}
+        onClose={() => setConfirmBroadcast(false)}
+        title="Send to all matching staff?"
       >
-        <div className="space-y-4">
-          <Textarea
-            label="Reason for declining"
-            value={declineReason}
-            onChange={(e) => setDeclineReason(e.target.value)}
-            placeholder="Explain why this request cannot be fulfilled..."
-          />
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setDeclineTarget(null)}>
-              Cancel
-            </Button>
-            <Button onClick={handleDecline} disabled={busy}>
-              Decline request
-            </Button>
-          </div>
+        <p className="text-sm text-[#4B5565]">
+          All eligible staff matching Request #{selected?.id} will receive an open job offer. First to accept
+          gets the job.
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setConfirmBroadcast(false)}>
+            Cancel
+          </Button>
+          <Button variant="primary" onClick={handleConfirmBroadcast} disabled={busyAction}>
+            {busyAction ? "Sending..." : "Send Offers"}
+          </Button>
         </div>
       </Modal>
 
-      {/* Assign Care Provider Modal */}
+      {/* Confirm Cancel Modal */}
       <Modal
-        open={Boolean(assignTarget)}
-        onClose={() => setAssignTarget(null)}
-        title={`Assign Care Provider — Request #${assignTarget?.id ?? ""}`}
+        open={confirmCancelOpen}
+        onClose={() => setConfirmCancelOpen(false)}
+        title={`Cancel Request #${selected?.id}?`}
       >
-        <div className="space-y-4">
-          <Select
-            label="Care provider (Nurse)"
-            value={assignNurseId}
-            onChange={(e) => setAssignNurseId(e.target.value)}
-            options={nurses.map((n) => ({ value: String(n.id), label: n.full_name }))}
+        <p className="text-sm text-[#4B5565]">
+          If this request is already paid, the active refund policy will be applied automatically.
+        </p>
+        <label className="mt-3 block text-xs font-bold text-[#17143A]">
+          Reason
+          <input
+            type="text"
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+            placeholder="Reason for cancellation"
+            className="mt-1 w-full rounded-xl border border-[#D9D2EE] px-3 py-2 text-sm"
           />
-          <Textarea
-            label="Confirmation note (optional)"
-            value={assignMessage}
-            onChange={(e) => setAssignMessage(e.target.value)}
-            placeholder="Optional note for patient and nurse..."
-          />
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setAssignTarget(null)}>
-              Cancel
-            </Button>
-            <Button onClick={handleAssign} disabled={busy || !assignNurseId}>
-              Confirm & assign
-            </Button>
-          </div>
+        </label>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setConfirmCancelOpen(false)}>
+            Keep request
+          </Button>
+          <Button variant="danger" onClick={handleConfirmCancel} disabled={busyAction}>
+            {busyAction ? "Cancelling..." : "Confirm Cancel"}
+          </Button>
         </div>
       </Modal>
 
-      <Toast
-        open={toast.open}
-        message={toast.msg}
-        tone={toast.tone}
-        onClose={() => setToast((t) => ({ ...t, open: false }))}
-      />
+      {/* Confirm Payment Received Modal */}
+      <Modal
+        open={confirmPayOpen}
+        onClose={() => setConfirmPayOpen(false)}
+        title={`Confirm payment for Request #${selected?.id ?? ""}?`}
+      >
+        <p className="text-sm text-[#4B5565]">
+          This marks Request #{selected?.id} as <strong>Paid</strong> and moves it to{" "}
+          <strong>Paid, assign</strong> so you can assign a nurse.
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setConfirmPayOpen(false)}>
+            Cancel
+          </Button>
+          <Button variant="primary" onClick={handleConfirmPayment} disabled={busyAction}>
+            {busyAction ? "Confirming..." : "Confirm Payment"}
+          </Button>
+        </div>
+      </Modal>
+
+      {/* Confirm Delete Modal */}
+      <Modal
+        open={confirmDeleteOpen}
+        onClose={() => setConfirmDeleteOpen(false)}
+        title={`Delete Request #${selected?.id ?? ""}?`}
+      >
+        <p className="text-sm text-[#4B5565]">
+          This will permanently delete Request #{selected?.id} from the list. This action is logged.
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setConfirmDeleteOpen(false)}>
+            Keep request
+          </Button>
+          <Button variant="danger" onClick={handleDeleteRequest} disabled={busyAction}>
+            {busyAction ? "Deleting..." : "Confirm Delete"}
+          </Button>
+        </div>
+      </Modal>
+
+      {/* Matching Settings Modal */}
+      <Modal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        title="Extra care matching settings"
+      >
+        <form onSubmit={handleSaveSettings} className="space-y-3 text-xs">
+          <div className="rounded-2xl bg-[#F3EFFE] p-3 text-[11.5px] leading-relaxed text-[#3A1A9C]">
+            <strong>Example:</strong> With <strong>30 mins</strong> timeout, if you assign Priya S. at
+            10:00 AM and she does not tap Accept by 10:30 AM, the request automatically returns to{" "}
+            <strong>Paid, assign</strong> so you can pick someone else.
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="font-bold text-[#17143A]">
+              Staff response timeout (mins)
+              <span className="mt-0.5 block font-normal text-[11px] text-[#667085]">
+                Time staff get to accept after you assign (5–240).
+              </span>
+              <input
+                type="number"
+                min={5}
+                max={240}
+                value={cfgTimeout}
+                onChange={(e) => setCfgTimeout(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#D9D2EE] px-3 py-2 text-sm"
+              />
+            </label>
+            <label className="font-bold text-[#17143A]">
+              Matching deadline (hours)
+              <span className="mt-0.5 block font-normal text-[11px] text-[#667085]">
+                Max broadcast window before auto-refund (1–23 hrs).
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={23}
+                value={cfgDeadline}
+                onChange={(e) => setCfgDeadline(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#D9D2EE] px-3 py-2 text-sm"
+              />
+            </label>
+            <label className="font-bold text-[#17143A]">
+              Max hours per request
+              <span className="mt-0.5 block font-normal text-[11px] text-[#667085]">
+                Max hourly booking a patient can ask for (e.g. 24).
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={72}
+                value={cfgMaxHrs}
+                onChange={(e) => setCfgMaxHrs(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#D9D2EE] px-3 py-2 text-sm"
+              />
+            </label>
+            <label className="font-bold text-[#17143A]">
+              Max days per request
+              <span className="mt-0.5 block font-normal text-[11px] text-[#667085]">
+                Max multi-day booking allowed (e.g. 30 days).
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={cfgMaxDays}
+                onChange={(e) => setCfgMaxDays(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#D9D2EE] px-3 py-2 text-sm"
+              />
+            </label>
+            <label className="font-bold text-[#17143A]">
+              Reminder after (mins)
+              <span className="mt-0.5 block font-normal text-[11px] text-[#667085]">
+                Wait time before reminding open staff (e.g. 120).
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={720}
+                value={cfgReminder}
+                onChange={(e) => setCfgReminder(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#D9D2EE] px-3 py-2 text-sm"
+              />
+            </label>
+            <label className="font-bold text-[#17143A]">
+              Max reminders (0–2)
+              <span className="mt-0.5 block font-normal text-[11px] text-[#667085]">
+                How many reminder pushes to send (0 to 2).
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={2}
+                value={cfgMaxRem}
+                onChange={(e) => setCfgMaxRem(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#D9D2EE] px-3 py-2 text-sm"
+              />
+            </label>
+          </div>
+          <label className="block font-bold text-[#17143A]">
+            Service areas (comma-separated)
+            <span className="mt-0.5 block font-normal text-[11px] text-[#667085]">
+              Example: Mumbai, Thane, Navi Mumbai
+            </span>
+            <input
+              type="text"
+              value={cfgAreas}
+              onChange={(e) => setCfgAreas(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-[#D9D2EE] px-3 py-2 text-sm"
+            />
+          </label>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setSettingsOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={savingCfg}>
+              {savingCfg ? "Saving..." : "Save settings"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </AppShell>
   );
 }

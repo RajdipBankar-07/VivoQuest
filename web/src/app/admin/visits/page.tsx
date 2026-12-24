@@ -135,13 +135,21 @@ export default function AdminVisitsPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  // Confirm schedule all N visits
+  // Confirm schedule all N visits & per-visit edits
   const [confirmPlan, setConfirmPlan] = useState<DischargePlanItem | null>(null);
   const [busySchedule, setBusySchedule] = useState(false);
+  const [editingPlanId, setEditingPlanId] = useState<number | null>(null);
+  const [planEdits, setPlanEdits] = useState<
+    Record<number, Array<{ visit_number: number; visit_date: string; visit_time: string; nurse_id: number | "" }>>
+  >({});
+  const [cancelPlanTarget, setCancelPlanTarget] = useState<DischargePlanItem | null>(null);
+  const [cancelPlanReason, setCancelPlanReason] = useState("");
+  const [busyCancelPlan, setBusyCancelPlan] = useState(false);
 
   // Side detail modal
   const [detailVisit, setDetailVisit] = useState<DischargeVisitRow | null>(null);
   const [assignNurseId, setAssignNurseId] = useState("");
+  const [cancelVisitReason, setCancelVisitReason] = useState("");
   const [busyVisitAction, setBusyVisitAction] = useState(false);
 
   const loadAll = useCallback(
@@ -247,10 +255,16 @@ export default function AdminVisitsPage() {
     setError("");
     try {
       const pickedNurse = selectedPlanNurse[confirmPlan.id];
-      const visitsPayload = confirmPlan.proposed_schedule.map((item) => ({
+      const customRows = planEdits[confirmPlan.id];
+      const visitsPayload = (customRows || confirmPlan.proposed_schedule).map((item) => ({
         visit_date: item.visit_date,
         visit_time: item.visit_time || "10:00 AM",
-        nurse_id: pickedNurse ? Number(pickedNurse) : null,
+        nurse_id:
+          "nurse_id" in item && item.nurse_id !== ""
+            ? Number(item.nurse_id)
+            : pickedNurse
+              ? Number(pickedNurse)
+              : null,
       }));
       const res = await fetch(`${API_URL}/admin/discharge-plans/${confirmPlan.id}/schedule`, {
         method: "POST",
@@ -298,6 +312,76 @@ export default function AdminVisitsPage() {
       await loadAll(sess.token, false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not assign nurse.");
+    } finally {
+      setBusyVisitAction(false);
+    }
+  }
+
+  async function handleCancelPlan() {
+    if (!cancelPlanTarget) return;
+    const reason = cancelPlanReason.trim();
+    if (reason.length < 3) {
+      setError("Please enter a cancellation reason (at least 3 characters).");
+      return;
+    }
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyCancelPlan(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_URL}/admin/discharge-plans/${cancelPlanTarget.id}/cancel`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sess.token}`,
+        },
+        body: JSON.stringify({ reason }),
+      });
+      if (!res.ok) {
+        const b = await res.json().catch(() => null);
+        throw new Error(b?.detail || "Could not cancel plan.");
+      }
+      setNotice(`Cancelled discharge plan #${cancelPlanTarget.id}.`);
+      setCancelPlanTarget(null);
+      setCancelPlanReason("");
+      await loadAll(sess.token, false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not cancel plan.");
+    } finally {
+      setBusyCancelPlan(false);
+    }
+  }
+
+  async function handleCancelSingleVisit() {
+    if (!detailVisit) return;
+    const reason = cancelVisitReason.trim();
+    if (!reason) {
+      setError("Please enter a reason to cancel this visit.");
+      return;
+    }
+    const sess = getAdminSession();
+    if (!sess) return;
+    setBusyVisitAction(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_URL}/admin/visits/${detailVisit.id}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sess.token}`,
+        },
+        body: JSON.stringify({ status: "CANCELLED", change_reason: reason }),
+      });
+      if (!res.ok) {
+        const b = await res.json().catch(() => null);
+        throw new Error(b?.detail || "Could not cancel visit.");
+      }
+      setNotice(`Visit #${detailVisit.id} cancelled.`);
+      setDetailVisit(null);
+      setCancelVisitReason("");
+      await loadAll(sess.token, false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not cancel visit.");
     } finally {
       setBusyVisitAction(false);
     }
@@ -440,7 +524,7 @@ export default function AdminVisitsPage() {
               </div>
 
               <div className="mt-3 flex flex-wrap gap-1.5">
-                {pl.proposed_schedule.slice(0, 10).map((s) => (
+                {(planEdits[pl.id] || pl.proposed_schedule).slice(0, 14).map((s) => (
                   <span
                     key={s.visit_number}
                     className="rounded-full bg-[#EAE4FF] px-3 py-1 text-[11px] font-bold text-[#3A1A9C]"
@@ -449,6 +533,61 @@ export default function AdminVisitsPage() {
                   </span>
                 ))}
               </div>
+
+              {editingPlanId === pl.id && (
+                <div className="mt-3 space-y-2 rounded-2xl border border-[#E4DFF5] bg-white p-3">
+                  {(planEdits[pl.id] || []).map((row, rIdx) => (
+                    <div key={row.visit_number} className="grid gap-2 sm:grid-cols-12 items-center text-xs">
+                      <span className="font-bold text-[#4520B8] sm:col-span-2">Visit {row.visit_number}</span>
+                      <input
+                        type="date"
+                        value={row.visit_date}
+                        onChange={(e) =>
+                          setPlanEdits((prev) => ({
+                            ...prev,
+                            [pl.id]: (prev[pl.id] || []).map((x, i) =>
+                              i === rIdx ? { ...x, visit_date: e.target.value } : x,
+                            ),
+                          }))
+                        }
+                        className="rounded-lg border border-[#D9D2EE] px-2 py-1 sm:col-span-3"
+                      />
+                      <input
+                        type="text"
+                        value={row.visit_time}
+                        onChange={(e) =>
+                          setPlanEdits((prev) => ({
+                            ...prev,
+                            [pl.id]: (prev[pl.id] || []).map((x, i) =>
+                              i === rIdx ? { ...x, visit_time: e.target.value } : x,
+                            ),
+                          }))
+                        }
+                        className="rounded-lg border border-[#D9D2EE] px-2 py-1 sm:col-span-3"
+                      />
+                      <select
+                        value={row.nurse_id}
+                        onChange={(e) =>
+                          setPlanEdits((prev) => ({
+                            ...prev,
+                            [pl.id]: (prev[pl.id] || []).map((x, i) =>
+                              i === rIdx ? { ...x, nurse_id: e.target.value ? Number(e.target.value) : "" } : x,
+                            ),
+                          }))
+                        }
+                        className="rounded-lg border border-[#D9D2EE] px-2 py-1 sm:col-span-4"
+                      >
+                        <option value="">Default nurse</option>
+                        {pl.matching_nurses.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {n.display_name} ({n.distance_km} km)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="mt-4 flex flex-wrap items-center gap-2.5">
                 <select
@@ -480,8 +619,44 @@ export default function AdminVisitsPage() {
                   Review document
                 </a>
 
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    if (editingPlanId === pl.id) {
+                      setEditingPlanId(null);
+                    } else {
+                      setPlanEdits((prev) => ({
+                        ...prev,
+                        [pl.id]:
+                          prev[pl.id] ||
+                          pl.proposed_schedule.map((s) => ({
+                            visit_number: s.visit_number,
+                            visit_date: s.visit_date,
+                            visit_time: s.visit_time || "10:00 AM",
+                            nurse_id: selectedPlanNurse[pl.id] ?? "",
+                          })),
+                      }));
+                      setEditingPlanId(pl.id);
+                    }
+                  }}
+                >
+                  {editingPlanId === pl.id ? "Done editing" : "Edit dates / nurses"}
+                </Button>
+
                 <Button variant="primary" size="sm" onClick={() => setConfirmPlan(pl)}>
                   Schedule all {pl.visit_count} visits
+                </Button>
+
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setCancelPlanTarget(pl);
+                    setCancelPlanReason("");
+                  }}
+                >
+                  Cancel plan
                 </Button>
               </div>
             </div>
@@ -755,6 +930,32 @@ export default function AdminVisitsPage() {
                   );
                 })
               )}
+
+              {summary && summary.total > summary.limit && (
+                <div className="flex items-center justify-between rounded-2xl border border-[#E4DFF5] bg-white px-4 py-3 text-xs">
+                  <span className="font-semibold text-[#667085]">
+                    Page {summary.page} of {Math.ceil(summary.total / summary.limit)} ({summary.total} visits)
+                  </span>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={page <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    >
+                      Previous
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={page * summary.limit >= summary.total}
+                      onClick={() => setPage((p) => p + 1)}
+                    >
+                      Next
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Right Column: Coming days + Totals + Info box */}
@@ -856,6 +1057,11 @@ export default function AdminVisitsPage() {
               <div>
                 <strong>Status:</strong> {detailVisit.display_status}
               </div>
+              <div className="pt-1 text-[#667085]">
+                <strong>Timeline:</strong> Scheduled →{" "}
+                {detailVisit.patient_accepted ? "Patient accepted" : "Pending patient acceptance"} →{" "}
+                {detailVisit.display_status}
+              </div>
             </div>
 
             <label className="block text-xs font-bold text-[#17143A]">
@@ -874,6 +1080,29 @@ export default function AdminVisitsPage() {
               </select>
             </label>
 
+            {detailVisit.display_status !== "Completed" && detailVisit.display_status !== "Cancelled" && (
+              <label className="block text-xs font-bold text-[#17143A]">
+                Cancel visit reason
+                <div className="mt-1 flex gap-2">
+                  <input
+                    type="text"
+                    value={cancelVisitReason}
+                    onChange={(e) => setCancelVisitReason(e.target.value)}
+                    placeholder="Reason for cancellation"
+                    className="flex-1 rounded-xl border border-[#D9D2EE] px-3 py-1.5 text-sm"
+                  />
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={handleCancelSingleVisit}
+                    disabled={!cancelVisitReason.trim() || busyVisitAction}
+                  >
+                    Cancel visit
+                  </Button>
+                </div>
+              </label>
+            )}
+
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setDetailVisit(null)}>
                 Close
@@ -889,6 +1118,38 @@ export default function AdminVisitsPage() {
             </div>
           </div>
         )}
+      </Modal>
+      {/* Cancel Discharge Plan Modal */}
+      <Modal
+        open={!!cancelPlanTarget}
+        onClose={() => setCancelPlanTarget(null)}
+        title={`Cancel Discharge Plan #${cancelPlanTarget?.id ?? ""}?`}
+      >
+        <p className="text-sm text-[#667085]">
+          Please provide a reason for cancelling this discharge plan. This action is recorded in the audit log.
+        </p>
+        <label className="mt-3 block text-xs font-bold text-[#17143A]">
+          Reason
+          <input
+            type="text"
+            value={cancelPlanReason}
+            onChange={(e) => setCancelPlanReason(e.target.value)}
+            placeholder="Reason for cancelling plan"
+            className="mt-1 w-full rounded-xl border border-[#D9D2EE] px-3 py-2 text-sm"
+          />
+        </label>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setCancelPlanTarget(null)}>
+            Keep plan
+          </Button>
+          <Button
+            variant="danger"
+            onClick={handleCancelPlan}
+            disabled={cancelPlanReason.trim().length < 3 || busyCancelPlan}
+          >
+            {busyCancelPlan ? "Cancelling..." : "Confirm Cancel Plan"}
+          </Button>
+        </div>
       </Modal>
     </AppShell>
   );

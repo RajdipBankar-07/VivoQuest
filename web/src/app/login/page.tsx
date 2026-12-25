@@ -36,7 +36,7 @@ export default function LoginPage() {
     const s = getAdminSession();
     if (s) {
       const r = s.role.toLowerCase();
-      if (r === "doctor" || r === "admin") {
+      if (r === "doctor" || r === "admin" || r === "care_coordinator") {
         router.replace(getSafeNextPath() || getRoleHomePath(r));
       }
     }
@@ -60,8 +60,8 @@ export default function LoginPage() {
         setAppOnlyNotice(true);
         setError(
           isMr
-            ? "हे पोर्टल फक्त डॉक्टर आणि अ‍ॅडमिनसाठी आहे. कृपया VivoQuest अ‍ॅप डाउनलोड करा."
-            : "This portal is for doctors and administrators. Please download the VivoQuest app."
+            ? "हे पोर्टल फक्त डॉक्टर, अ‍ॅडमिन आणि केअर कोऑर्डिनेटरसाठी आहे. कृपया VivoQuest अ‍ॅप डाउनलोड करा."
+            : "This portal is for doctors, administrators, and care coordinators. Please download the VivoQuest app."
         );
         return;
       }
@@ -73,7 +73,7 @@ export default function LoginPage() {
       localStorage.setItem("vq_user", JSON.stringify(data.user));
       touchSessionActivity();
       const role = String(data.user?.role || "").toLowerCase();
-      router.push(getSafeNextPath() || (role === "doctor" ? "/doctor" : "/admin"));
+      router.push(getSafeNextPath() || getRoleHomePath(role));
     } catch {
       setError(isMr ? "सर्व्हरशी संपर्क होऊ शकला नाही" : "Could not connect to server");
     } finally {

@@ -7,6 +7,7 @@ from app.models import Patient, Role, User
 ROLES = [
     ("admin", "Website dashboard: register patients, assign nurses, pricing, store"),
     ("doctor", "Website only: approve plans, view reports"),
+    ("care_coordinator", "Website only: manage service leads and coordinate callbacks"),
     ("nurse", "Mobile app: home visits, vitals, photos, notes"),
     ("patient", "Mobile app and website: view reports, accept visits, invite family"),
     ("family", "Mobile app and website: view-only reports with patient consent"),
@@ -14,7 +15,7 @@ ROLES = [
 
 
 def seed_roles_and_admin(db: Session, hash_password_fn) -> None:
-    """Ensure the 5 core roles and default test users exist."""
+    """Ensure the 6 core roles and default test users exist."""
     for name, description in ROLES:
         if not db.query(Role).filter(Role.name == name).first():
             db.add(Role(name=name, description=description))
@@ -26,6 +27,7 @@ def seed_roles_and_admin(db: Session, hash_password_fn) -> None:
     defaults = [
         ("admin", "admin@vivoquest.com", "VivoQuest Admin", "Admin123!"),
         ("doctor", "doctor@vivoquest.com", "Dr. Mehta", "Doctor123!"),
+        ("care_coordinator", "coordinator@vivoquest.com", "Riya Coordinator", "Coord123!"),
         ("nurse", "nurse@vivoquest.com", "Nurse Priya", "Nurse123!"),
         ("patient", "patient@vivoquest.com", "Asha Test Patient", "Patient123!"),
     ]

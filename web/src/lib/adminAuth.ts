@@ -12,6 +12,8 @@ export function getRoleHomePath(role?: string | null): string {
       return "/admin";
     case "doctor":
       return "/doctor";
+    case "care_coordinator":
+      return "/admin/service-leads";
     case "nurse":
       return "/nurse";
     case "patient":

@@ -128,7 +128,7 @@ def test_activity_log_filters_hide_signins_and_team_workload_190_staff_benchmark
             admin_u = db.query(User).filter(User.email == "admin@vivoquest.com").first()
             pat = db.query(Patient).first()
             if pat is None:
-                pat = Patient(full_name="Benchmark Patient", phone="9999999999", city="Mumbai", is_active=True)
+                pat = Patient(care_patient_id=f"bench_pat_{uuid.uuid4().hex[:6]}", created_by=admin_u.id, city="Mumbai")
                 db.add(pat)
                 db.flush()
             assert nurse_role is not None and admin_u is not None and pat is not None
@@ -176,3 +176,21 @@ def test_activity_log_filters_hide_signins_and_team_workload_190_staff_benchmark
         cached_ms = (time.perf_counter() - t1) * 1000
         assert w2.status_code == 200
         print(f"BENCHMARK_190_STAFF: cold={cold_ms:.1f}ms cached={cached_ms:.1f}ms")
+
+        # Verify overview ranges + new aggregate fields
+        for rng in ("today", "7d", "30d"):
+            ov = client.get(f"/admin/analytics/overview?range={rng}", headers=admin_h)
+            assert ov.status_code == 200
+            body = ov.json()
+            assert "visits_by_city" in body and "extra_care_pipeline" in body
+            assert "visit_completion" in body and "support_by_sender" in body
+            assert "revenue_split" in body and "sparklines" in body
+
+        # Verify activity log summary tiles & export-csv audit logging
+        assert "summary" in all_logs.json()
+        assert "actions_today" in all_logs.json()["summary"]
+        exp = client.get("/admin/activity-log/export-csv", headers=admin_h)
+        assert exp.status_code == 200
+        after_exp = client.get("/admin/activity-log?action_type=export&limit=10", headers=admin_h)
+        assert after_exp.status_code == 200
+        assert any(it["action"] == "activity_log_exported" for it in after_exp.json()["items"])

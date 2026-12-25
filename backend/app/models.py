@@ -1261,3 +1261,67 @@ class ConcernReport(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
 
+class ServiceLead(Base):
+    """Public homecare service booking lead (no health details stored)."""
+
+    __tablename__ = "service_leads"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    request_number: Mapped[str] = mapped_column(String(40), unique=True, index=True, nullable=False)
+    service_slug: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    service_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    sub_option: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    phone: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    city: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    preferred_date: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    time_window: Mapped[str] = mapped_column(String(24), nullable=False)
+    contact_mode: Mapped[str] = mapped_column(String(24), nullable=False)
+    consent_agreed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    consent_text_version: Mapped[str] = mapped_column(String(32), default="v1-2026-12", nullable=False)
+    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    source_page: Mapped[str] = mapped_column(String(120), default="/", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="new", nullable=False, index=True)
+    assigned_admin_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    first_called_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    provider_team: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    provider_slot: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    connected_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    callback_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    due_soon_notified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    overdue_notified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ServiceLeadCallLog(Base):
+    """Coordinator/admin call log entry for a service lead."""
+
+    __tablename__ = "service_lead_call_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("service_leads.id", ondelete="CASCADE"), nullable=False, index=True)
+    called_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    callback_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class ServiceLeadSettings(Base):
+    """Single-row configuration for service lead callback SLA, working hours, and retention."""
+
+    __tablename__ = "service_lead_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    callback_hours: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    work_start_hour: Mapped[int] = mapped_column(Integer, default=8, nullable=False)
+    work_end_hour: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    retention_days: Mapped[int] = mapped_column(Integer, default=180, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+

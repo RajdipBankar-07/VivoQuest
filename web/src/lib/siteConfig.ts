@@ -11,4 +11,6 @@ export const SITE_CONFIG = {
   HELP_PHONE: "9240299624",
   /** Current deployment environment label */
   ENVIRONMENT: process.env.NEXT_PUBLIC_APP_ENV || "Local",
+  /** Supported cities for homecare service requests */
+  SERVICE_CITIES: ["Mumbai", "Thane", "Navi Mumbai"] as const,
 } as const;

@@ -4,24 +4,11 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  Activity,
-  CheckCircle2,
-  Clock,
-  Database,
-  Download,
-  HardDrive,
-  Info,
-  Mail,
-  Search,
-  Server,
-  ShieldAlert,
-  Users,
-} from "lucide-react";
+import { Activity, Download, Info } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { Card, EmptyState, ErrorState, Skeleton, StatusChip } from "@/components/ui";
+import { ErrorState, Skeleton } from "@/components/ui";
 import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAuth";
-import { csvSafeCell, formatInr } from "@/lib/formatters";
+import { csvSafeCell } from "@/lib/formatters";
 
 const OverviewCharts = dynamic(() => import("@/components/admin/OverviewCharts"), {
   ssr: false,
@@ -33,6 +20,8 @@ const OverviewCharts = dynamic(() => import("@/components/admin/OverviewCharts")
   ),
 });
 
+type RangeKey = "today" | "7d" | "30d";
+
 interface OverviewPayload {
   timezone: string;
   server_time_ist: string;
@@ -40,9 +29,17 @@ interface OverviewPayload {
     extra_care_requests: number;
     unassigned_visits: number;
     plans_waiting_approval: number;
+    plans_to_schedule: number;
     open_support_tickets: number;
     cover_requests: number;
     open_concerns: number;
+    overdue_service_leads?: number;
+  };
+  service_leads_sla?: {
+    total_in_range: number;
+    called_within_2h: number;
+    called_within_2h_pct: number | null;
+    overdue_count: number;
   };
   kpis: {
     visits_today: number;
@@ -52,8 +49,18 @@ interface OverviewPayload {
     completed_this_month: number;
     revenue_this_month_inr: number;
   };
-  daily_series: { date: string; visits: number; revenue_inr: number }[];
+  sparklines: {
+    visits: number[];
+    completed: number[];
+    revenue: number[];
+  };
+  daily_series: { date: string; visits: number; previous_visits: number; revenue_inr: number }[];
   visits_by_status: { status: string; count: number }[];
+  visits_by_city: { city: string; count: number }[];
+  extra_care_pipeline: { stage: string; count: number }[];
+  visit_completion: { scheduled: number; completed_with_report: number; rate_percent: number };
+  support_by_sender: { series: { sender: string; count: number }[]; oldest_open_label: string };
+  revenue_split: { extra_care_inr: number; store_inr: number };
   total_visits: number;
   todays_visits: {
     visit_id: number;
@@ -72,174 +79,200 @@ interface OverviewPayload {
     nursing_top5: { staff_id: number; name: string; visits: number }[];
     non_nursing_top5: { staff_id: number; name: string; visits: number }[];
   };
-  important_events: {
-    id: number;
-    created_at: string | null;
-    readable_action: string;
-    target: string;
-    result: string;
-    is_security_event: boolean;
-  }[];
   system_status: {
     server: string;
     database: string;
     email_sending: string;
     last_backup: string;
+    checked_at_ist: string;
   };
 }
 
-function getIstGreeting(firstName: string): { greeting: string; dateStr: string } {
+function getIstGreeting(fullName: string): { greeting: string; dateStr: string } {
   const now = new Date();
-  const hourStr = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", hour12: false });
-  const hr = parseInt(hourStr, 10) || 9;
-  const part = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
-  const dateStr = now.toLocaleDateString("en-IN", {
+  const hourStr = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "numeric",
+    hour12: false,
+  }).format(now);
+  const h = Number(hourStr) || 9;
+  const salutation = h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+  const words = (fullName || "").trim().split(/\s+/).filter(Boolean);
+  const firstWord = words.find((w) => w.toLowerCase() !== "vivoquest") || "Admin";
+  const dateStr = new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata",
     weekday: "long",
     day: "numeric",
     month: "long",
     year: "numeric",
-  });
-  return { greeting: `${part}, ${firstName}`, dateStr };
+  }).format(now);
+  return { greeting: `${salutation}, ${firstWord}`, dateStr };
 }
 
-function useCountUp(target: number, reduceMotion: boolean, animateOnceRef: React.MutableRefObject<boolean>): number {
-  const [val, setVal] = useState(target);
+function Sparkline({ values }: { values: number[] }) {
+  if (!values || values.length < 2) return null;
+  const max = Math.max(1, ...values);
+  const pts = values
+    .map((v, i) => {
+      const x = (i / (values.length - 1)) * 72;
+      const y = 24 - (v / max) * 20;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  return (
+    <svg viewBox="0 0 72 26" className="h-6 w-18 shrink-0" aria-hidden="true">
+      <polyline fill="none" stroke="#6D42E8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" points={pts} />
+    </svg>
+  );
+}
+
+function AnimatedNumber({ value, reduceMotion, prefix = "" }: { value: number; reduceMotion: boolean; prefix?: string }) {
+  const [display, setDisplay] = useState(value);
+  const prevRef = useRef<number | null>(null);
+
   useEffect(() => {
-    if (reduceMotion || animateOnceRef.current) {
-      setVal(target);
+    if (reduceMotion || prevRef.current !== null) {
+      setDisplay(value);
+      prevRef.current = value;
       return;
     }
-    let frame = 0;
+    prevRef.current = value;
     const start = performance.now();
-    const dur = 580;
-    const step = (now: number) => {
+    const dur = 550;
+    let raf = 0;
+    const tick = (now: number) => {
       const p = Math.min(1, (now - start) / dur);
-      const eased = 1 - Math.pow(1 - p, 3);
-      setVal(Math.round(target * eased));
-      if (p < 1) frame = requestAnimationFrame(step);
-      else animateOnceRef.current = true;
+      setDisplay(Math.round(value * p));
+      if (p < 1) raf = requestAnimationFrame(tick);
     };
-    frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
-  }, [target, reduceMotion, animateOnceRef]);
-  return val;
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value, reduceMotion]);
+
+  return (
+    <span>
+      {prefix}
+      {display.toLocaleString("en-IN")}
+    </span>
+  );
 }
 
 export default function AdminOverviewPage() {
   const router = useRouter();
   const [userName, setUserName] = useState("VivoQuest Admin");
+  const [range, setRange] = useState<RangeKey>("7d");
   const [data, setData] = useState<OverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [workloadTab, setWorkloadTab] = useState<"nursing" | "non_nursing">("nursing");
-  const [staffSearch, setStaffSearch] = useState("");
   const [reduceMotion, setReduceMotion] = useState(false);
-  const animatedRef = useRef(false);
 
   useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("vq_overview_range");
+      if (saved === "today" || saved === "7d" || saved === "30d") setRange(saved);
+    } catch {}
     if (typeof window !== "undefined" && window.matchMedia) {
-      setReduceMotion(window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+      setReduceMotion(mq.matches);
+      const onChange = (e: MediaQueryListEvent) => setReduceMotion(e.matches);
+      mq.addEventListener?.("change", onChange);
+      return () => mq.removeEventListener?.("change", onChange);
     }
   }, []);
 
-  const loadOverview = useCallback(
-    async (token: string, silent = false) => {
-      if (!silent) setLoading(true);
+  const load = useCallback(
+    async (token: string, r: RangeKey, isRefresh = false) => {
+      if (!isRefresh) setLoading(true);
       setError("");
       try {
-        const res = await fetch(`${API_URL}/admin/analytics/overview`, {
+        const res = await fetch(`${API_URL}/admin/analytics/overview?range=${r}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (res.status === 401 || res.status === 403) {
           clearSessionAndRedirect(router);
           return;
         }
-        if (!res.ok) {
-          setError("Could not load overview metrics. Please try again.");
-          return;
-        }
+        if (!res.ok) throw new Error("Could not load overview metrics.");
         setData(await res.json());
-      } catch {
-        setError("Could not reach backend server.");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not load overview metrics.");
       } finally {
-        setLoading(false);
+        if (!isRefresh) setLoading(false);
       }
     },
-    [router]
+    [router],
   );
 
   useEffect(() => {
     const sess = getAdminSession();
     if (!sess) {
-      router.replace("/login");
+      clearSessionAndRedirect(router);
       return;
     }
-    setUserName(sess.name);
-    loadOverview(sess.token, false);
-    const id = window.setInterval(() => loadOverview(sess.token, true), 60_000);
-    return () => window.clearInterval(id);
-  }, [loadOverview, router]);
+    setUserName(sess.name || "VivoQuest Admin");
+    load(sess.token, range, false);
+    const timer = window.setInterval(() => load(sess.token, range, true), 60_000);
+    return () => window.clearInterval(timer);
+  }, [load, range, router]);
+
+  function handleRangeChange(next: RangeKey) {
+    setRange(next);
+    try {
+      window.localStorage.setItem("vq_overview_range", next);
+    } catch {}
+  }
 
   function handleDownloadCsv() {
     if (!data) return;
-    const rows: [string, string | number][] = [
+    const rows: string[][] = [
       ["Metric", "Value"],
-      ["Timezone", data.timezone],
-      ["Extra care requests", data.needs_action.extra_care_requests],
-      ["Unassigned visits", data.needs_action.unassigned_visits],
-      ["Plans waiting approval", data.needs_action.plans_waiting_approval],
-      ["Open support tickets", data.needs_action.open_support_tickets],
-      ["Cover requests", data.needs_action.cover_requests],
-      ["Open concerns", data.needs_action.open_concerns],
-      ["Visits today (IST)", data.kpis.visits_today],
-      ["Visits this week (IST)", data.kpis.visits_this_week],
-      ["Active patients", data.kpis.active_patients],
-      ["Completed this month (IST)", data.kpis.completed_this_month],
-      ["Revenue this month (INR)", data.kpis.revenue_this_month_inr],
+      ["Visits today (IST)", String(data.kpis.visits_today)],
+      ["Visits this week (IST)", String(data.kpis.visits_this_week)],
+      ["Active patients", String(data.kpis.active_patients)],
+      ["Completed this month", String(data.kpis.completed_this_month)],
+      ["Revenue this month (INR)", String(data.kpis.revenue_this_month_inr)],
+      ["Extra care pending", String(data.needs_action.extra_care_requests)],
+      ["Plans to schedule", String(data.needs_action.plans_to_schedule)],
+      ["Unassigned visits", String(data.needs_action.unassigned_visits)],
+      ["Open support tickets", String(data.needs_action.open_support_tickets)],
+      ["Cover requests", String(data.needs_action.cover_requests)],
     ];
-    const csv = rows.map(([k, v]) => `${csvSafeCell(k)},${csvSafeCell(v)}`).join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const csv = rows.map((r) => r.map(csvSafeCell).join(",")).join("\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "vivoquest_operations_summary.csv";
+    a.download = `vivoquest_overview_${range}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
 
-  const firstName = (userName || "Admin").trim().split(/\s+/)[0];
-  const { greeting, dateStr } = getIstGreeting(firstName);
-
-  const kpis = data?.kpis;
-  const visitsTodayAnim = useCountUp(kpis?.visits_today ?? 0, reduceMotion, animatedRef);
-  const activePatientsAnim = useCountUp(kpis?.active_patients ?? 0, reduceMotion, animatedRef);
-  const completedMonthAnim = useCountUp(kpis?.completed_this_month ?? 0, reduceMotion, animatedRef);
-  const revenueMonthAnim = useCountUp(kpis?.revenue_this_month_inr ?? 0, reduceMotion, animatedRef);
+  const { greeting, dateStr } = getIstGreeting(userName);
+  const rangeLabel = range === "today" ? "Today" : range === "7d" ? "Last 7 days" : "Last 30 days";
 
   const actionCards = data
     ? [
-        { label: "Extra care requests", count: data.needs_action.extra_care_requests, href: "/admin/care-requests" },
-        { label: "Unassigned visits", count: data.needs_action.unassigned_visits, href: "/admin/visits" },
-        { label: "Plans waiting approval", count: data.needs_action.plans_waiting_approval, href: "/admin/patients" },
-        { label: "Open support tickets", count: data.needs_action.open_support_tickets, href: "/admin/support" },
+        { label: "Extra care requests", count: data.needs_action.extra_care_requests, href: "/admin/care-requests?stage=requested" },
+        { label: "Plans to schedule", count: data.needs_action.plans_to_schedule, href: "/admin/visits?day_tab=to_schedule" },
+        { label: "Unassigned visits", count: data.needs_action.unassigned_visits, href: "/admin/visits?day_tab=needs_attention" },
+        { label: "Open support tickets", count: data.needs_action.open_support_tickets, href: "/admin/support-requests?status=open" },
         { label: "Cover requests", count: data.needs_action.cover_requests, href: "/admin/covers" },
         ...(data.needs_action.open_concerns > 0
           ? [{ label: "Open concerns", count: data.needs_action.open_concerns, href: "/admin/concerns" }]
           : []),
+        ...((data.needs_action.overdue_service_leads ?? 0) > 0
+          ? [
+              {
+                label: "Overdue service leads",
+                count: data.needs_action.overdue_service_leads ?? 0,
+                href: "/admin/service-leads?due=overdue",
+              },
+            ]
+          : []),
       ]
     : [];
 
-  const workloadList = data
-    ? (workloadTab === "nursing" ? data.team_workload.nursing_top5 : data.team_workload.non_nursing_top5).filter((s) =>
-        !staffSearch.trim() ? true : s.name.toLowerCase().includes(staffSearch.trim().toLowerCase())
-      )
-    : [];
-
-  const deltaVisits =
-    kpis && kpis.visits_yesterday > 0
-      ? Math.round(((kpis.visits_today - kpis.visits_yesterday) / kpis.visits_yesterday) * 100)
-      : null;
+  const staffRows = [];
 
   return (
     <AppShell
@@ -248,33 +281,52 @@ export default function AdminOverviewPage() {
       role="admin"
       onLogout={() => clearSessionAndRedirect(router)}
     >
-      {/* 1. HEADER */}
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#4520B8]">
+          <p className="text-[11px] font-extrabold uppercase tracking-[0.09em] text-[#6D42E8]">
             PLATFORM OVERVIEW
-          </div>
-          <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-[#17143A] sm:text-[30px]">
+          </p>
+          <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-[#17143A] sm:text-3xl">
             {greeting}
           </h1>
-          <p className="mt-1 text-xs font-medium text-[#667085] sm:text-sm">
-            {dateStr} · Indian time
-          </p>
+          <p className="mt-1 text-xs font-medium text-[#667085]">{dateStr} · Indian time</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex rounded-xl border border-[#E4DFF5] bg-white p-1" role="group" aria-label="Date range">
+            {(
+              [
+                { key: "today", label: "Today" },
+                { key: "7d", label: "7 days" },
+                { key: "30d", label: "30 days" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => handleRangeChange(opt.key)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  range === opt.key ? "bg-[#4520B8] text-white" : "text-[#4A4766] hover:text-[#17143A]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           <Link
             href="/admin/activity-log"
-            className="inline-flex items-center gap-2 rounded-xl border border-[#DDD6F3] bg-white px-4 py-2.5 text-sm font-bold text-[#17143A] shadow-xs transition hover:bg-[#FAF9FE]"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#DDD6F3] bg-white px-3.5 py-2 text-xs font-bold text-[#17143A] hover:bg-[#F3EFFE]"
           >
             <Activity className="h-4 w-4 text-[#4520B8]" />
-            Activity log
+            View activity log
           </Link>
+
           <button
             type="button"
-            disabled={!data}
             onClick={handleDownloadCsv}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#4520B8] px-4 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#3A1A9C] disabled:opacity-50 cursor-pointer"
+            disabled={!data}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#4520B8] px-4 py-2 text-xs font-bold text-white hover:bg-[#3A1A9C] disabled:opacity-50 cursor-pointer"
           >
             <Download className="h-4 w-4" />
             Download summary
@@ -287,18 +339,18 @@ export default function AdminOverviewPage() {
           <ErrorState
             message={error}
             onRetry={() => {
-              const sess = getAdminSession();
-              if (sess) loadOverview(sess.token, false);
+              const s = getAdminSession();
+              if (s) load(s.token, range, false);
             }}
           />
         </div>
       )}
 
-      {loading ? (
+      {loading && !data ? (
         <div className="space-y-6">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {Array.from({ length: 5 }).map((_, i) => (
-              <Skeleton key={i} className="h-24 rounded-[18px]" />
+              <Skeleton key={i} className="h-24 rounded-[20px]" />
             ))}
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -311,37 +363,35 @@ export default function AdminOverviewPage() {
       ) : (
         data && (
           <div className="space-y-6">
-            {/* 2. NEEDS YOUR ACTION TODAY */}
-            <section aria-label="Needs your action today">
-              <h2 className="mb-3 text-sm font-bold text-[#17143A]">Needs your action today</h2>
-              <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
+            {/* Needs your action today */}
+            <section aria-labelledby="needs-action-heading">
+              <h2 id="needs-action-heading" className="mb-3 text-sm font-extrabold text-[#17143A]">
+                Needs your action today
+              </h2>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 xl:grid-cols-6">
                 {actionCards.map((c) => {
-                  const needs = c.count > 0;
+                  const isZero = c.count === 0;
                   return (
                     <Link
                       key={c.label}
                       href={c.href}
-                      className={`group rounded-[18px] border p-4 transition duration-200 motion-reduce:transition-none hover:-translate-y-0.5 hover:shadow-md ${
-                        needs
-                          ? "border-[#FEDF89] bg-[#FFF8EB]"
-                          : "border-[#ABEFC6] bg-[#F2FBF7]"
+                      className={`rounded-[20px] border p-4 transition-all ${
+                        reduceMotion ? "" : "hover:-translate-y-0.5 hover:shadow-md"
+                      } ${
+                        isZero
+                          ? "border-[#CBEBD9] bg-[#ECFDF5] text-[#14693A]"
+                          : "border-[#F9D3AE] bg-[#FFF4E5] text-[#8A4B00]"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-[#17143A]">{c.label}</span>
-                        <span
-                          className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                            needs ? "bg-[#D97706]" : "bg-[#18845B]"
-                          }`}
-                        />
+                        <span className="text-xs font-bold">{c.label}</span>
+                        <span className={`h-2 w-2 rounded-full ${isZero ? "bg-[#18845B]" : "bg-[#D97706]"}`} />
                       </div>
-                      <div className="mt-2 text-2xl font-extrabold text-[#17143A]">{c.count}</div>
-                      <div
-                        className={`mt-1 text-[11px] font-bold ${
-                          needs ? "text-[#8A4B00]" : "text-[#18845B]"
-                        }`}
-                      >
-                        {needs ? "Needs review" : "Clear"}
+                      <div className="mt-2 text-2xl font-extrabold text-[#17143A]">
+                        <AnimatedNumber value={c.count} reduceMotion={reduceMotion} />
+                      </div>
+                      <div className="mt-1 text-[11px] font-semibold">
+                        {isZero ? "Clear" : "Needs review"}
                       </div>
                     </Link>
                   );
@@ -349,411 +399,118 @@ export default function AdminOverviewPage() {
               </div>
             </section>
 
-            {/* 3. KPI ROW (4 cards) */}
+            {/* 4 KPI cards with real sparklines */}
             <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="Key metrics">
-              <div className="rounded-[20px] border border-[#E8E3F7] bg-white p-5 shadow-[0_8px_30px_rgba(43,21,135,0.04)] transition duration-200 hover:-translate-y-0.5 hover:shadow-md">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">VISITS TODAY</div>
-                <div className="mt-2 text-3xl font-extrabold text-[#17143A]">{visitsTodayAnim}</div>
-                <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-[#F3EFFE] px-2.5 py-0.5 text-[11px] font-bold text-[#4520B8]">
-                    {data.kpis.visits_this_week} this week
-                  </span>
-                  {deltaVisits !== null && (
-                    <span className="rounded-full bg-[#ECFDF3] px-2.5 py-0.5 text-[11px] font-bold text-[#18845B]">
-                      {deltaVisits >= 0 ? `+${deltaVisits}%` : `${deltaVisits}%`} vs yesterday
-                    </span>
-                  )}
+              <div className="rounded-[20px] border border-[#E8E3F7] bg-white p-5 shadow-xs">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Visits today</div>
+                    <div className="mt-1 text-3xl font-extrabold text-[#17143A]">
+                      <AnimatedNumber value={data.kpis.visits_today} reduceMotion={reduceMotion} />
+                    </div>
+                  </div>
+                  <Sparkline values={data.sparklines.visits} />
                 </div>
+                <div className="mt-2 text-xs font-bold text-[#4520B8]">{data.kpis.visits_this_week} this week</div>
               </div>
 
-              <div className="rounded-[20px] border border-[#E8E3F7] bg-white p-5 shadow-[0_8px_30px_rgba(43,21,135,0.04)] transition duration-200 hover:-translate-y-0.5 hover:shadow-md">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">ACTIVE PATIENTS</div>
-                <div className="mt-2 text-3xl font-extrabold text-[#17143A]">{activePatientsAnim}</div>
-                <div className="mt-2.5">
-                  <span className="rounded-full bg-[#F3EFFE] px-2.5 py-0.5 text-[11px] font-bold text-[#4520B8]">
-                    Registered records
-                  </span>
+              <div className="rounded-[20px] border border-[#E8E3F7] bg-white p-5 shadow-xs">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Active patients</div>
+                <div className="mt-1 text-3xl font-extrabold text-[#17143A]">
+                  <AnimatedNumber value={data.kpis.active_patients} reduceMotion={reduceMotion} />
                 </div>
+                <div className="mt-2 text-xs font-bold text-[#4520B8]">Active records</div>
               </div>
 
-              <div className="rounded-[20px] border border-[#E8E3F7] bg-white p-5 shadow-[0_8px_30px_rgba(43,21,135,0.04)] transition duration-200 hover:-translate-y-0.5 hover:shadow-md">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">COMPLETED THIS MONTH</div>
-                <div className="mt-2 text-3xl font-extrabold text-[#17143A]">{completedMonthAnim}</div>
-                <div className="mt-2.5">
-                  <span className="rounded-full bg-[#F3EFFE] px-2.5 py-0.5 text-[11px] font-bold text-[#4520B8]">
-                    IST month
-                  </span>
+              <div className="rounded-[20px] border border-[#E8E3F7] bg-white p-5 shadow-xs">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">Completed this month</div>
+                    <div className="mt-1 text-3xl font-extrabold text-[#17143A]">
+                      <AnimatedNumber value={data.kpis.completed_this_month} reduceMotion={reduceMotion} />
+                    </div>
+                  </div>
+                  <Sparkline values={data.sparklines.completed} />
                 </div>
+                <div className="mt-2 text-xs font-bold text-[#4520B8]">IST month</div>
               </div>
 
-              <div className="rounded-[20px] border border-[#E8E3F7] bg-white p-5 shadow-[0_8px_30px_rgba(43,21,135,0.04)] transition duration-200 hover:-translate-y-0.5 hover:shadow-md">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">
-                    REVENUE THIS MONTH
-                  </span>
-                  <span
-                    title="Extra care paid payments + Store paid orders (in INR)"
-                    aria-label="Extra care paid payments plus Store paid orders in INR"
-                    className="text-[#667085] cursor-help"
-                  >
-                    <Info className="h-3.5 w-3.5" />
-                  </span>
+              <div
+                className="rounded-[20px] border border-[#E8E3F7] bg-white p-5 shadow-xs"
+                title="Sum of paid Extra Care payments plus paid Store orders in the current IST month."
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-[#667085]">
+                      Revenue this month <Info className="h-3.5 w-3.5 text-[#667085]" />
+                    </div>
+                    <div className="mt-1 text-3xl font-extrabold text-[#17143A]">
+                      <AnimatedNumber value={data.kpis.revenue_this_month_inr} prefix="₹" reduceMotion={reduceMotion} />
+                    </div>
+                  </div>
+                  <Sparkline values={data.sparklines.revenue} />
                 </div>
-                <div className="mt-2 text-3xl font-extrabold text-[#17143A]">
-                  {formatInr(revenueMonthAnim)}
-                </div>
-                <div className="mt-2.5">
-                  <span className="rounded-full bg-[#F3EFFE] px-2.5 py-0.5 text-[11px] font-bold text-[#4520B8]">
-                    Extra care + store
-                  </span>
-                </div>
+                <div className="mt-2 text-xs font-bold text-[#4520B8]">Extra care + Store</div>
               </div>
             </section>
 
-            {/* 4. CHART ROW */}
-            <OverviewCharts
-              totalVisits={data.total_visits}
-              dailySeries={data.daily_series}
-              visitsByStatus={data.visits_by_status}
-              reduceMotion={reduceMotion}
-            />
-
-            {/* 5. TODAY'S VISITS + TEAM WORKLOAD */}
-            <div className="grid gap-6 lg:grid-cols-12">
-              <Card
-                title="Today's visits"
-                subtitle={`Next ${data.todays_visits.length} of ${data.todays_visits_total} visits today (IST)`}
-                action={
-                  <Link href="/admin/visits" className="text-xs font-bold text-[#4520B8] hover:underline">
-                    View all {data.todays_visits_total}
-                  </Link>
-                }
-                className="lg:col-span-7"
-              >
-                {data.todays_visits.length === 0 ? (
-                  <EmptyState
-                    icon={<Clock className="h-5 w-5" />}
-                    title="No visits scheduled today"
-                    description="Today's IST visits will appear here."
-                  />
-                ) : (
-                  <ul className="divide-y divide-[#F1EEFA]">
-                    {data.todays_visits.map((v) => {
-                      const unassigned = v.nurse_name === "Not assigned";
-                      return (
-                        <li key={v.visit_id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                          <div className="flex items-center gap-3 text-sm">
-                            <span className="w-16 font-bold text-[#17143A]">{v.time}</span>
-                            <span className="font-semibold text-[#17143A]">{v.patient_label}</span>
-                            <span className="text-[#667085]">· {v.nurse_name}</span>
-                          </div>
-                          {unassigned ? (
-                            <span className="rounded-full border border-[#FEDF89] bg-[#FFFAEB] px-2.5 py-0.5 text-xs font-bold text-[#8A4B00]">
-                              Needs nurse
-                            </span>
-                          ) : (
-                            <StatusChip status={v.status} />
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </Card>
-
-              <Card
-                title="Team workload"
-                subtitle={`Busiest first · Top 5 of ${data.team_workload.nursing_count + data.team_workload.non_nursing_count} staff`}
-                action={
-                  <Link href="/admin/team-workload" className="text-xs font-bold text-[#4520B8] hover:underline">
-                    View all
-                  </Link>
-                }
-                className="lg:col-span-5"
-              >
-                <div className="space-y-3">
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setWorkloadTab("nursing")}
-                      className={`rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-                        workloadTab === "nursing"
-                          ? "bg-[#4520B8] text-white"
-                          : "border border-[#E8E3F7] bg-[#FAF9FE] text-[#4A4766]"
-                      }`}
-                    >
-                      Nursing {data.team_workload.nursing_count}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setWorkloadTab("non_nursing")}
-                      className={`rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-                        workloadTab === "non_nursing"
-                          ? "bg-[#4520B8] text-white"
-                          : "border border-[#E8E3F7] bg-[#FAF9FE] text-[#4A4766]"
-                      }`}
-                    >
-                      Non-nursing {data.team_workload.non_nursing_count}
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap gap-2 text-[11px] font-bold">
-                    <span className="rounded-full bg-[#ECFDF3] px-2.5 py-0.5 text-[#18845B]">
-                      ● On duty {data.team_workload.on_duty_count}
-                    </span>
-                    <span className="rounded-full bg-[#F3EFFE] px-2.5 py-0.5 text-[#4520B8]">
-                      Free {data.team_workload.free_today_count}
-                    </span>
-                  </div>
-
-                  {workloadList.length === 0 ? (
-                    <EmptyState
-                      icon={<Users className="h-5 w-5" />}
-                      title="No matching staff"
-                      description="No active staff found in this category."
-                    />
-                  ) : (
-                    <div className="space-y-2.5 pt-1">
-                      {workloadList.map((s) => {
-                        const over = s.visits > data.team_workload.daily_limit;
-                        const pct = Math.min(100, Math.round((s.visits / Math.max(data.team_workload.daily_limit + 2, 1)) * 100));
-                        return (
-                          <div key={s.staff_id} className="grid grid-cols-12 items-center gap-2 text-xs">
-                            <span className="col-span-4 truncate font-semibold text-[#17143A]">{s.name}</span>
-                            <div className="col-span-7 h-2.5 overflow-hidden rounded-full bg-[#F3EFFE]">
-                              <div
-                                className={`h-full rounded-full transition-all duration-500 motion-reduce:transition-none ${
-                                  over ? "bg-[#B42318]" : "bg-[#4520B8]"
-                                }`}
-                                style={{ width: `${Math.max(pct, s.visits > 0 ? 12 : 4)}%` }}
-                              />
-                            </div>
-                            <span className={`col-span-1 text-right font-bold ${over ? "text-[#B42318]" : "text-[#17143A]"}`}>
-                              {s.visits}
-                            </span>
-                          </div>
-                        );
-                      })}
+            {data.service_leads_sla && (
+              <section className="flex flex-wrap items-center justify-between gap-4 rounded-[20px] border border-[#ECE8F8] bg-white px-5 py-3.5 shadow-sm shadow-[#4520B8]/5">
+                <div className="flex flex-wrap items-center gap-4">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">
+                      Leads called within 2 hours ({rangeLabel})
                     </div>
-                  )}
-
-                  <div className="relative pt-1">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#667085]" />
-                    <input
-                      type="search"
-                      value={staffSearch}
-                      onChange={(e) => setStaffSearch(e.target.value)}
-                      placeholder="Search staff by name"
-                      aria-label="Search top staff by name"
-                      className="w-full rounded-xl border border-[#E8E3F7] bg-[#FAF9FE] py-1.5 pl-8 pr-3 text-xs text-[#17143A] placeholder:text-[#667085] focus:border-[#4520B8] focus:bg-white focus:outline-none"
-                    />
+                    <div className="mt-0.5 flex items-baseline gap-2">
+                      <span className="text-xl font-extrabold text-[#17143A]">
+                        {data.service_leads_sla.called_within_2h_pct !== null
+                          ? `${data.service_leads_sla.called_within_2h_pct}%`
+                          : "No leads in range"}
+                      </span>
+                      {data.service_leads_sla.total_in_range > 0 && (
+                        <span className="text-xs font-medium text-[#667085]">
+                          {data.service_leads_sla.called_within_2h} of {data.service_leads_sla.total_in_range}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="h-8 w-px bg-[#ECE8F8]" />
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085]">
+                      Overdue leads
+                    </div>
+                    <div
+                      className={`mt-0.5 text-xl font-extrabold ${
+                        data.service_leads_sla.overdue_count > 0 ? "text-[#B42318]" : "text-[#18845B]"
+                      }`}
+                    >
+                      {data.service_leads_sla.overdue_count}
+                    </div>
                   </div>
                 </div>
-              </Card>
-            </div>
-
-            {/* 6. IMPORTANT EVENTS + SYSTEM STATUS & QUICK ACTIONS */}
-            <div className="grid gap-6 lg:grid-cols-12">
-              <Card
-                title="Important events"
-                subtitle="Only security & financial changes. Sign-ins are in the activity log."
-                action={
-                  <Link href="/admin/activity-log" className="text-xs font-bold text-[#4520B8] hover:underline">
-                    View full activity log
-                  </Link>
-                }
-                className="lg:col-span-7"
-              >
-                {data.important_events.length === 0 ? (
-                  <EmptyState
-                    icon={<ShieldAlert className="h-5 w-5" />}
-                    title="No security events yet"
-                    description="Price changes, failed sign-ins, refunds, and deletes will appear here."
-                  />
-                ) : (
-                  <ul className="divide-y divide-[#F1EEFA]">
-                    {data.important_events.map((ev) => (
-                      <li key={ev.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
-                        <div className="flex items-center gap-2.5">
-                          <span
-                            className={`h-2 w-2 shrink-0 rounded-full ${
-                              ev.result === "Blocked" ? "bg-[#B42318]" : "bg-[#4520B8]"
-                            }`}
-                          />
-                          <span className="font-semibold text-[#17143A]">{ev.readable_action}</span>
-                          <span className="text-xs text-[#667085]">({ev.target})</span>
-                        </div>
-                        <span className="text-xs text-[#667085]">
-                          {ev.created_at
-                            ? new Date(ev.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
-                            : ""}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Card>
-
-              <div className="space-y-6 lg:col-span-5">
-                <Card
-                  title="System status"
-                  subtitle="Checked from live health"
-                  action={
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold ${
-                        data.system_status.server === "Working" && data.system_status.database === "Working"
-                          ? "bg-[#ECFDF5] text-[#18845B]"
-                          : "bg-[#FEF2F2] text-[#B42318]"
-                      }`}
-                    >
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          data.system_status.server === "Working" && data.system_status.database === "Working"
-                            ? `bg-[#18845B] ${reduceMotion ? "" : "animate-pulse"}`
-                            : "bg-[#B42318]"
-                        }`}
-                        aria-hidden="true"
-                      />
-                      {data.system_status.server === "Working" && data.system_status.database === "Working"
-                        ? "Core live"
-                        : "Check needed"}
-                    </span>
-                  }
+                <Link
+                  href="/admin/service-leads"
+                  className="rounded-xl bg-[#F3EFFE] px-3.5 py-2 text-xs font-bold text-[#3A1A9C] hover:bg-[#EAE4FF]"
                 >
-                  <div className="space-y-2.5">
-                    {[
-                      {
-                        label: "Server",
-                        hint: "API runtime",
-                        value: data.system_status.server,
-                        icon: Server,
-                        tone:
-                          data.system_status.server === "Working"
-                            ? "ok"
-                            : "bad",
-                      },
-                      {
-                        label: "Database",
-                        hint: "PostgreSQL",
-                        value: data.system_status.database,
-                        icon: Database,
-                        tone:
-                          data.system_status.database === "Working"
-                            ? "ok"
-                            : "bad",
-                      },
-                      {
-                        label: "Email sending",
-                        hint: "SMTP alerts",
-                        value: data.system_status.email_sending,
-                        icon: Mail,
-                        tone:
-                          data.system_status.email_sending === "Configured"
-                            ? "ok"
-                            : "warn",
-                      },
-                      {
-                        label: "Last backup",
-                        hint: "Snapshot record",
-                        value: data.system_status.last_backup,
-                        icon: HardDrive,
-                        tone:
-                          data.system_status.last_backup === "Not recorded"
-                            ? "neutral"
-                            : "ok",
-                      },
-                    ].map((row) => {
-                      const Icon = row.icon;
-                      const iconBox =
-                        row.tone === "ok"
-                          ? "bg-[#ECFDF5] text-[#18845B]"
-                          : row.tone === "bad"
-                            ? "bg-[#FEF2F2] text-[#B42318]"
-                            : row.tone === "warn"
-                              ? "bg-[#FFF4E5] text-[#8A4B00]"
-                              : "bg-[#F3EFFE] text-[#4520B8]";
-                      const pillStyle =
-                        row.tone === "ok"
-                          ? "bg-[#ECFDF5] text-[#18845B] border-[#A7F3D0]"
-                          : row.tone === "bad"
-                            ? "bg-[#FEF2F2] text-[#B42318] border-[#FECACA]"
-                            : row.tone === "warn"
-                              ? "bg-[#FFF4E5] text-[#8A4B00] border-[#FDE68A]"
-                              : "bg-[#F4F3FA] text-[#4B5565] border-[#E4DFF5]";
-                      const dotStyle =
-                        row.tone === "ok"
-                          ? "bg-[#18845B]"
-                          : row.tone === "bad"
-                            ? "bg-[#B42318]"
-                            : row.tone === "warn"
-                              ? "bg-[#D97706]"
-                              : "bg-[#667085]";
-                      return (
-                        <div
-                          key={row.label}
-                          className="flex items-center justify-between gap-3 rounded-2xl border border-[#EFEAFF] bg-[#FAF8FF] px-3.5 py-2.5 transition-colors hover:border-[#DDD5FA] hover:bg-white"
-                        >
-                          <div className="flex min-w-0 items-center gap-3">
-                            <span
-                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${iconBox}`}
-                              aria-hidden="true"
-                            >
-                              <Icon className="h-4 w-4" />
-                            </span>
-                            <div className="min-w-0">
-                              <p className="text-sm font-bold text-[#17143A]">{row.label}</p>
-                              <p className="text-[11px] font-medium text-[#667085]">{row.hint}</p>
-                            </div>
-                          </div>
-                          <span
-                            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold ${pillStyle}`}
-                          >
-                            <span className={`h-1.5 w-1.5 rounded-full ${dotStyle}`} aria-hidden="true" />
-                            {row.value}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="mt-3 flex items-center justify-between border-t border-[#EFEAFF] pt-2.5 text-[11px] text-[#667085]">
-                    <span>
-                      IST{" "}
-                      {new Date(data.server_time_ist).toLocaleTimeString("en-IN", {
-                        timeZone: "Asia/Kolkata",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                    <Link href="/admin/settings" className="font-bold text-[#4520B8] hover:underline">
-                      Settings
-                    </Link>
-                  </div>
-                </Card>
+                  Open Service leads
+                </Link>
+              </section>
+            )}
 
-                <Card title="Quick actions">
-                  <div className="flex flex-wrap gap-2">
-                    <Link
-                      href="/admin/visits"
-                      className="rounded-xl bg-[#F3EFFE] px-3.5 py-2 text-xs font-bold text-[#4520B8] hover:bg-[#EAE4FF]"
-                    >
-                      Assign a visit
-                    </Link>
-                    <Link
-                      href="/admin/nurses"
-                      className="rounded-xl bg-[#F3EFFE] px-3.5 py-2 text-xs font-bold text-[#4520B8] hover:bg-[#EAE4FF]"
-                    >
-                      Add a nurse
-                    </Link>
-                    <Link
-                      href="/admin/patients"
-                      className="rounded-xl bg-[#F3EFFE] px-3.5 py-2 text-xs font-bold text-[#4520B8] hover:bg-[#EAE4FF]"
-                    >
-                      Approve plans
-                    </Link>
-                  </div>
-                </Card>
-              </div>
-            </div>
+            {/* Charts + Workload + Revenue split + System status */}
+            <OverviewCharts
+              rangeLabel={rangeLabel}
+              totalVisits={data.total_visits}
+              dailySeries={data.daily_series}
+              visitsByCity={data.visits_by_city}
+              extraCarePipeline={data.extra_care_pipeline}
+              visitCompletion={data.visit_completion}
+              supportBySender={data.support_by_sender}
+              revenueSplit={data.revenue_split}
+              teamWorkload={data.team_workload}
+              systemStatus={data.system_status}
+              reduceMotion={reduceMotion}
+            />
           </div>
         )
       )}

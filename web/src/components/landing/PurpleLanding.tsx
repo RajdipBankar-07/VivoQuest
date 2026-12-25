@@ -1,22 +1,24 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import {
   Activity,
   ArrowRight,
+  Box,
   Check,
   ChevronRight,
   ClipboardCheck,
+  Droplets,
+  Heart,
   HeartPulse,
   Home,
   Lock,
-  Microscope,
-  Package,
+  MessageCircle,
+  PlusCircle,
   ShieldCheck,
   Stethoscope,
-  Syringe,
   UserCheck,
-  UserPlus,
   Users,
 } from "lucide-react";
 import { useLanguage } from "@/i18n/LanguageContext";
@@ -24,23 +26,32 @@ import { SiteHeader } from "./SiteHeader";
 import { SiteFooter } from "./SiteFooter";
 import { LockedHero } from "./LockedHero";
 import { StoreMarketplaceSection } from "./StoreMarketplaceSection";
+import { ServiceBookingModal } from "./ServiceBookingModal";
+import { ACTIVE_HOMECARE_SERVICES } from "@/lib/servicesCatalog";
 
 const ROLE_ICONS = [HeartPulse, Users, Activity, Stethoscope, ClipboardCheck];
 
-const HOMECARE_SERVICES = [
-  { label: "Lab Tests", icon: Microscope, href: "/coming-soon?page=lab-tests" },
-  { label: "Full Body Packages", icon: Package, href: "/coming-soon?page=full-body-packages" },
-  { label: "Physiotherapy", icon: Activity, href: "/coming-soon?page=physiotherapy" },
-  { label: "Critical Care & ICU Services", icon: HeartPulse, href: "/services/long-term-care" },
-  { label: "Nursing Care", icon: UserPlus, href: "/services/home-visit" },
-  { label: "Healthcare Attendants", icon: Users, href: "/services/long-term-care" },
-  { label: "Nursing Procedure", icon: Syringe, href: "/services/home-visit" },
-  { label: "Doctor Visit", icon: Home, href: "/services/hospital-discharge" },
-];
+const SERVICE_ICONS: Record<string, typeof Heart> = {
+  "elder-care": Heart,
+  "nursing-care": PlusCircle,
+  physiotherapy: Activity,
+  "diabetes-care": Droplets,
+  "trained-attendants": Users,
+  "medical-equipment": Box,
+  counselling: MessageCircle,
+};
 
 export function PurpleLanding() {
   const { lang, t } = useLanguage();
   const isMr = lang === "mr";
+  const [bookingOpen, setBookingOpen] = useState(false);
+  const [bookingSlug, setBookingSlug] = useState("elder-care");
+  const [nursingChoice, setNursingChoice] = useState<"Nursing" | "Non-nursing">("Nursing");
+
+  const openBooking = (slug: string) => {
+    setBookingSlug(slug);
+    setBookingOpen(true);
+  };
 
   const scrollToWorkspaces = () => {
     const el = document.getElementById("workspaces");
@@ -100,35 +111,168 @@ export function PurpleLanding() {
         </div>
       </section>
 
-      {/* VIVOQUEST HOMECARE SERVICES 8-ICON STRIP */}
-      <section id="homecare-services" className="scroll-mt-32 mx-auto max-w-[1440px] px-4 py-14 sm:px-6 lg:px-8">
-        <h2
-          className="text-center text-2xl font-bold tracking-tight text-[#17143A] sm:text-3xl"
-          style={{ fontFamily: "var(--font-poppins), sans-serif" }}
-        >
-          VivoQuest Homecare Services
-        </h2>
+      {/* CARE AT HOME SERVICES (7 active services + Talk to us) */}
+      <section id="homecare-services" className="scroll-mt-32 mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8">
+        <div className="text-center">
+          <div className="text-xs font-extrabold uppercase tracking-widest text-[#4520B8]">
+            {isMr ? "घरीच आरोग्य सेवा · विश्वासार्ह मदत" : "CARE AT HOME · TRUSTED CLINICAL SUPPORT"}
+          </div>
+          <h2
+            className="mt-1.5 text-2xl font-bold tracking-tight text-[#17143A] sm:text-3xl"
+            style={{ fontFamily: "var(--font-poppins), sans-serif" }}
+          >
+            {isMr ? "तज्ज्ञ आरोग्य सेवा, आता तुमच्या घरी" : "Trusted Clinical Care, Delivered at Home"}
+          </h2>
+          <p className="mx-auto mt-2 max-w-2xl text-sm text-[#4A4766]">
+            {isMr
+              ? "पडताळलेले नर्स, फिजिओथेरपिस्ट आणि प्रशिक्षित सेवक तुमच्या घरी सेवा देतात—प्रत्येक भेटीच्या डिजिटल अपडेटसह."
+              : "Background-verified nurses, physiotherapists, and trained attendants visit your home—with clear digital updates for your family."}
+          </p>
+        </div>
 
-        <div className="mt-8 grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
-          {HOMECARE_SERVICES.map((item) => {
-            const Icon = item.icon;
+        <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+          {ACTIVE_HOMECARE_SERVICES.map((svc) => {
+            const Icon = SERVICE_ICONS[svc.slug] || Heart;
+            const highlights = (isMr ? svc.includedMr : svc.included).slice(0, 2);
             return (
-              <Link
-                key={item.label}
-                href={item.href}
-                className="group flex flex-col items-center justify-center rounded-2xl border border-[#ECE8F8] bg-white px-3 py-5 text-center shadow-xs transition hover:-translate-y-0.5 hover:border-[#C9B8FF] hover:shadow-md hover:shadow-[#5B2FD6]/10"
+              <div
+                key={svc.slug}
+                className="group flex flex-col justify-between overflow-hidden rounded-3xl border border-[#ECE8F8] bg-white shadow-sm shadow-[#4520B8]/5 motion-safe:transition motion-safe:hover:-translate-y-1 hover:border-[#C9B8FF] hover:shadow-xl hover:shadow-[#4520B8]/10"
               >
-                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#F8F5FF] text-[#5B2FD6] transition group-hover:bg-[#5B2FD6] group-hover:text-white">
-                  <Icon className="h-6 w-6 stroke-[1.6]" />
+                <div>
+                  {/* Full 4:3 image container so faces & scene are never awkwardly cropped */}
+                  <Link
+                    href={`/services/${svc.slug}`}
+                    className="relative block aspect-[4/3] w-full overflow-hidden bg-[#F3EFFE]"
+                  >
+                    <img
+                      src={svc.image}
+                      alt={isMr ? svc.titleMr : svc.title}
+                      className="h-full w-full object-cover object-center transition duration-500 group-hover:scale-105"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#17143A]/55 via-[#17143A]/10 to-transparent" />
+
+                    {/* Frosted glass category pill */}
+                    <div className="absolute bottom-3 left-3 flex items-center gap-2 rounded-full bg-white/90 px-3 py-1.5 text-[11px] font-semibold text-[#17143A] shadow-sm backdrop-blur-md">
+                      <Icon className="h-3.5 w-3.5 text-[#4520B8]" />
+                      <span>{isMr ? svc.cardTagMr : svc.cardTag}</span>
+                    </div>
+                  </Link>
+
+                  <div className="p-5 pb-0">
+                    <h3
+                      className="text-lg font-semibold tracking-tight text-[#17143A]"
+                      style={{ fontFamily: "var(--font-poppins), sans-serif" }}
+                    >
+                      {isMr ? svc.titleMr : svc.title}
+                    </h3>
+                    <p className="mt-1.5 text-[13px] font-normal leading-relaxed text-[#524E6E]">
+                      {isMr ? svc.shortDescMr : svc.shortDesc}
+                    </p>
+
+                    {/* 2 concise value highlights so every card feels rich & complete */}
+                    <ul className="mt-3.5 space-y-1.5 border-t border-[#F3EFFE] pt-3">
+                      {highlights.map((pt) => (
+                        <li key={pt} className="flex items-start gap-2 text-xs text-[#344054]">
+                          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#18845B]" />
+                          <span className="line-clamp-1">{pt}</span>
+                        </li>
+                      ))}
+                    </ul>
+
+                    {svc.hasSubOption && (
+                      <div className="mt-3.5 flex items-center gap-2">
+                        {(["Nursing", "Non-nursing"] as const).map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => setNursingChoice(opt)}
+                            className={`rounded-full px-3.5 py-1 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-[#4520B8] ${
+                              nursingChoice === opt
+                                ? "bg-[#4520B8] text-white shadow-xs"
+                                : "bg-[#F3EFFE] text-[#3A1A9C] hover:bg-[#EAE4FF]"
+                            }`}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <span className="mt-3 text-xs font-medium leading-snug text-[#4A4766] group-hover:text-[#1B0A5C]">
-                  {item.label}
-                </span>
-              </Link>
+
+                <div className="mt-5 grid grid-cols-2 gap-2.5 p-5 pt-0">
+                  <Link
+                    href={`/services/${svc.slug}`}
+                    className="flex h-10 items-center justify-center rounded-xl bg-[#F3EFFE] text-xs font-semibold text-[#3A1A9C] transition hover:bg-[#EAE4FF] focus:outline-none focus:ring-2 focus:ring-[#4520B8]"
+                  >
+                    {isMr ? "अधिक माहिती" : "Learn more"}
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => openBooking(svc.slug)}
+                    className="flex h-10 items-center justify-center rounded-xl bg-[#4520B8] text-xs font-semibold text-white shadow-xs shadow-[#4520B8]/20 transition hover:bg-[#3A1A9C] focus:outline-none focus:ring-2 focus:ring-[#4520B8]"
+                  >
+                    {isMr ? "बुक करा" : "Book now"}
+                  </button>
+                </div>
+              </div>
             );
           })}
+
+          {/* Talk to us card spanning 2 columns on desktop */}
+          <div className="relative flex flex-col justify-between overflow-hidden rounded-3xl bg-gradient-to-br from-[#3A1A9C] via-[#4520B8] to-[#5B2FD8] p-7 text-white shadow-lg shadow-[#4520B8]/20 md:col-span-2">
+            <div>
+              <span className="inline-flex rounded-full bg-white/15 px-3.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-white backdrop-blur-xs">
+                {isMr ? "वैयक्तिक सल्ला" : "Personalized Care Guidance"}
+              </span>
+              <h3
+                className="mt-4 text-2xl font-semibold tracking-tight"
+                style={{ fontFamily: "var(--font-poppins), sans-serif" }}
+              >
+                {isMr ? "कोणती सेवा निवडावी हे समजत नाही का?" : "Not sure which care plan fits your family?"}
+              </h3>
+              <p className="mt-2.5 max-w-xl text-sm font-normal leading-relaxed text-[#E7DFFF]">
+                {isMr
+                  ? "रुग्णाची स्थिती आम्हाला सांगा—आमची क्लिनिकल केअर टीम तुम्हाला कॉल करून योग्य सेवा, कालावधी आणि वेळापत्रक सुचवेल."
+                  : "Tell us what your loved one needs and our clinical care team will call you back to recommend the right support, duration, and schedule."}
+              </p>
+
+              <div className="mt-5 grid gap-2.5 sm:grid-cols-2 max-w-xl">
+                {[
+                  isMr ? "तज्ज्ञ केअर कोऑर्डिनेटरचा मोफत कॉल" : "Free clinical care coordinator callback",
+                  isMr ? "मराठी, हिंदी आणि इंग्रजीमध्ये सेवा" : "Caregivers matched to your language",
+                  isMr ? "गरजेनुसार ४, १२ किंवा २४ तास पर्याय" : "Flexible single-visit, 12-hr & 24-hr shifts",
+                  isMr ? "प्रत्येक भेटीचे डिजिटल अपडेट्स" : "Digital visit updates for family peace of mind",
+                ].map((pt) => (
+                  <div key={pt} className="flex items-center gap-2 text-xs text-[#F3EFFE]">
+                    <Check className="h-4 w-4 shrink-0 text-[#86EFAC]" />
+                    <span>{pt}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="mt-6">
+              <button
+                type="button"
+                onClick={() => openBooking("elder-care")}
+                className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-white px-6 text-xs font-bold text-[#3A1A9C] shadow-sm transition hover:bg-[#F3EFFE] focus:outline-none focus:ring-2 focus:ring-white"
+              >
+                {isMr ? "आमच्याशी बोला" : "Talk to our care team"}
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
         </div>
       </section>
+
+      <ServiceBookingModal
+        open={bookingOpen}
+        initialServiceSlug={bookingSlug}
+        initialSubOption={nursingChoice}
+        sourcePage="/"
+        onClose={() => setBookingOpen(false)}
+      />
 
       {/* PROMO BANNERS (below Homecare Services icon strip) */}
       <section id="promo-banners" className="scroll-mt-32 mx-auto max-w-5xl px-4 pb-16 sm:px-6 lg:px-8">

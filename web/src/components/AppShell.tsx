@@ -20,6 +20,7 @@ import {
   Menu,
   MessageSquare,
   Percent,
+  PhoneCall,
   RefreshCw,
   Search,
   Settings,
@@ -37,7 +38,7 @@ import { Avatar } from "./ui";
 export interface NavItem {
   label: string;
   href: string;
-  badgeKey?: "support_queue" | "extra_care_requests" | "cover_requests" | "patient_support" | "concerns";
+  badgeKey?: "support_queue" | "extra_care_requests" | "cover_requests" | "patient_support" | "concerns" | "service_leads";
   pill?: string;
   icon?: React.ReactNode;
 }
@@ -91,6 +92,13 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
       group: "MONITOR",
       items: [
         { label: "Overview", href: "/admin", icon: <Home className="h-4 w-4 shrink-0" /> },
+        {
+          label: "Homecare Leads",
+          href: "/admin/service-leads",
+          badgeKey: "service_leads",
+          pill: "New",
+          icon: <PhoneCall className="h-4 w-4 shrink-0" />,
+        },
         {
           label: "Extra care requests",
           href: "/admin/care-requests",
@@ -167,6 +175,18 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
       items: [
         { label: "Plan Reviews", href: "/doctor", icon: <FileText className="h-4 w-4 shrink-0" /> },
         { label: "My Patients", href: "/doctor/patients", icon: <Users className="h-4 w-4 shrink-0" /> },
+      ],
+    },
+  ],
+  care_coordinator: [
+    {
+      group: "LEADS",
+      items: [
+        {
+          label: "Service leads",
+          href: "/admin/service-leads",
+          icon: <PhoneCall className="h-4 w-4 shrink-0" />,
+        },
       ],
     },
   ],

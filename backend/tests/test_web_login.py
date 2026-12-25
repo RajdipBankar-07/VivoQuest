@@ -56,7 +56,7 @@ def test_web_login_blocks_nurse_patient_family_without_enumeration():
             blocked = client.post("/auth/web-login", json={"email": email, "password": "User123!"})
             assert blocked.status_code == 403
             assert "access_token" not in blocked.json()
-            assert "doctors and administrators" in blocked.json()["detail"].lower()
+            assert "please download the vivoquest app" in blocked.json()["detail"].lower()
 
 
 def test_mobile_login_keeps_working_and_mobile_tokens_blocked_on_web_only_apis():

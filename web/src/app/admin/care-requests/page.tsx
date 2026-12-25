@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Download, MessageCircle, Search, Settings, ShieldAlert, Trash2, UserCheck, Users } from "lucide-react";
+import { Download, MessageCircle, Search, Settings, ShieldAlert, Trash2, UserCheck, Users, X } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import {
   Button,
@@ -154,6 +154,9 @@ export default function AdminExtraCareRequestsPage() {
   const [timeoutMins, setTimeoutMins] = useState(30);
 
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [actionModalOpen, setActionModalOpen] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState<10 | 20 | 50>(10);
   const [matchingStaff, setMatchingStaff] = useState<MatchingStaffRow[]>([]);
   const [staffLoading, setStaffLoading] = useState(false);
   const [staffSort, setStaffSort] = useState<"nearest" | "name">("nearest");
@@ -271,6 +274,10 @@ export default function AdminExtraCareRequestsPage() {
   useEffect(() => {
     loadMatchingStaff();
   }, [loadMatchingStaff]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [activeTab, areaFilter, careType, dateFilter, gender, searchText]);
 
   async function openSettingsModal() {
     const sess = getAdminSession();
@@ -474,6 +481,7 @@ export default function AdminExtraCareRequestsPage() {
       }
       setNotice(`Deleted Request #${selected.id}.`);
       setConfirmDeleteOpen(false);
+      setActionModalOpen(false);
       await loadList(sess.token);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete request.");
@@ -707,16 +715,10 @@ export default function AdminExtraCareRequestsPage() {
       )}
 
       {loading ? (
-        <div className="grid gap-6 lg:grid-cols-12">
-          <div className="space-y-3 lg:col-span-5">
-            <Skeleton className="h-28 rounded-[20px]" />
-            <Skeleton className="h-28 rounded-[20px]" />
-            <Skeleton className="h-28 rounded-[20px]" />
-          </div>
-          <div className="space-y-5 lg:col-span-7">
-            <Skeleton className="h-64 rounded-[20px]" />
-            <Skeleton className="h-64 rounded-[20px]" />
-          </div>
+        <div className="grid gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+          <Skeleton className="h-44 rounded-2xl" />
+          <Skeleton className="h-44 rounded-2xl" />
+          <Skeleton className="h-44 rounded-2xl" />
         </div>
       ) : items.length === 0 ? (
         <Card>
@@ -727,66 +729,246 @@ export default function AdminExtraCareRequestsPage() {
           />
         </Card>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-12">
-          {/* Left Request List */}
-          <div className="space-y-3 lg:col-span-5">
-            {items.map((r) => {
-              const isSelected = selected?.id === r.id;
-              return (
-                <button
-                  key={r.id}
-                  type="button"
-                  onClick={() => setSelectedId(r.id)}
-                  className={`w-full rounded-[20px] border bg-white p-4 text-left transition-all cursor-pointer ${
-                    isSelected
-                      ? "border-[#4520B8] ring-2 ring-[#4520B8]/15 shadow-md shadow-[#4520B8]/10"
-                      : "border-[#E8E3F7] hover:border-[#CBB8FF]"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-extrabold text-[#17143A]">{r.patient_short_name}</div>
-                      <div className="mt-0.5 text-xs text-[#667085]">
-                        Request #{r.id} · {r.start_date}, {r.start_time} · {r.duration_text}
+        (() => {
+          const sortedItems = [...items].sort((a, b) => {
+            const rank = (st: string) =>
+              st === "requested" ? 0 : st === "paid" || st === "unmatched" ? 1 : st === "completed" || st === "cancelled" || st === "refunded" ? 3 : 2;
+            const rDiff = rank(a.stage) - rank(b.stage);
+            if (rDiff !== 0) return rDiff;
+            return b.id - a.id;
+          });
+          const totalPages = Math.max(1, Math.ceil(sortedItems.length / pageSize));
+          const safePage = Math.min(currentPage, totalPages);
+          const pageItems = sortedItems.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+          const pages: (number | "...")[] = [];
+          if (totalPages <= 7) {
+            for (let i = 1; i <= totalPages; i++) pages.push(i);
+          } else {
+            pages.push(1);
+            if (safePage > 3) pages.push("...");
+            for (let i = Math.max(2, safePage - 1); i <= Math.min(totalPages - 1, safePage + 1); i++) {
+              pages.push(i);
+            }
+            if (safePage < totalPages - 2) pages.push("...");
+            pages.push(totalPages);
+          }
+
+          return (
+            <div>
+              <div className="grid gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+                {pageItems.map((r) => {
+                  const isPaid = r.payment_status === "paid" || r.stage === "paid" || r.stage === "assigned" || r.stage === "accepted" || r.stage === "in_progress" || r.stage === "completed";
+                  return (
+                    <div
+                      key={r.id}
+                      onClick={() => {
+                        setSelectedId(r.id);
+                        setActionModalOpen(true);
+                      }}
+                      className={`group cursor-pointer rounded-2xl border bg-white p-4 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:border-[#4520B8] hover:shadow-md hover:shadow-[#4520B8]/10 ${
+                        r.stage === "requested"
+                          ? "border-[#C9B8FF] ring-1 ring-[#4520B8]/10"
+                          : r.stage === "completed"
+                          ? "border-[#ABEFC6]"
+                          : "border-[#E8E3F7]"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-extrabold text-[#4520B8]">
+                              Request #{r.id}
+                            </span>
+                            <StatusChip status={r.stage.replace("_", " ")} />
+                          </div>
+                          <div className="mt-1 truncate text-base font-extrabold text-[#17143A] group-hover:text-[#4520B8]">
+                            {r.patient_name || r.patient_short_name}
+                          </div>
+                          <div className="truncate text-[11px] font-semibold text-[#4A4766]">
+                            {r.service_area} zone · {r.start_date}, {r.start_time}
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 text-right">
+                          {r.patient_price_paise > 0 ? (
+                            <div className="text-sm font-extrabold text-[#17143A]">
+                              {formatInr(r.patient_price_paise / 100)}
+                            </div>
+                          ) : (
+                            <span className="rounded-full bg-[#FFF4E5] px-2.5 py-0.5 text-[10px] font-bold text-[#8A4B00]">
+                              Quote pending
+                            </span>
+                          )}
+                          <div
+                            className={`mt-1 text-[10px] font-bold ${
+                              isPaid ? "text-[#18845B]" : "text-[#8A4B00]"
+                            }`}
+                          >
+                            {isPaid ? "✓ Paid" : "Pay pending"}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 grid grid-cols-3 gap-1.5 rounded-xl bg-[#FAF9FE] px-2.5 py-2 text-[11px]">
+                        <div>
+                          <div className="text-[9px] font-bold uppercase text-[#667085]">Staff</div>
+                          <div className="truncate font-bold text-[#4520B8]">
+                            {r.staff_type === "non_nursing" ? "Non-nursing" : "Nursing"}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[9px] font-bold uppercase text-[#667085]">Gender</div>
+                          <div className="truncate font-bold text-[#17143A]">
+                            {genderLabel(r.gender_preference)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[9px] font-bold uppercase text-[#667085]">Duration</div>
+                          <div className="truncate font-bold text-[#17143A]">{r.duration_text}</div>
+                        </div>
+                      </div>
+
+                      {r.matched_staff_name && (
+                        <div className="mt-2 truncate rounded-lg bg-[#ECFDF3] px-2.5 py-1 text-[11px] font-semibold text-[#18845B]">
+                          Assigned: {r.matched_staff_name}
+                        </div>
+                      )}
+
+                      <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#F2EFFB] pt-2.5">
+                        {r.is_urgent ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF4E5] px-2 py-0.5 text-[10px] font-bold text-[#8A4B00]">
+                            <ShieldAlert className="h-3 w-3" />
+                            In {Math.max(0, Math.round(r.starts_in_hours ?? 1))}h
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-medium text-[#667085]">
+                            {careLabel(r.care_type)}
+                          </span>
+                        )}
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-[#4520B8] px-3 py-1 text-[11px] font-bold text-white shadow-2xs transition group-hover:bg-[#3A1A9C]">
+                          Handle →
+                        </span>
                       </div>
                     </div>
-                    <StatusChip status={r.stage.replace("_", " ")} />
+                  );
+                })}
+              </div>
+
+              {/* Pagination Bar (10 / 20 / 50 per page) */}
+              {sortedItems.length > 0 && (
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#ECE8F8] bg-white px-4 py-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-semibold text-[#4A4766]">
+                      Showing {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, sortedItems.length)} of{" "}
+                      <strong>{sortedItems.length}</strong> requests (New first)
+                    </span>
+                    <div className="flex items-center gap-1 rounded-xl bg-[#FAF9FE] p-1">
+                      {([10, 20, 50] as const).map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() => {
+                            setPageSize(sz);
+                            setCurrentPage(1);
+                          }}
+                          className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                            pageSize === sz
+                              ? "bg-[#4520B8] text-white"
+                              : "text-[#4A4766] hover:bg-[#F3EFFE]"
+                          }`}
+                        >
+                          {sz}/pg
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
-                  <div className="mt-3 flex items-center justify-between gap-2">
-                    <div className="flex flex-wrap gap-1.5">
-                      <span className="rounded-full bg-[#F3EFFE] px-2.5 py-0.5 text-[11px] font-bold text-[#4520B8]">
-                        {r.staff_type === "non_nursing" ? "Non-nursing" : "Nursing"}
-                      </span>
-                      <span className="rounded-full bg-[#F4F3FA] px-2.5 py-0.5 text-[11px] font-bold text-[#4B5565]">
-                        {genderLabel(r.gender_preference)}
-                      </span>
-                    </div>
-                    <div className="text-sm font-extrabold text-[#17143A]">
-                      {r.patient_price_paise > 0 ? (
-                        formatInr(r.patient_price_paise / 100)
-                      ) : (
-                        <span className="rounded-full bg-[#FFF4E5] px-2.5 py-0.5 text-[11px] font-bold text-[#8A4B00]">
-                          Quote pending
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage(1)}
+                      className="rounded-xl border border-[#D9D2EE] px-2.5 py-1.5 text-[11px] font-bold text-[#17143A] disabled:opacity-40 hover:bg-[#F3EFFE]"
+                    >
+                      First
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      className="rounded-xl border border-[#D9D2EE] px-2.5 py-1.5 text-[11px] font-bold text-[#17143A] disabled:opacity-40 hover:bg-[#F3EFFE]"
+                    >
+                      Prev
+                    </button>
+                    {pages.map((pg, idx) =>
+                      pg === "..." ? (
+                        <span key={`e-${idx}`} className="px-1.5 font-bold text-[#667085]">
+                          …
                         </span>
-                      )}
-                    </div>
+                      ) : (
+                        <button
+                          key={pg}
+                          type="button"
+                          onClick={() => setCurrentPage(pg)}
+                          className={`h-8 min-w-8 rounded-xl px-2 text-xs font-extrabold transition ${
+                            pg === safePage
+                              ? "bg-[#4520B8] text-white"
+                              : "border border-[#E4DFF5] bg-white text-[#4A4766] hover:bg-[#F3EFFE]"
+                          }`}
+                        >
+                          {pg}
+                        </button>
+                      )
+                    )}
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      className="rounded-xl border border-[#D9D2EE] px-2.5 py-1.5 text-[11px] font-bold text-[#17143A] disabled:opacity-40 hover:bg-[#F3EFFE]"
+                    >
+                      Next
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage(totalPages)}
+                      className="rounded-xl border border-[#D9D2EE] px-2.5 py-1.5 text-[11px] font-bold text-[#17143A] disabled:opacity-40 hover:bg-[#F3EFFE]"
+                    >
+                      Last
+                    </button>
                   </div>
+                </div>
+              )}
+            </div>
+          );
+        })()
+      )}
 
-                  {r.is_urgent && (
-                    <div className="mt-2.5 inline-flex items-center gap-1 rounded-full bg-[#FFF4E5] px-2.5 py-0.5 text-[11px] font-bold text-[#8A4B00]">
-                      <ShieldAlert className="h-3.5 w-3.5" />
-                      Starts in {Math.max(0, Math.round(r.starts_in_hours ?? 1))} hours
-                    </div>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Right Detail & Assign Column */}
-          {selected && (
-            <div className="space-y-5 lg:col-span-7">
+      {/* Action Modal for Extra Care Request */}
+      {actionModalOpen && selected && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-[#17143A]/60 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setActionModalOpen(false);
+          }}
+        >
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-3xl border border-[#ECE8F8] bg-[#FAF9FE] p-5 shadow-2xl sm:p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-[#4520B8]">
+                Manage Extra Care Request #{selected.id}
+              </div>
+              <button
+                type="button"
+                onClick={() => setActionModalOpen(false)}
+                aria-label="Close request modal"
+                className="rounded-xl border border-[#D9D2EE] bg-white p-2 text-[#4A4766] hover:bg-[#F3EFFE] hover:text-[#17143A]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {/* Detail & Assign Body */}
+            <div className="space-y-5">
               <Card>
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
@@ -1183,7 +1365,7 @@ export default function AdminExtraCareRequestsPage() {
               </Card>
               )}
             </div>
-          )}
+          </div>
         </div>
       )}
 

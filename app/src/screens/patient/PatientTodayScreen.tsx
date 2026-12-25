@@ -31,6 +31,7 @@ import {
   Stethoscope,
 } from "lucide-react-native";
 import {
+  acceptAllPlanVisits,
   acceptVisit,
   ApiError,
   ApprovedPlanItem,
@@ -48,6 +49,7 @@ import {
   fetchReminders,
   fetchVisits,
   getLocalIsoDate,
+  PatientCareCaseState,
   HealthAlertItem,
   LatestVisitSummaryResponse,
   markReminderDone,
@@ -227,11 +229,13 @@ export default function PatientTodayScreen({
   unreadMessagesCount = 0,
   unreadAlertsCount = 0,
   unreadSupportCount = 0,
+  careCase = null,
 }: {
   token: string;
   patientName: string;
   lang?: AppLang;
   topInset?: number;
+  careCase?: PatientCareCaseState | null;
   onOpenVisits: () => void;
   onSelectVisit?: (v: Visit) => void;
   onOpenReports: () => void;
@@ -273,6 +277,8 @@ export default function PatientTodayScreen({
   const [proposeHeroVisit, setProposeHeroVisit] = useState<Visit | null>(null);
   const [savingMood, setSavingMood] = useState<CheckinMood | null>(null);
   const [error, setError] = useState("");
+  const [careCaseAcceptedMsg, setCareCaseAcceptedMsg] = useState("");
+  const [acceptingAllCareCase, setAcceptingAllCareCase] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [showTip, setShowTip] = useState(false);
   const [heroSize, setHeroSize] = useState({ width: 0, height: 0 });
@@ -542,6 +548,121 @@ export default function PatientTodayScreen({
         contentContainerStyle={{ paddingBottom: 28 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
       >
+        {careCase && !careCase.locked && careCase.has_care_case ? (
+          <View
+            style={{
+              backgroundColor: "#FFFFFF",
+              borderRadius: 18,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              padding: 16,
+              marginBottom: 14,
+              gap: 10,
+            }}
+          >
+            <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary }}>
+              Your care plan
+            </Text>
+            {careCase.doctor_hospital ? (
+              <View style={{ backgroundColor: "#F7F5FF", borderRadius: 12, padding: 12 }}>
+                <Text style={{ fontSize: 11, fontWeight: "700", color: theme.colors.textSecondary }}>
+                  Doctor and hospital
+                </Text>
+                <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.textPrimary, marginTop: 2 }}>
+                  {careCase.doctor_hospital}
+                </Text>
+              </View>
+            ) : null}
+            {careCase.first_36_hours ? (
+              <View style={{ backgroundColor: "#EAE4FF", borderRadius: 12, padding: 12 }}>
+                <Text style={{ fontSize: 12, fontWeight: "800", color: theme.colors.primaryDark }}>
+                  First 36 hours
+                </Text>
+                <Text style={{ fontSize: 13, color: theme.colors.textPrimary, marginTop: 3 }}>
+                  {careCase.first_36_hours}
+                </Text>
+              </View>
+            ) : null}
+            {(careCase.daily_routine || careCase.nutrition) ? (
+              <View style={{ backgroundColor: "#FAF9FF", borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border, padding: 12, gap: 6 }}>
+                <Text style={{ fontSize: 13, fontWeight: "800", color: theme.colors.textPrimary }}>Today</Text>
+                {careCase.daily_routine ? (
+                  <Text style={{ fontSize: 12, color: theme.colors.textPrimary }}>
+                    <Text style={{ fontWeight: "700" }}>Daily routine: </Text>
+                    {careCase.daily_routine}
+                  </Text>
+                ) : null}
+                {careCase.nutrition ? (
+                  <Text style={{ fontSize: 12, color: theme.colors.textPrimary }}>
+                    <Text style={{ fontWeight: "700" }}>Nutrition: </Text>
+                    {careCase.nutrition}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+            {careCase.visits && careCase.visits.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <Text style={{ fontSize: 13, fontWeight: "800", color: theme.colors.textPrimary }}>
+                  Visits ({careCase.visits.length} scheduled)
+                </Text>
+                {careCase.visits.slice(0, 3).map((cv) => (
+                  <View
+                    key={cv.id}
+                    style={{
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                      backgroundColor: "#FAF9FF",
+                      borderRadius: 10,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.textPrimary }}>
+                      {cv.visit_date}, {cv.visit_time}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>{cv.nurse_name}</Text>
+                  </View>
+                ))}
+                {careCase.care_plan_id && careCase.visits.some((cv) => !cv.patient_accepted) ? (
+                  <TouchableOpacity
+                    disabled={acceptingAllCareCase}
+                    onPress={async () => {
+                      if (!careCase.care_plan_id) return;
+                      setAcceptingAllCareCase(true);
+                      try {
+                        const res = await acceptAllPlanVisits(token, careCase.care_plan_id);
+                        setCareCaseAcceptedMsg(`Accepted ${res.accepted_count} visit(s)`);
+                        load(true);
+                      } catch {
+                        // ignore
+                      } finally {
+                        setAcceptingAllCareCase(false);
+                      }
+                    }}
+                    style={{
+                      backgroundColor: theme.colors.primary,
+                      borderRadius: 12,
+                      paddingVertical: 10,
+                      alignItems: "center",
+                      marginTop: 4,
+                    }}
+                  >
+                    <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 13 }}>
+                      {acceptingAllCareCase
+                        ? "Accepting..."
+                        : `Accept all ${careCase.visits.length} visits`}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+                {careCaseAcceptedMsg ? (
+                  <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.successText, textAlign: "center" }}>
+                    {careCaseAcceptedMsg}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
         {/* 1. Purple Gradient Hero (bottom corners radius 36) */}
         <View
           onLayout={(e) => {

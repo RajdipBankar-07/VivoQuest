@@ -9,6 +9,8 @@ export const SITE_CONFIG = {
   HELP_WHATSAPP_URL: "",
   /** Central support phone number */
   HELP_PHONE: "9240299624",
+  /** Emergency helpline number */
+  EMERGENCY_PHONE: "92402999",
   /** Current deployment environment label */
   ENVIRONMENT: process.env.NEXT_PUBLIC_APP_ENV || "Local",
   /** Supported cities for homecare service requests */

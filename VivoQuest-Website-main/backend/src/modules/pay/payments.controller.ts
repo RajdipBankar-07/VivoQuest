@@ -17,7 +17,7 @@ export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}
 
   @Post('intents')
-  @ApiOperation({ summary: 'Create payment session intent (Razorpay/Stripe)' })
+  @ApiOperation({ summary: 'Create payment session intent (Razorpay INR)' })
   async createIntent(@Body() body: any, @CurrentUser('id') userId: string) {
     return this.paymentsService.createIntent(body, userId);
   }
@@ -31,17 +31,6 @@ export class PaymentsController {
     @Headers('x-razorpay-signature') signature: string
   ) {
     return this.paymentsService.handleRazorpayWebhook(body, signature);
-  }
-
-  @Public()
-  @Post('webhooks/stripe')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Receive signed Stripe webhook notifications' })
-  async handleStripeWebhook(
-    @Body() body: any,
-    @Headers('stripe-signature') signature: string
-  ) {
-    return this.paymentsService.handleStripeWebhook(body, signature);
   }
 
   @Get('transactions')

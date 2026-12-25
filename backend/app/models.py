@@ -78,6 +78,7 @@ class Patient(Base):
     state: Mapped[str] = mapped_column(String(64), default="Maharashtra", nullable=False)
     city: Mapped[str] = mapped_column(String(64), default="Mumbai", nullable=False)
     preferred_nurse_gender: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    account_status: Mapped[str] = mapped_column(String(24), default="active", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
 
@@ -1323,5 +1324,154 @@ class ServiceLeadSettings(Base):
     work_end_hour: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     retention_days: Mapped[int] = mapped_column(Integer, default=180, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class CareCase(Base):
+    """Post-discharge / prescription intake care case with server-enforced state machine."""
+
+    __tablename__ = "care_cases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    case_number: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
+    public_token: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    full_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    phone: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    address: Mapped[str] = mapped_column(Text, nullable=False)
+    city: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    pincode: Mapped[str] = mapped_column(String(12), default="", nullable=False)
+    for_whom: Mapped[str] = mapped_column(String(24), default="self", nullable=False)
+    consent_agreed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    consent_text_version: Mapped[str] = mapped_column(String(32), default="v1-2026-12", nullable=False)
+    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    source_page: Mapped[str] = mapped_column(String(120), default="/upload-prescription", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="inquiry", nullable=False, index=True)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    service_area: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    doctor_hospital: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    first_36_hours: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    daily_routine: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    nutrition: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    rate_per_visit_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    calculated_total_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    final_total_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    price_override_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    plan_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    patient_id: Mapped[int | None] = mapped_column(ForeignKey("patients.id"), nullable=True, index=True)
+    care_plan_id: Mapped[int | None] = mapped_column(ForeignKey("care_plans.id"), nullable=True, index=True)
+    app_link_token: Mapped[str | None] = mapped_column(String(80), unique=True, index=True, nullable=True)
+    app_link_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    patient_signed_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retention_days: Mapped[int] = mapped_column(Integer, default=365, nullable=False)
+    ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    documents: Mapped[list["CareCaseDocument"]] = relationship(
+        back_populates="care_case",
+        cascade="all, delete-orphan",
+        order_by="CareCaseDocument.id",
+    )
+    plan_versions: Mapped[list["CareCasePlanVersion"]] = relationship(
+        back_populates="care_case",
+        cascade="all, delete-orphan",
+        order_by="CareCasePlanVersion.version_number.desc()",
+    )
+    draft_visits: Mapped[list["CareCaseDraftVisit"]] = relationship(
+        back_populates="care_case",
+        cascade="all, delete-orphan",
+        order_by="CareCaseDraftVisit.visit_number",
+    )
+
+
+class CareCaseDocument(Base):
+    """Privately stored prescription or discharge summary document for a CareCase."""
+
+    __tablename__ = "care_case_documents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    care_case_id: Mapped[int] = mapped_column(ForeignKey("care_cases.id", ondelete="CASCADE"), nullable=False, index=True)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    care_case: Mapped["CareCase"] = relationship(back_populates="documents")
+
+
+class CareCasePlanVersion(Base):
+    """Version history for manual CareCase plan edits (no AI)."""
+
+    __tablename__ = "care_case_plan_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    care_case_id: Mapped[int] = mapped_column(ForeignKey("care_cases.id", ondelete="CASCADE"), nullable=False, index=True)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    doctor_hospital: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    first_36_hours: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    daily_routine: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    nutrition: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    edited_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    care_case: Mapped["CareCase"] = relationship(back_populates="plan_versions")
+
+
+class CareCaseDraftVisit(Base):
+    """Draft visit for a CareCase (not visible to patient or nurse until released)."""
+
+    __tablename__ = "care_case_draft_visits"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    care_case_id: Mapped[int] = mapped_column(ForeignKey("care_cases.id", ondelete="CASCADE"), nullable=False, index=True)
+    visit_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    visit_total: Mapped[int] = mapped_column(Integer, nullable=False)
+    visit_date: Mapped[str] = mapped_column(String(16), nullable=False)
+    visit_time: Mapped[str] = mapped_column(String(16), default="10:00 AM", nullable=False)
+    nurse_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    service_city: Mapped[str] = mapped_column(String(64), default="Mumbai", nullable=False)
+    service_area: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="DRAFT", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    care_case: Mapped["CareCase"] = relationship(back_populates="draft_visits")
+
+
+class CareCasePayment(Base):
+    """Payment link & Razorpay transaction record for a CareCase (all money in paise)."""
+
+    __tablename__ = "care_case_payments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    care_case_id: Mapped[int] = mapped_column(ForeignKey("care_cases.id", ondelete="CASCADE"), nullable=False, index=True)
+    link_token: Mapped[str] = mapped_column(String(80), unique=True, index=True, nullable=False)
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="active", nullable=False, index=True)
+    # active | paid | failed | expired | cancelled | late_paid_review | refunded
+    provider: Mapped[str] = mapped_column(String(24), default="mock", nullable=False)
+    gateway_link_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    gateway_short_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    gateway_order_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    gateway_payment_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    gateway_refund_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    payer_email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    payer_name: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    receipt_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    failure_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    refund_amount_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    refund_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    care_case: Mapped["CareCase"] = relationship()
 
 

@@ -74,6 +74,13 @@ from app.matching_service import (
     run_extra_care_matching_sweep,
 )
 from app.service_leads_router import OPEN_SLA_STATUSES, router as service_leads_router
+from app.care_cases_router import (
+    expire_unanswered_nurse_visits,
+    handle_care_case_payment_link_webhook,
+    handle_care_case_webhook_event,
+    router as care_cases_router,
+)
+from app.payment_gateway import get_payment_gateway
 from app.models import (
     AuditLog,
     CareEpisode,
@@ -91,6 +98,8 @@ from app.models import (
     RateLimitEvent,
     DoctorNote,
     ExtraCareMatchingConfig,
+    CareCase,
+    CareCasePayment,
     ExtraCarePayment,
     ExtraCareRateCard,
     ExtraTest,
@@ -665,6 +674,8 @@ def _assert_prod_secrets() -> None:
     if (settings.payment_provider or "").strip().lower() == "razorpay":
         if not settings.razorpay_key_id or settings.razorpay_key_id.startswith("dev-") or "change-me" in settings.razorpay_key_id:
             bad.append("RAZORPAY_KEY_ID")
+        if env_name == "production" and settings.razorpay_key_id.startswith("rzp_test_"):
+            raise RuntimeError("Refusing to start in production with rzp_test_ Razorpay key.")
         if not settings.razorpay_key_secret or settings.razorpay_key_secret.startswith("dev-") or "change-me" in settings.razorpay_key_secret:
             bad.append("RAZORPAY_KEY_SECRET")
         if not settings.razorpay_webhook_secret or settings.razorpay_webhook_secret.startswith("dev-") or "change-me" in settings.razorpay_webhook_secret:
@@ -724,6 +735,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="VivoQuest Backend", version="0.1.0", lifespan=lifespan)
 app.include_router(service_leads_router)
+app.include_router(care_cases_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -1274,6 +1286,15 @@ def _nurse_has_active_patient_access(db: Session, nurse_id: int, patient_id: int
     return datetime.now(timezone.utc) < ends_at
 
 
+def _require_patient_unlocked(db: Session, user: User, patient: Patient | None = None) -> None:
+    """Block visits, documents, and plan endpoints for pending_payment patients."""
+    if user.role.name != "patient":
+        return
+    pat = patient or db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+    if pat and getattr(pat, "account_status", "active") == "pending_payment":
+        raise HTTPException(status_code=403, detail="Your plan is waiting for payment")
+
+
 @app.get("/patients/{patient_id}/files")
 def list_patient_files(
     patient_id: int,
@@ -1288,6 +1309,7 @@ def list_patient_files(
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    _require_patient_unlocked(db, user, patient)
     if user.role.name == "nurse" and not _nurse_has_active_patient_access(db, user.id, patient.id):
         raise HTTPException(status_code=403, detail="Access denied")
 
@@ -1338,6 +1360,7 @@ def download_patient_file(
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    _require_patient_unlocked(db, user, patient)
     if user.role.name == "nurse" and not _nurse_has_active_patient_access(db, user.id, patient.id):
         raise HTTPException(status_code=403, detail="Access denied")
 
@@ -1483,6 +1506,7 @@ def list_patient_plans(
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    _require_patient_unlocked(db, user, patient)
     if user.role.name == "family":
         consent = (
             db.query(FamilyConsent)
@@ -2882,6 +2906,7 @@ def list_visits(
     if user.role.name == "nurse":
         query = query.filter(Visit.nurse_id == user.id)
     elif user.role.name == "patient":
+        _require_patient_unlocked(db, user)
         patient_ids = [
             p.id for p in db.query(Patient.id).filter(Patient.patient_user_id == user.id).all()
         ]
@@ -4858,6 +4883,7 @@ def _require_patient_or_admin(db: Session, patient_id: int, user: User) -> Patie
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    _require_patient_unlocked(db, user, patient)
     if user.role.name == "nurse" and not _nurse_has_active_patient_access(db, user.id, patient.id):
         raise HTTPException(status_code=403, detail="Access denied")
     return patient
@@ -7236,6 +7262,7 @@ def list_family_members(
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    _require_patient_unlocked(db, user, patient)
     if user.role.name == "nurse" and not _nurse_has_active_patient_access(db, user.id, patient.id):
         raise HTTPException(status_code=403, detail="Access denied")
 
@@ -7723,6 +7750,7 @@ def get_patient_visit_form(
         raise HTTPException(status_code=404, detail="Patient not found")
     if user.role.name == "patient" and patient.patient_user_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied")
+    _require_patient_unlocked(db, user, patient)
     if user.role.name == "nurse":
         any_visit = db.query(Visit.id).filter(Visit.patient_id == patient.id).first() is not None
         if any_visit and not _nurse_has_active_patient_access(db, user.id, patient.id):
@@ -9775,6 +9803,18 @@ def admin_analytics_overview(
     email_configured = bool(getattr(settings, "smtp_host", "") or os.environ.get("SMTP_HOST", ""))
     last_backup_val = os.environ.get("LAST_BACKUP_AT", "").strip() or "Not recorded"
 
+    cases_waiting_confirmation = db.query(CareCase).filter(CareCase.status == "paid").count()
+    soon_cutoff = now_utc + timedelta(hours=24)
+    payment_links_expiring_soon = (
+        db.query(CareCasePayment)
+        .filter(
+            CareCasePayment.status == "active",
+            CareCasePayment.expires_at > now_utc,
+            CareCasePayment.expires_at <= soon_cutoff,
+        )
+        .count()
+    )
+
     return {
         "timezone": "Asia/Kolkata",
         "server_time_ist": now_ist.isoformat(),
@@ -9787,6 +9827,8 @@ def admin_analytics_overview(
             "cover_requests": cover_requests,
             "open_concerns": open_concerns,
             "overdue_service_leads": overdue_service_leads,
+            "cases_waiting_confirmation": cases_waiting_confirmation,
+            "payment_links_expiring_soon": payment_links_expiring_soon,
         },
         "service_leads_sla": {
             "total_in_range": leads_total_in_range,
@@ -13894,6 +13936,7 @@ def patient_scoped_visits(
 ):
     """Patient-only: scope=current returns only visits in the open CareEpisode ([] if none)."""
     patient = _get_patient_for_user(db, user)
+    _require_patient_unlocked(db, user, patient)
     if scope.lower() == "current":
         open_ep = (
             db.query(CareEpisode)
@@ -13928,6 +13971,7 @@ def patient_scoped_reports(
 ):
     """Patient-only: scope=history returns reports of CLOSED episodes grouped by episode (excluding patient-hidden)."""
     patient = _get_patient_for_user(db, user)
+    _require_patient_unlocked(db, user, patient)
     if scope.lower() != "history":
         raise HTTPException(status_code=422, detail="Supported scope is 'history'")
 
@@ -18424,13 +18468,7 @@ async def payment_gateway_webhook(
 ):
     raw_body = await request.body()
     sig_header = request.headers.get("X-Razorpay-Signature") or request.headers.get("X-Webhook-Signature") or ""
-    secret = (settings.razorpay_webhook_secret or "").strip()
-    if not secret and settings.env == "development":
-        secret = "dev-webhook-secret"
-    if not secret:
-        raise HTTPException(status_code=503, detail="Webhook secret not configured")
-    expected_sig = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-    if not sig_header or not hmac.compare_digest(sig_header, expected_sig):
+    if not get_payment_gateway().verify_webhook(raw_body, sig_header):
         raise HTTPException(status_code=403, detail="Invalid webhook signature")
 
     try:
@@ -18439,6 +18477,13 @@ async def payment_gateway_webhook(
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
     rzp_event = str(payload.get("event") or "").lower()
+    if rzp_event in ("payment_link.paid", "payment_link.expired", "payment_link.cancelled"):
+        return handle_care_case_payment_link_webhook(
+            db,
+            rzp_event=rzp_event,
+            payload=payload,
+            ip_address=request.client.host if request.client else "",
+        )
     pl = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
     pay_entity = (pl.get("payment") or {}).get("entity") if isinstance(pl, dict) else None
     ord_entity = (pl.get("order") or {}).get("entity") if isinstance(pl, dict) else None
@@ -18539,6 +18584,17 @@ async def payment_gateway_webhook(
 
     p = db.query(ExtraCarePayment).filter(ExtraCarePayment.gateway_order_id == order_id).first()
     if not p:
+        cc_pay = db.query(CareCasePayment).filter(CareCasePayment.gateway_order_id == order_id).first()
+        if cc_pay:
+            return handle_care_case_webhook_event(
+                db,
+                pay=cc_pay,
+                event_status=event_status,
+                payment_id=payment_id,
+                paid_amount_raw=paid_amount_raw,
+                fail_reason=fail_reason,
+                ip_address=request.client.host if request.client else "",
+            )
         raise HTTPException(status_code=404, detail="Payment order not found")
 
     already_paid = (
@@ -21172,6 +21228,7 @@ def list_patient_discharge_plans(
     db: Session = Depends(get_db),
 ):
     pat = _resolve_patient_for_discharge(db, user, patient_id)
+    _require_patient_unlocked(db, user, pat)
     plans = db.query(CarePlan).filter(CarePlan.patient_id == pat.id).order_by(CarePlan.id.desc()).limit(50).all()
     out = []
     for p in plans:
@@ -21440,6 +21497,7 @@ def admin_discharge_visits_summary(
     db: Session = Depends(get_db),
 ):
     """Discharge-summary visits only (excludes extra-care visits), with IST date tabs, city counts, and 7-day chart."""
+    expire_unanswered_nurse_visits(db)
     now_ist = datetime.now(CLINIC_TZ)
     today_d = now_ist.date()
     tom_d = today_d + timedelta(days=1)
@@ -21468,6 +21526,16 @@ def admin_discharge_visits_summary(
         | {v.nurse_id for v in all_visits if v.nurse_id}
     )
     user_map = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()} if user_ids else {}
+    plan_ids = list({v.plan_id for v in all_visits if v.plan_id})
+    case_by_plan_id = (
+        {
+            cc.care_plan_id: cc
+            for cc in db.query(CareCase).filter(CareCase.care_plan_id.in_(plan_ids)).all()
+            if cc.care_plan_id
+        }
+        if plan_ids
+        else {}
+    )
 
     to_schedule_count = db.query(CarePlan).filter(CarePlan.status.in_(("submitted", "in_review", "DRAFT"))).count()
 
@@ -21536,6 +21604,8 @@ def admin_discharge_visits_summary(
                 "patient_id": v.patient_id,
                 "patient_short_name": p_short,
                 "plan_id": v.plan_id,
+                "care_case_id": case_by_plan_id[v.plan_id].id if v.plan_id in case_by_plan_id else None,
+                "care_case_number": case_by_plan_id[v.plan_id].case_number if v.plan_id in case_by_plan_id else None,
                 "visit_number": getattr(v, "visit_number", None),
                 "visit_total": getattr(v, "visit_total", None),
                 "nurse_id": v.nurse_id,

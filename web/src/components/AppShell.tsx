@@ -117,6 +117,7 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
     {
       group: "MANAGE",
       items: [
+        { label: "Care cases", href: "/admin/care-cases", icon: <FileText className="h-4 w-4 shrink-0" /> },
         { label: "Patients", href: "/admin/patients", icon: <Users className="h-4 w-4 shrink-0" /> },
         { label: "Visits & Assignment", href: "/admin/visits", icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
         { label: "Nurses", href: "/admin/nurses", icon: <UserCheck className="h-4 w-4 shrink-0" /> },
@@ -182,6 +183,11 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
     {
       group: "LEADS",
       items: [
+        {
+          label: "Care cases",
+          href: "/admin/care-cases",
+          icon: <FileText className="h-4 w-4 shrink-0" />,
+        },
         {
           label: "Service leads",
           href: "/admin/service-leads",

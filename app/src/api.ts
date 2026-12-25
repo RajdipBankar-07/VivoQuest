@@ -3056,3 +3056,61 @@ export function acceptAllPlanVisits(
     method: "POST",
   });
 }
+
+export interface PatientCareCaseState {
+  locked: boolean;
+  has_care_case: boolean;
+  status?: string;
+  patient_first_name?: string;
+  payment_url?: string | null;
+  support_phone?: string;
+  case_number?: string;
+  care_plan_id?: number | null;
+  doctor_hospital?: string;
+  first_36_hours?: string;
+  daily_routine?: string;
+  nutrition?: string;
+  visits?: Array<{
+    id: number;
+    visit_number: number | null;
+    visit_total: number | null;
+    visit_date: string;
+    visit_time: string;
+    status: string;
+    nurse_name: string;
+    nurse_accepted: boolean;
+    patient_accepted: boolean;
+  }>;
+}
+
+export function getPatientCareCase(token: string): Promise<PatientCareCaseState> {
+  return apiFetch("/patient/care-case", token);
+}
+
+export async function requestPatientActivationOtp(
+  identifier: string
+): Promise<{ ok: boolean; delivery_channel: string; message: string }> {
+  const resp = await fetch(`${API_BASE_URL}/auth/patient-activation/request-otp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ identifier }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.detail || "Could not send OTP");
+  return data;
+}
+
+export async function completePatientActivationOtp(payload: {
+  identifier: string;
+  otp_code: string;
+  new_password: string;
+}): Promise<{ access_token: string; role: string; user_id: number; full_name: string }> {
+  const resp = await fetch(`${API_BASE_URL}/auth/patient-activation/complete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.detail || "Activation failed");
+  return data;
+}

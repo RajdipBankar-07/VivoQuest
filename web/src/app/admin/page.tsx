@@ -34,6 +34,8 @@ interface OverviewPayload {
     cover_requests: number;
     open_concerns: number;
     overdue_service_leads?: number;
+    cases_waiting_confirmation?: number;
+    payment_links_expiring_soon?: number;
   };
   service_leads_sla?: {
     total_in_range: number;
@@ -257,6 +259,16 @@ export default function AdminOverviewPage() {
         { label: "Unassigned visits", count: data.needs_action.unassigned_visits, href: "/admin/visits?day_tab=needs_attention" },
         { label: "Open support tickets", count: data.needs_action.open_support_tickets, href: "/admin/support-requests?status=open" },
         { label: "Cover requests", count: data.needs_action.cover_requests, href: "/admin/covers" },
+        {
+          label: "Cases waiting for confirmation",
+          count: data.needs_action.cases_waiting_confirmation ?? 0,
+          href: "/admin/care-cases?tab=paid_confirm",
+        },
+        {
+          label: "Payment links expiring soon",
+          count: data.needs_action.payment_links_expiring_soon ?? 0,
+          href: "/admin/care-cases?tab=awaiting_payment",
+        },
         ...(data.needs_action.open_concerns > 0
           ? [{ label: "Open concerns", count: data.needs_action.open_concerns, href: "/admin/concerns" }]
           : []),

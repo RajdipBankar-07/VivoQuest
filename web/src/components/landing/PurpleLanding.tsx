@@ -86,7 +86,7 @@ export function PurpleLanding() {
             {
               title: isMr ? "प्रिस्क्रिप्शन अपलोड" : "Upload prescription",
               sub: isMr ? "बाकी सर्व आम्ही पाहतो" : "We arrange the rest",
-              href: "/coming-soon?page=upload-prescription",
+              href: "/upload-prescription",
             },
             {
               title: isMr ? "घरबसल्या लॅब टेस्ट" : "Lab tests at home",

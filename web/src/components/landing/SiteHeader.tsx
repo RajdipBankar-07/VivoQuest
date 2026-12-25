@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useLanguage } from "@/i18n/LanguageContext";
 import { API_URL, getAdminSession, getRoleHomePath } from "@/lib/adminAuth";
+import { ACTIVE_HOMECARE_SERVICES } from "@/lib/servicesCatalog";
 import { SITE_CONFIG } from "@/lib/siteConfig";
 import {
   clearCart,
@@ -121,7 +122,12 @@ export function SiteHeader() {
     const q = query.trim();
     if (!q) return;
     const low = q.toLowerCase();
-    if (low.includes("long") || low.includes("ltc") || low.includes("दीर्घ")) {
+    const matchedSvc = ACTIVE_HOMECARE_SERVICES.find(
+      (s) => low.includes(s.title.toLowerCase().split(" ")[0]) || low.includes(s.slug.replace("-", " "))
+    );
+    if (matchedSvc) {
+      router.push(`/services/${matchedSvc.slug}`);
+    } else if (low.includes("long") || low.includes("ltc") || low.includes("दीर्घ")) {
       router.push("/services/long-term-care");
     } else if (low.includes("visit") || low.includes("home") || low.includes("होम")) {
       router.push("/services/home-visit");
@@ -141,8 +147,7 @@ export function SiteHeader() {
     longTermCare: isMr ? "दीर्घकालीन काळजी" : "Long Term Care",
     homeVisit: isMr ? "होम व्हिजिट" : "Home Visit",
     store: isMr ? "स्टोअर" : "Store",
-    diagnostics: isMr ? "तपासणी" : "Diagnostics",
-    vaccination: isMr ? "लसीकरण" : "Adult Vaccination",
+    about: isMr ? "आमच्याबद्दल" : "About",
     safety: isMr ? "सुरक्षा आणि विश्वास" : "Safety and trust",
     uploadRx: isMr ? "प्रिस्क्रिप्शन अपलोड" : "Upload Prescription",
     labReport: isMr ? "लॅब रिपोर्ट" : "Lab Report",
@@ -238,8 +243,16 @@ export function SiteHeader() {
           </div>
         </form>
 
-        {/* Right: Phone, Need help?, Language */}
-        <div className="hidden items-center gap-4 text-sm md:flex">
+        {/* Right: Emergency, Phone, Need help?, Language */}
+        <div className="hidden items-center gap-3.5 text-sm md:flex">
+          <a
+            href={`tel:${SITE_CONFIG.EMERGENCY_PHONE}`}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#FECDCA] bg-[#FEF3F2] px-3 py-1 text-xs font-extrabold text-[#B42318] transition hover:bg-[#FEE4E2]"
+          >
+            <Phone className="h-3.5 w-3.5 shrink-0" />
+            <span>{isMr ? "इमर्जन्सी:" : "Emergency:"} {SITE_CONFIG.EMERGENCY_PHONE}</span>
+          </a>
+
           <a
             href={`tel:${SITE_CONFIG.HELP_PHONE}`}
             className="flex items-center gap-1.5 font-medium text-[#17143A] hover:text-[#5B2FD6]"
@@ -258,11 +271,21 @@ export function SiteHeader() {
               <span>{navLabels.needHelp}</span>
             </button>
             {openMenu === "help" && (
-              <div className="absolute right-0 top-full z-50 mt-2 w-56 rounded-2xl border border-[#E8E3F7] bg-white p-2 text-[#17143A] shadow-xl">
+              <div className="absolute right-0 top-full z-50 mt-2 w-60 rounded-2xl border border-[#E8E3F7] bg-white p-2 text-[#17143A] shadow-xl">
+                <a
+                  href={`tel:${SITE_CONFIG.EMERGENCY_PHONE}`}
+                  onClick={() => setOpenMenu(null)}
+                  className="block rounded-xl bg-[#FEF3F2] px-3.5 py-2 hover:bg-[#FEE4E2]"
+                >
+                  <div className="text-xs font-extrabold text-[#B42318]">
+                    Emergency: {SITE_CONFIG.EMERGENCY_PHONE}
+                  </div>
+                  <div className="text-[11px] text-[#912018]">Urgent care helpline</div>
+                </a>
                 <a
                   href={`tel:${SITE_CONFIG.HELP_PHONE}`}
                   onClick={() => setOpenMenu(null)}
-                  className="block rounded-xl px-3.5 py-2 hover:bg-[#F5F2FF]"
+                  className="mt-1 block rounded-xl px-3.5 py-2 hover:bg-[#F5F2FF]"
                 >
                   <div className="text-xs font-bold text-[#1B0A5C]">Call {SITE_CONFIG.HELP_PHONE}</div>
                   <div className="text-[11px] text-[#6B6785]">Care helpline</div>
@@ -358,18 +381,43 @@ export function SiteHeader() {
                 <ChevronDown className="h-3.5 w-3.5 opacity-80" />
               </button>
               {openMenu === "services" && (
-                <div className="absolute left-0 top-full z-50 mt-3 w-72 rounded-2xl border border-[#E8E3F7] bg-white p-2 text-[#17143A] shadow-xl">
-                  {t.header.servicesMenu.map((item) => (
+                <div className="absolute left-0 top-full z-50 mt-3 w-[440px] rounded-2xl border border-[#E8E3F7] bg-white p-3 text-[#17143A] shadow-xl">
+                  <div className="mb-2 flex items-center justify-between px-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#4520B8]">
+                      {isMr ? "घरीच आरोग्य सेवा" : "Care at Home"}
+                    </span>
                     <Link
-                      key={item.href}
-                      href={item.href}
+                      href="/#homecare-services"
                       onClick={() => setOpenMenu(null)}
-                      className="block rounded-xl px-3.5 py-2.5 transition hover:bg-[#F5F2FF]"
+                      className="text-[11px] font-bold text-[#4520B8] hover:underline"
                     >
-                      <div className="text-sm font-semibold text-[#1B0A5C]">{item.title}</div>
-                      <div className="mt-0.5 text-xs text-[#6B6785]">{item.desc}</div>
+                      {isMr ? "सर्व सेवा पहा →" : "View all →"}
                     </Link>
-                  ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {ACTIVE_HOMECARE_SERVICES.map((svc) => (
+                      <Link
+                        key={svc.slug}
+                        href={`/services/${svc.slug}`}
+                        onClick={() => setOpenMenu(null)}
+                        className="flex items-center gap-2.5 rounded-xl p-2 transition hover:bg-[#F5F2FF]"
+                      >
+                        <img
+                          src={svc.image}
+                          alt={isMr ? svc.titleMr : svc.title}
+                          className="h-9 w-9 shrink-0 rounded-lg object-cover"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-[#1B0A5C]">
+                            {isMr ? svc.titleMr : svc.title}
+                          </div>
+                          <div className="truncate text-[10px] text-[#6B6785]">
+                            {isMr ? svc.cardTagMr : svc.cardTag}
+                          </div>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -390,11 +438,15 @@ export function SiteHeader() {
             >
               {navLabels.store}
             </Link>
-            <Link href="/coming-soon?page=diagnostics" className="whitespace-nowrap text-white/90 transition hover:text-white">
-              {navLabels.diagnostics}
-            </Link>
-            <Link href="/coming-soon?page=vaccination" className="hidden whitespace-nowrap text-white/90 transition hover:text-white xl:inline">
-              {navLabels.vaccination}
+            <Link
+              href="/about"
+              className={`whitespace-nowrap rounded-lg px-2.5 py-1 transition ${
+                pathname === "/about"
+                  ? "bg-white/20 text-white"
+                  : "text-white/90 hover:bg-white/10 hover:text-white"
+              }`}
+            >
+              {navLabels.about}
             </Link>
             <Link href="/safety" className="whitespace-nowrap text-white/90 transition hover:text-white">
               {navLabels.safety}
@@ -403,7 +455,7 @@ export function SiteHeader() {
 
           <div className="flex shrink-0 items-center gap-4 xl:gap-5">
             <Link
-              href="/coming-soon?page=upload-prescription"
+              href="/upload-prescription"
               className="hidden items-center gap-1.5 whitespace-nowrap text-white/90 transition hover:text-white xl:flex"
             >
               <Upload className="h-4 w-4" />
@@ -559,14 +611,14 @@ export function SiteHeader() {
           </form>
 
           <div className="space-y-1">
-            {t.header.servicesMenu.map((item) => (
+            {ACTIVE_HOMECARE_SERVICES.map((svc) => (
               <Link
-                key={item.href}
-                href={item.href}
+                key={svc.slug}
+                href={`/services/${svc.slug}`}
                 onClick={() => setMobileOpen(false)}
                 className="block rounded-xl px-3 py-2 text-sm font-semibold text-[#1B0A5C] hover:bg-[#F5F2FF]"
               >
-                {item.title}
+                {isMr ? svc.titleMr : svc.title}
               </Link>
             ))}
             <Link
@@ -577,18 +629,11 @@ export function SiteHeader() {
               {navLabels.store} ({cartCount})
             </Link>
             <Link
-              href="/coming-soon?page=diagnostics"
+              href="/about"
               onClick={() => setMobileOpen(false)}
               className="block rounded-xl px-3 py-2 text-sm font-semibold text-[#1B0A5C] hover:bg-[#F5F2FF]"
             >
-              {navLabels.diagnostics}
-            </Link>
-            <Link
-              href="/coming-soon?page=vaccination"
-              onClick={() => setMobileOpen(false)}
-              className="block rounded-xl px-3 py-2 text-sm font-semibold text-[#1B0A5C] hover:bg-[#F5F2FF]"
-            >
-              {navLabels.vaccination}
+              {navLabels.about}
             </Link>
             <Link
               href="/safety"
@@ -598,7 +643,7 @@ export function SiteHeader() {
               {navLabels.safety}
             </Link>
             <Link
-              href="/coming-soon?page=upload-prescription"
+              href="/upload-prescription"
               onClick={() => setMobileOpen(false)}
               className="block rounded-xl px-3 py-2 text-sm font-semibold text-[#1B0A5C] hover:bg-[#F5F2FF]"
             >

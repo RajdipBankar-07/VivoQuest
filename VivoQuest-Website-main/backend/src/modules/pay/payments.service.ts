@@ -14,7 +14,6 @@ import * as crypto from 'crypto';
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
   private readonly razorpayWebhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || 'rzp_webhook_secret_sample';
-  private readonly stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET || 'whsec_sample_stripe_webhook';
 
   constructor(
     private readonly db: DatabaseService,
@@ -23,10 +22,8 @@ export class PaymentsService {
   ) {}
 
   async createIntent(data: { orderId: string; amountMinor: number; currency: string }, userId: string) {
-    const gateway = (data.currency || 'INR') === 'INR' ? 'razorpay' : 'stripe';
-    const gatewayOrderId = gateway === 'razorpay'
-      ? `order_rzp_${Date.now()}`
-      : `pi_stripe_${Date.now()}`;
+    const gateway = 'razorpay';
+    const gatewayOrderId = `order_rzp_${Date.now()}`;
 
     const now = new Date();
     const doc = {
@@ -152,78 +149,6 @@ export class PaymentsService {
       { eventId },
       { $set: { processedStatus: 'processed', updatedAt: now } }
     );
-
-    return { success: true, processed: true };
-  }
-
-  async handleStripeWebhook(rawBody: string | any, signature: string) {
-    const event = typeof rawBody === 'string' ? JSON.parse(rawBody) : rawBody;
-    const eventId = event.id || `str_evt_${Date.now()}`;
-    const eventType = event.type || 'payment_intent.succeeded';
-
-    const existing = await this.db.getCollection('pay_webhook_events').findOne({ eventId });
-    if (existing) {
-      return { success: true, duplicate: true, message: 'Event already processed' };
-    }
-
-    const now = new Date();
-    await this.db.getCollection('pay_webhook_events').insertOne({
-      _id: new ObjectId(),
-      gateway: 'stripe',
-      eventId,
-      eventType,
-      payload: event,
-      processedStatus: 'processed',
-      processedAt: now,
-      error: null,
-      schemaVersion: 1,
-      createdAt: now,
-      updatedAt: now,
-      createdBy: 'stripe_webhook',
-      deletedAt: null
-    });
-
-    if (eventType === 'payment_intent.succeeded') {
-      const pi = event.data?.object || {};
-      const gatewayPaymentId = pi.id || `pi_${Date.now()}`;
-      const amountMinor = pi.amount || 0;
-      const currency = (pi.currency || 'USD').toUpperCase();
-
-      const intent = await this.db.getCollection('pay_payment_intents').findOne({ gatewayOrderId: pi.id });
-      const orderId = intent ? intent.orderId : new ObjectId();
-
-      const txDoc = {
-        _id: new ObjectId(),
-        orderId,
-        gateway: 'stripe',
-        gatewayPaymentId,
-        amountMinor,
-        currency,
-        status: 'captured',
-        method: 'card',
-        capturedAt: now,
-        settlementId: null,
-        idempotencyKey: eventId,
-        refundedAmountMinor: 0,
-        schemaVersion: 1,
-        createdAt: now,
-        updatedAt: now,
-        createdBy: 'stripe_webhook',
-        deletedAt: null
-      };
-      await this.db.getCollection('pay_transactions').updateOne(
-        { gatewayPaymentId },
-        { $setOnInsert: txDoc },
-        { upsert: true }
-      );
-
-      await this.db.getCollection('mkt_orders').updateOne(
-        { _id: orderId },
-        { $set: { status: 'paid', updatedAt: now } }
-      );
-
-      await this.generateInvoice(orderId, amountMinor, currency);
-    }
 
     return { success: true, processed: true };
   }

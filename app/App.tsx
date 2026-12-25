@@ -16,7 +16,7 @@ import {
 import { useFonts } from "expo-font";
 import * as LocalAuthentication from "expo-local-authentication";
 import { StatusBar } from "expo-status-bar";
-import { AuthUser, clearSession, createOrGetNurseThread, fetchFamilyMe, fetchHealthAlerts, fetchMessages, fetchNotifications, fetchNurseMe, fetchNurseThreads, fetchNurseVisits, fetchNurseWipeLocal, fetchPatientMe, fetchSupportThreads, fetchVisits, loadSession, NursePatient, NurseVisit, setFamilyRevokedHandler, setUnauthorizedHandler, Visit } from "./src/api";
+import { AuthUser, clearSession, createOrGetNurseThread, fetchFamilyMe, fetchHealthAlerts, fetchMessages, fetchNotifications, fetchNurseMe, fetchNurseThreads, fetchNurseVisits, fetchNurseWipeLocal, fetchPatientMe, fetchSupportThreads, fetchVisits, getPatientCareCase, loadSession, NursePatient, NurseVisit, PatientCareCaseState, setFamilyRevokedHandler, setUnauthorizedHandler, Visit } from "./src/api";
 import { BottomNavigation, PatientTabKey } from "./src/components/BottomNavigation";
 import { FamilyBottomNavigation, FamilyTabKey } from "./src/components/FamilyBottomNavigation";
 import { NurseBottomNavigation, NurseTabKey } from "./src/components/NurseBottomNavigation";
@@ -181,6 +181,7 @@ export default function App() {
   const [appLockEnabled, setAppLockEnabled] = useState(false);
   const [locked, setLocked] = useState(false);
   const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(null);
+  const [patientCareCase, setPatientCareCase] = useState<PatientCareCaseState | null>(null);
   const [revokedInfo, setRevokedInfo] = useState<{ email?: string; token?: string; message?: string } | null>(null);
   const backgroundAtRef = useRef<number | null>(null);
 
@@ -191,6 +192,14 @@ export default function App() {
     getStoredTextSize().then(setTextSize);
     getStoredAppLock().then(setAppLockEnabled);
   }, []);
+
+  useEffect(() => {
+    if (!token || user?.role !== "patient") {
+      setPatientCareCase(null);
+      return;
+    }
+    getPatientCareCase(token).then(setPatientCareCase).catch(() => {});
+  }, [token, user?.role]);
 
   useEffect(() => {
     const sub = AppState.addEventListener("change", (next) => {
@@ -481,6 +490,92 @@ export default function App() {
   }
 
   if (user.role === "patient") {
+    if (patientCareCase?.locked) {
+      const payHref = patientCareCase.payment_url
+        ? `${API_BASE_URL.replace(/\/$/, "")}${patientCareCase.payment_url}`
+        : "";
+      return (
+        <SafeAreaView style={{ flex: 1, backgroundColor: theme.colors.background }}>
+          <StatusBar style="dark" />
+            <View style={{ flex: 1, padding: 24, justifyContent: "center", alignItems: "center" }}>
+              <Text style={{ fontSize: 22, fontWeight: "800", color: theme.colors.textPrimary, marginBottom: 18 }}>
+                Welcome, {patientCareCase.patient_first_name || user.full_name.split(" ")[0]}
+              </Text>
+              <View
+                style={{
+                  width: "100%",
+                  backgroundColor: "#FFFFFF",
+                  borderRadius: 20,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  padding: 24,
+                  alignItems: "center",
+                  marginBottom: 18,
+                }}
+              >
+                <View
+                  style={{
+                    width: 56,
+                    height: 56,
+                    borderRadius: 28,
+                    backgroundColor: "#FFF4E0",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    marginBottom: 14,
+                  }}
+                >
+                  <Text style={{ fontSize: 24 }}>🔒</Text>
+                </View>
+                <Text style={{ fontSize: 18, fontWeight: "800", color: theme.colors.textPrimary, textAlign: "center" }}>
+                  Your plan is waiting for payment
+                </Text>
+                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, textAlign: "center", marginTop: 8, lineHeight: 19 }}>
+                  Your visits and care plan appear here once payment is done and VivoQuest confirms it.
+                </Text>
+              </View>
+              {payHref ? (
+                <TouchableOpacity
+                  onPress={() => Linking.openURL(payHref).catch(() => {})}
+                  style={{
+                    width: "100%",
+                    backgroundColor: theme.colors.primary,
+                    borderRadius: 14,
+                    paddingVertical: 14,
+                    alignItems: "center",
+                    marginBottom: 10,
+                  }}
+                >
+                  <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 15 }}>Open payment link</Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                onPress={() => Linking.openURL(`tel:+91${patientCareCase.support_phone || "9240299624"}`).catch(() => {})}
+                style={{
+                  width: "100%",
+                  backgroundColor: "#FFFFFF",
+                  borderRadius: 14,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  paddingVertical: 14,
+                  alignItems: "center",
+                  marginBottom: 14,
+                }}
+              >
+                <Text style={{ color: theme.colors.primary, fontWeight: "800", fontSize: 15 }}>Call VivoQuest</Text>
+              </TouchableOpacity>
+              <View style={{ flexDirection: "row", gap: 20 }}>
+                <TouchableOpacity onPress={() => getPatientCareCase(token).then(setPatientCareCase).catch(() => {})}>
+                  <Text style={{ color: theme.colors.primary, fontWeight: "700", fontSize: 13 }}>Refresh</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={handleLogout}>
+                  <Text style={{ color: theme.colors.textSecondary, fontWeight: "700", fontSize: 13 }}>Sign out</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </SafeAreaView>
+      );
+    }
+
     const selectPatientTab = (tab: PatientTabKey) => {
       setPatientSub(null);
       setPatientTab(tab);
@@ -761,6 +856,7 @@ export default function App() {
               patientName={user.full_name}
               lang={lang}
               topInset={safeTop}
+              careCase={patientCareCase}
               onOpenVisits={() => selectPatientTab("visits")}
               onSelectVisit={(v) => {
                 setSelectedVisit(v);

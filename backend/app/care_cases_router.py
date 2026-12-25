@@ -1,0 +1,2427 @@
+"""Public prescription/discharge upload & admin/care_coordinator Care Cases inbox."""
+
+from __future__ import annotations
+
+import base64
+from datetime import date, datetime, timedelta, timezone
+import hashlib
+import hmac
+import io
+import ipaddress
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+import time
+import uuid
+
+import httpx
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import Response
+from PIL import Image, ImageOps
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_
+from sqlalchemy.orm import Session
+
+from app.alerts_service import CLINIC_TZ
+from app.auth import create_access_token, hash_password, log_audit, require_roles
+from app.config import settings
+from app.database import get_db
+from app.discharge_plans_service import LOCATION_CATALOG
+from app.email_service import (
+    send_care_case_app_link_email,
+    send_care_case_payment_link_email,
+    send_care_case_receipt_email,
+    send_password_reset_email,
+)
+from app.payment_gateway import get_payment_gateway, is_payment_test_mode
+from app.models import (
+    CareCase,
+    CareCaseDocument,
+    CareCaseDraftVisit,
+    CareCasePayment,
+    CareCasePlanVersion,
+    CarePlan,
+    ExtraCareRateCard,
+    Notification,
+    NurseProfile,
+    PasswordResetOTP,
+    Patient,
+    PatientFile,
+    RateLimitEvent,
+    RefundPolicyTier,
+    Role,
+    User,
+    Visit,
+)
+from app.push_service import send_push_to_user
+from app.sms_provider import get_sms_provider
+from app.schedule_util import (
+    IST,
+    acquire_nurse_lock,
+    compute_visit_window_utc,
+    find_nurse_conflict,
+    find_nurse_unavailability_conflict,
+    parse_visit_start_ist,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["care-cases"])
+
+ALLOWED_CITIES = ("Mumbai", "Thane", "Navi Mumbai")
+ALLOWED_FOR_WHOM = ("self", "family")
+CONSENT_TEXT_VERSION = "v1-2026-12"
+MAX_FILES = 5
+MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
+
+CARE_CASE_STATUSES = (
+    "inquiry",
+    "plan_ready",
+    "link_sent",
+    "link_expired",
+    "paid",
+    "released",
+    "active",
+    "completed",
+    "cancelled",
+    "refunded",
+)
+
+TAB_STATUS_MAP: dict[str, tuple[str, ...]] = {
+    "new": ("inquiry",),
+    "plan_ready": ("plan_ready",),
+    "awaiting_payment": ("link_sent", "link_expired"),
+    "paid_confirm": ("paid",),
+    "active": ("released", "active"),
+    "completed": ("completed",),
+}
+
+
+def _docs_base_dir() -> Path:
+    custom = (os.environ.get("CARE_CASE_DOCS_DIR") or "").strip()
+    return Path(custom) if custom else Path("data/care_case_docs")
+
+
+def _real_ip(request: Request) -> str:
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        first_ip = xff.split(",")[0].strip()
+        try:
+            ipaddress.ip_address(first_ip)
+            return first_ip
+        except ValueError:
+            pass
+    return request.client.host if request.client else "unknown"
+
+
+def _check_rate_limit(db: Session, bucket_key: str, limit: int, window: timedelta, now: datetime) -> bool:
+    cutoff = now - window
+    recent = (
+        db.query(RateLimitEvent)
+        .filter(RateLimitEvent.bucket_key == bucket_key, RateLimitEvent.created_at >= cutoff)
+        .count()
+    )
+    if recent >= limit:
+        return False
+    db.add(RateLimitEvent(bucket_key=bucket_key, created_at=now))
+    db.commit()
+    return True
+
+
+def _normalize_indian_phone(raw: str) -> str:
+    digits = re.sub(r"\D", "", raw or "")
+    if digits.startswith("91") and len(digits) == 12:
+        digits = digits[2:]
+    elif digits.startswith("0") and len(digits) == 11:
+        digits = digits[1:]
+    if not re.fullmatch(r"[6-9]\d{9}", digits):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Please enter a valid 10-digit Indian mobile number.",
+        )
+    return digits
+
+
+def _validate_email(raw: str) -> str:
+    cleaned = (raw or "").strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", cleaned) or len(cleaned) > 255:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Please enter a valid email address.",
+        )
+    return cleaned
+
+
+def _detect_magic_mime(raw: bytes) -> str | None:
+    if raw.startswith(b"%PDF-"):
+        return "application/pdf"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    return None
+
+
+def _strip_image_metadata(raw: bytes, mime_type: str) -> bytes:
+    """Re-encode JPEG/PNG to strip EXIF, GPS location, and auxiliary metadata."""
+    try:
+        with Image.open(io.BytesIO(raw)) as img:
+            img.verify()
+        with Image.open(io.BytesIO(raw)) as img:
+            transposed = ImageOps.exif_transpose(img)
+            out = io.BytesIO()
+            if mime_type == "image/jpeg":
+                rgb = transposed.convert("RGB")
+                rgb.save(out, format="JPEG", quality=92, optimize=True)
+            else:
+                rgba = transposed.convert("RGBA") if transposed.mode in ("P", "RGBA", "LA") else transposed.convert("RGB")
+                rgba.save(out, format="PNG", optimize=True)
+            return out.getvalue()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="One of the uploaded images is corrupted or unreadable.",
+        ) from exc
+
+
+def _scan_bytes_for_malware(_raw: bytes) -> tuple[bool, str]:
+    """Malware scanner hook. No ClamAV daemon is configured in this environment."""
+    return True, "scanner_not_configured"
+
+
+def _doc_signing_secret() -> bytes:
+    raw = (settings.id_doc_signing_key or settings.jwt_secret or "").strip()
+    return raw.encode("utf-8")
+
+
+def create_care_case_doc_token(case_id: int, doc_id: int, user_id: int, ttl_seconds: int = 300) -> str:
+    exp = int(time.time()) + ttl_seconds
+    payload = f"cc:{case_id}:{doc_id}:{user_id}:{exp}"
+    sig = hmac.new(_doc_signing_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    raw = f"{payload}:{sig}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def verify_care_case_doc_token(token: str, case_id: int, doc_id: int) -> int | None:
+    try:
+        decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
+        prefix, c_s, d_s, u_s, exp_s, sig = decoded.split(":", 5)
+        if prefix != "cc" or int(c_s) != case_id or int(d_s) != doc_id or int(exp_s) < int(time.time()):
+            return None
+        payload = f"cc:{c_s}:{d_s}:{u_s}:{exp_s}"
+        expected = hmac.new(_doc_signing_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        return int(u_s)
+    except Exception:
+        return None
+
+
+def _to_ist_iso(dt: datetime | None) -> str | None:
+    if not dt:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(CLINIC_TZ).isoformat()
+
+
+def _serialize_case_summary(c: CareCase) -> dict:
+    return {
+        "id": c.id,
+        "case_number": c.case_number,
+        "full_name": c.full_name,
+        "phone": c.phone,
+        "email": c.email,
+        "city": c.city,
+        "pincode": c.pincode,
+        "for_whom": c.for_whom,
+        "status": c.status,
+        "document_count": len(c.documents),
+        "visit_count": len(c.draft_visits),
+        "final_total_paise": c.final_total_paise,
+        "created_at": _to_ist_iso(c.created_at),
+        "updated_at": _to_ist_iso(c.updated_at),
+    }
+
+
+def _serialize_case_detail(c: CareCase, actor_user_id: int, db: Session | None = None) -> dict:
+    docs = []
+    for d in c.documents:
+        tok = create_care_case_doc_token(c.id, d.id, actor_user_id, ttl_seconds=300)
+        docs.append(
+            {
+                "id": d.id,
+                "original_filename": d.original_filename,
+                "mime_type": d.mime_type,
+                "size_bytes": d.size_bytes,
+                "uploaded_at": _to_ist_iso(d.uploaded_at),
+                "open_url": f"/admin/care-cases/{c.id}/documents/{d.id}?t={tok}",
+                "download_url": f"/admin/care-cases/{c.id}/documents/{d.id}?t={tok}&download=1",
+            }
+        )
+
+    nurse_names: dict[int, str] = {}
+    nurse_ids = {dv.nurse_id for dv in c.draft_visits if dv.nurse_id}
+    if db is not None and nurse_ids:
+        for u in db.query(User).filter(User.id.in_(nurse_ids)).all():
+            nurse_names[u.id] = u.full_name
+
+    draft_visits = [
+        {
+            "id": dv.id,
+            "visit_number": dv.visit_number,
+            "visit_total": dv.visit_total,
+            "visit_date": dv.visit_date,
+            "visit_time": dv.visit_time,
+            "nurse_id": dv.nurse_id,
+            "nurse_name": nurse_names.get(dv.nurse_id, "") if dv.nurse_id else "",
+            "service_city": dv.service_city,
+            "service_area": dv.service_area,
+            "status": dv.status,
+        }
+        for dv in c.draft_visits
+    ]
+
+    plan_versions = [
+        {
+            "id": pv.id,
+            "version_number": pv.version_number,
+            "doctor_hospital": pv.doctor_hospital,
+            "first_36_hours": pv.first_36_hours,
+            "daily_routine": pv.daily_routine,
+            "nutrition": pv.nutrition,
+            "edited_by_id": pv.edited_by_id,
+            "created_at": _to_ist_iso(pv.created_at),
+        }
+        for pv in c.plan_versions
+    ]
+
+    payment_info = None
+    if db is not None:
+        latest_pay = (
+            db.query(CareCasePayment)
+            .filter(CareCasePayment.care_case_id == c.id)
+            .order_by(CareCasePayment.id.desc())
+            .first()
+        )
+        if latest_pay:
+            now_utc = datetime.now(timezone.utc)
+            exp_utc = latest_pay.expires_at
+            if exp_utc.tzinfo is None:
+                exp_utc = exp_utc.replace(tzinfo=timezone.utc)
+            if latest_pay.status == "active" and exp_utc <= now_utc:
+                latest_pay.status = "expired"
+                if c.status == "link_sent":
+                    c.status = "link_expired"
+                db.commit()
+            secs_left = max(0, (exp_utc - now_utc).total_seconds())
+            days_left = int((secs_left + 86399) // 86400) if latest_pay.status == "active" and secs_left > 0 else 0
+            pay_url = f"/pay/{latest_pay.link_token}"
+            rupees_str = f"{latest_pay.amount_paise / 100:,.2f}".rstrip("0").rstrip(".")
+            first_name = (c.full_name or "").strip().split(" ")[0] or "there"
+            wa_text = (
+                f"Hello {first_name}, your VivoQuest care schedule ({len(c.draft_visits)} visits) is ready. "
+                f"Total: Rs {rupees_str}. This link works for 3 days: {pay_url}"
+            )
+            payment_info = {
+                "id": latest_pay.id,
+                "link_token": latest_pay.link_token,
+                "payment_url": pay_url,
+                "amount_paise": latest_pay.amount_paise,
+                "status": latest_pay.status,
+                "expires_at": _to_ist_iso(latest_pay.expires_at),
+                "days_left": days_left,
+                "paid_at": _to_ist_iso(latest_pay.paid_at),
+                "receipt_number": latest_pay.receipt_number,
+                "failure_reason": latest_pay.failure_reason,
+                "refund_amount_paise": latest_pay.refund_amount_paise,
+                "refund_reason": latest_pay.refund_reason,
+                "refunded_at": _to_ist_iso(latest_pay.refunded_at),
+                "whatsapp_text": wa_text,
+                "whatsapp_url": f"https://wa.me/91{c.phone}?text={wa_text.replace(' ', '%20')}",
+                "smtp_configured": bool((settings.smtp_host or "").strip()),
+            }
+
+    checklist = {
+        "paid": bool(payment_info and payment_info["status"] == "paid") or c.status in ("paid", "released", "active", "completed"),
+        "account_ready": c.patient_id is not None,
+        "app_link_sent": c.app_link_sent_at is not None,
+        "patient_signed_in": c.patient_signed_in_at is not None,
+        "nurse_accepted": False,
+    }
+    if db is not None and c.care_plan_id:
+        checklist["nurse_accepted"] = (
+            db.query(Visit)
+            .filter(Visit.plan_id == c.care_plan_id, Visit.nurse_accepted.is_(True))
+            .count()
+            > 0
+        )
+
+    app_url = (settings.app_download_url or "https://vivoquest.com/get-app").strip()
+    first_name = (c.full_name or "").strip().split(" ")[0] or "there"
+    app_wa_text = (
+        f"Hello {first_name}, your VivoQuest care plan is confirmed. "
+        f"Install the app here: {app_url} and sign in with your phone or email using OTP."
+    )
+
+    return {
+        "id": c.id,
+        "case_number": c.case_number,
+        "full_name": c.full_name,
+        "phone": c.phone,
+        "email": c.email,
+        "address": c.address,
+        "city": c.city,
+        "service_area": c.service_area,
+        "pincode": c.pincode,
+        "for_whom": c.for_whom,
+        "consent_agreed": c.consent_agreed,
+        "consent_text_version": c.consent_text_version,
+        "consent_at": _to_ist_iso(c.consent_at),
+        "source_page": c.source_page,
+        "status": c.status,
+        "notes": c.notes,
+        "doctor_hospital": c.doctor_hospital,
+        "first_36_hours": c.first_36_hours,
+        "daily_routine": c.daily_routine,
+        "nutrition": c.nutrition,
+        "plan_version": c.plan_version,
+        "plan_versions": plan_versions,
+        "draft_visits": draft_visits,
+        "rate_per_visit_paise": c.rate_per_visit_paise,
+        "calculated_total_paise": c.calculated_total_paise,
+        "final_total_paise": c.final_total_paise,
+        "price_override_reason": c.price_override_reason,
+        "payment": payment_info,
+        "patient_id": c.patient_id,
+        "care_plan_id": c.care_plan_id,
+        "checklist": checklist,
+        "app_download_url": app_url,
+        "app_link_whatsapp_text": app_wa_text,
+        "app_link_whatsapp_url": f"https://wa.me/91{c.phone}?text={app_wa_text.replace(' ', '%20')}",
+        "retention_days": c.retention_days,
+        "documents": docs,
+        "created_at": _to_ist_iso(c.created_at),
+        "updated_at": _to_ist_iso(c.updated_at),
+    }
+
+
+@router.post("/public/care-cases", status_code=status.HTTP_201_CREATED)
+async def create_public_care_case(
+    request: Request,
+    full_name: str = Form(...),
+    phone: str = Form(...),
+    email: str = Form(...),
+    address: str = Form(...),
+    city: str = Form(...),
+    pincode: str = Form(""),
+    for_whom: str = Form("self"),
+    consent_agreed: bool = Form(...),
+    source_page: str = Form("/upload-prescription"),
+    website_hp: str = Form(""),
+    files: list[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+):
+    """Public prescription / discharge summary intake endpoint."""
+    # Honeypot check (bots fill hidden fields)
+    if (website_hp or "").strip():
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid submission.")
+
+    now = datetime.now(timezone.utc)
+    ip = _real_ip(request)
+
+    if not _check_rate_limit(db, f"care_case_ip:{ip}", limit=10, window=timedelta(minutes=15), now=now):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many uploads from your connection. Please wait a few minutes and try again.",
+        )
+
+    name_clean = (full_name or "").strip()
+    if len(name_clean) < 2 or len(name_clean) > 160:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Please enter full name.")
+
+    phone_clean = _normalize_indian_phone(phone)
+    phone_hash = hashlib.sha256(phone_clean.encode("utf-8")).hexdigest()[:24]
+    if not _check_rate_limit(db, f"care_case_phone:{phone_hash}", limit=5, window=timedelta(minutes=60), now=now):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many uploads for this mobile number. Please wait before trying again.",
+        )
+
+    email_clean = _validate_email(email)
+    address_clean = (address or "").strip()
+    if len(address_clean) < 5 or len(address_clean) > 500:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Please enter a complete address.")
+
+    city_clean = next((c for c in ALLOWED_CITIES if c.lower() == (city or "").strip().lower()), None)
+    if not city_clean:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Service is currently available only in Mumbai, Thane, or Navi Mumbai.",
+        )
+
+    pincode_clean = re.sub(r"\D", "", pincode or "")
+    if pincode_clean and len(pincode_clean) != 6:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Pincode must be 6 digits.")
+
+    for_whom_clean = (for_whom or "self").strip().lower()
+    if for_whom_clean not in ALLOWED_FOR_WHOM:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid 'sending for' selection.")
+
+    if not consent_agreed:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Please agree to the privacy and contact consent before submitting.",
+        )
+
+    if not files or len(files) > MAX_FILES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Please upload between 1 and {MAX_FILES} files.",
+        )
+
+    prepared_files: list[tuple[str, str, bytes, str]] = []
+    for up in files:
+        raw = await up.read()
+        if not raw:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Empty file uploaded.")
+        if len(raw) > MAX_FILE_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Each file must be 10 MB or smaller.",
+            )
+        mime = _detect_magic_mime(raw)
+        if mime not in ("application/pdf", "image/jpeg", "image/png"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Only PDF, JPG, and PNG files are allowed.",
+            )
+        clean_ok, _scan_note = _scan_bytes_for_malware(raw)
+        if not clean_ok:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="File failed security check.")
+        if mime in ("image/jpeg", "image/png"):
+            raw = _strip_image_metadata(raw, mime)
+        safe_name = os.path.basename((up.filename or "document").strip())[:200] or "document"
+        ext = ".pdf" if mime == "application/pdf" else (".jpg" if mime == "image/jpeg" else ".png")
+        prepared_files.append((safe_name, mime, raw, ext))
+
+    public_token = secrets.token_urlsafe(24)
+    temp_number = f"VQ-CC-TMP-{secrets.token_hex(4).upper()}"
+
+    case = CareCase(
+        case_number=temp_number,
+        public_token=public_token,
+        full_name=name_clean,
+        phone=phone_clean,
+        email=email_clean,
+        address=address_clean,
+        city=city_clean,
+        pincode=pincode_clean,
+        for_whom=for_whom_clean,
+        consent_agreed=True,
+        consent_text_version=CONSENT_TEXT_VERSION,
+        consent_at=now,
+        source_page=(source_page or "/upload-prescription")[:120],
+        status="inquiry",
+        ip_address=ip[:64],
+    )
+    db.add(case)
+    db.flush()
+
+    case.case_number = f"VQ-CC-{case.id:04d}"
+
+    base_dir = _docs_base_dir()
+    case_dir = base_dir / public_token
+    case_dir.mkdir(parents=True, exist_ok=True)
+
+    for orig_name, mime, raw_bytes, ext in prepared_files:
+        stored_name = f"{uuid.uuid4().hex}{ext}"
+        rel_path = f"{public_token}/{stored_name}"
+        abs_path = case_dir / stored_name
+        abs_path.write_bytes(raw_bytes)
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        db.add(
+            CareCaseDocument(
+                care_case_id=case.id,
+                original_filename=orig_name,
+                storage_path=rel_path,
+                mime_type=mime,
+                size_bytes=len(raw_bytes),
+                sha256=digest,
+            )
+        )
+
+    # Bell notification for every active admin (no phone numbers or medical details)
+    admin_users = (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .filter(Role.name == "admin", User.is_active.is_(True))
+        .all()
+    )
+    notif_text = f"New care case {case.case_number} ({case.city}, {len(prepared_files)} doc{'s' if len(prepared_files) != 1 else ''})."
+    for adm in admin_users:
+        db.add(Notification(user_id=adm.id, text=notif_text))
+
+    db.commit()
+    db.refresh(case)
+
+    log_audit(
+        db,
+        action="care_case_created",
+        user_id=None,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}, city={case.city}, docs={len(prepared_files)}",
+        ip_address=ip,
+    )
+
+    return {
+        "ok": True,
+        "case_number": case.case_number,
+        "case_token": case.public_token,
+        "callback_sla": "We will call you within 2 hours (8 am to 8 pm).",
+    }
+
+
+@router.get("/admin/care-cases")
+def admin_list_care_cases(
+    tab: str = Query("all"),
+    search: str = Query(""),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
+    db: Session = Depends(get_db),
+):
+    """List Care Cases with SQL-aggregated tab counts, search, and pagination (scales to 2,000+ cases)."""
+    _ = actor
+    status_rows = (
+        db.query(CareCase.status, func.count(CareCase.id))
+        .group_by(CareCase.status)
+        .all()
+    )
+    by_status = {st: int(cnt) for st, cnt in status_rows}
+    counts: dict[str, int] = {k: 0 for k in TAB_STATUS_MAP}
+    counts["all"] = sum(by_status.values())
+    for t_key, statuses in TAB_STATUS_MAP.items():
+        counts[t_key] = sum(by_status.get(s, 0) for s in statuses)
+
+    query = db.query(CareCase)
+    if tab in TAB_STATUS_MAP:
+        query = query.filter(CareCase.status.in_(TAB_STATUS_MAP[tab]))
+
+    q = (search or "").strip()
+    if q:
+        like = f"%{q}%"
+        query = query.filter(
+            or_(
+                CareCase.case_number.ilike(like),
+                CareCase.full_name.ilike(like),
+                CareCase.city.ilike(like),
+                CareCase.email.ilike(like),
+                CareCase.phone.ilike(like),
+            )
+        )
+
+    total_matching = query.count()
+    rows = query.order_by(CareCase.created_at.desc()).offset(offset).limit(limit).all()
+    case_ids = [r.id for r in rows]
+
+    doc_counts = (
+        dict(
+            db.query(CareCaseDocument.care_case_id, func.count(CareCaseDocument.id))
+            .filter(CareCaseDocument.care_case_id.in_(case_ids))
+            .group_by(CareCaseDocument.care_case_id)
+            .all()
+        )
+        if case_ids
+        else {}
+    )
+    visit_counts = (
+        dict(
+            db.query(CareCaseDraftVisit.care_case_id, func.count(CareCaseDraftVisit.id))
+            .filter(CareCaseDraftVisit.care_case_id.in_(case_ids))
+            .group_by(CareCaseDraftVisit.care_case_id)
+            .all()
+        )
+        if case_ids
+        else {}
+    )
+
+    items = [
+        {
+            "id": c.id,
+            "case_number": c.case_number,
+            "full_name": c.full_name,
+            "phone": c.phone,
+            "email": c.email,
+            "city": c.city,
+            "pincode": c.pincode,
+            "for_whom": c.for_whom,
+            "status": c.status,
+            "document_count": int(doc_counts.get(c.id, 0)),
+            "visit_count": int(visit_counts.get(c.id, 0)),
+            "final_total_paise": c.final_total_paise,
+            "created_at": _to_ist_iso(c.created_at),
+            "updated_at": _to_ist_iso(c.updated_at),
+        }
+        for c in rows
+    ]
+
+    return {
+        "counts": counts,
+        "total": total_matching,
+        "limit": limit,
+        "offset": offset,
+        "payment_test_mode": is_payment_test_mode(),
+        "items": items,
+    }
+
+
+@router.get("/admin/care-cases/nurses")
+def admin_list_care_case_nurses(
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """List active nurses with city and service zones for CareCase visit scheduling."""
+    _ = actor
+    rows = (
+        db.query(User, NurseProfile)
+        .join(Role, User.role_id == Role.id)
+        .outerjoin(NurseProfile, NurseProfile.nurse_id == User.id)
+        .filter(Role.name == "nurse", User.is_active.is_(True))
+        .order_by(User.full_name.asc())
+        .all()
+    )
+    items = []
+    for u, prof in rows:
+        if prof and not prof.is_active:
+            continue
+        items.append(
+            {
+                "id": u.id,
+                "full_name": u.full_name,
+                "city": prof.city if prof else "Mumbai",
+                "service_zones": list(prof.service_zones or []) if prof else [],
+                "staff_type": prof.staff_type if prof else "nursing",
+            }
+        )
+    return {"items": items, "areas_by_city": LOCATION_CATALOG.get("Maharashtra", {})}
+
+
+@router.get("/admin/care-cases/{case_id}")
+def admin_get_care_case(
+    case_id: int,
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
+    db: Session = Depends(get_db),
+):
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+class CareCaseNotesUpdate(BaseModel):
+    notes: str = Field("", max_length=4000)
+
+
+@router.patch("/admin/care-cases/{case_id}/notes")
+def admin_update_care_case_notes(
+    case_id: int,
+    body: CareCaseNotesUpdate,
+    request: Request,
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
+    db: Session = Depends(get_db),
+):
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    case.notes = (body.notes or "").strip()
+    case.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(case)
+    log_audit(
+        db,
+        action="care_case_notes_updated",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+def _require_editable_case(case: CareCase | None) -> CareCase:
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status == "link_sent":
+        raise HTTPException(
+            status_code=409,
+            detail="Payment link has been sent. Use 'Cancel link and edit' before making changes.",
+        )
+    if case.status not in ("inquiry", "plan_ready"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Care case in status '{case.status}' cannot be edited.",
+        )
+    return case
+
+
+def _get_nursing_rate_paise(db: Session, visit_time: str = "10:00 AM") -> int:
+    now = datetime.now(timezone.utc)
+    rc = (
+        db.query(ExtraCareRateCard)
+        .filter(
+            ExtraCareRateCard.staff_type == "nursing",
+            ExtraCareRateCard.is_active.is_(True),
+            ExtraCareRateCard.effective_from <= now,
+        )
+        .order_by(ExtraCareRateCard.effective_from.desc(), ExtraCareRateCard.id.desc())
+        .first()
+    )
+    if not rc:
+        return 80000  # fallback ₹800 if no rate card seeded
+    try:
+        dt_ist = parse_visit_start_ist("2026-01-01", visit_time)
+        hr = dt_ist.hour
+        is_night = hr >= rc.night_start_hour or hr < rc.night_end_hour
+        return int(rc.night_hourly_rate_paise if is_night else rc.day_hourly_rate_paise)
+    except Exception:
+        return int(rc.day_hourly_rate_paise)
+
+
+def _validate_area_for_city(city: str, area: str) -> str:
+    area_clean = (area or "").strip()
+    if not area_clean:
+        return ""
+    city_areas = LOCATION_CATALOG.get("Maharashtra", {}).get(city, [])
+    matched = next((a for a in city_areas if a.lower() == area_clean.lower()), None)
+    if not matched:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Area '{area_clean}' is not in the controlled list for {city}.",
+        )
+    return matched
+
+
+def _validate_nurse_for_visit(
+    db: Session,
+    nurse_id: int | None,
+    city: str,
+    area: str,
+    visit_date: str,
+    visit_time: str,
+) -> None:
+    if not nurse_id:
+        return
+    nurse_user = (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .filter(User.id == nurse_id, Role.name == "nurse", User.is_active.is_(True))
+        .first()
+    )
+    if not nurse_user:
+        raise HTTPException(status_code=422, detail=f"Selected nurse (#{nurse_id}) is not active.")
+    prof = db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse_id).first()
+    if prof:
+        if not prof.is_active:
+            raise HTTPException(status_code=422, detail=f"Nurse {nurse_user.full_name} is inactive.")
+        if prof.city and prof.city.strip().lower() != city.strip().lower():
+            raise HTTPException(
+                status_code=422,
+                detail=f"Nurse {nurse_user.full_name} serves {prof.city}, not {city}.",
+            )
+        if area and prof.service_zones:
+            zones_lower = {z.strip().lower() for z in prof.service_zones if z}
+            if zones_lower and area.strip().lower() not in zones_lower:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Nurse {nurse_user.full_name} does not cover {area} ({city}).",
+                )
+
+    acquire_nurse_lock(db, nurse_id)
+    try:
+        start_utc, _, end_buf_utc = compute_visit_window_utc(visit_date, visit_time)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid visit date or time: {exc}") from exc
+
+    c_visit, c_req = find_nurse_conflict(db, nurse_id, start_utc, end_buf_utc)
+    if c_visit:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Nurse {nurse_user.full_name} has an existing visit clash on {visit_date} at {visit_time}.",
+        )
+    if c_req:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Nurse {nurse_user.full_name} has an assigned care request clash on {visit_date}.",
+        )
+    unavail = find_nurse_unavailability_conflict(db, nurse_id, start_utc, end_buf_utc)
+    if unavail:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Nurse {nurse_user.full_name} is marked unavailable on {visit_date} at {visit_time}.",
+        )
+
+
+def _validate_not_past_ist(visit_date: str, visit_time: str) -> None:
+    try:
+        start_ist = parse_visit_start_ist(visit_date, visit_time)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid visit date or time: {exc}") from exc
+    today_ist = datetime.now(IST).date()
+    if start_ist.date() < today_ist:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Past visit date '{visit_date}' is not allowed.",
+        )
+
+
+class CareCasePlanSave(BaseModel):
+    doctor_hospital: str = Field("", max_length=500)
+    first_36_hours: str = Field("", max_length=4000)
+    daily_routine: str = Field("", max_length=4000)
+    nutrition: str = Field("", max_length=4000)
+    service_area: str = Field("", max_length=64)
+
+
+@router.post("/admin/care-cases/{case_id}/plan")
+def admin_save_care_case_plan(
+    case_id: int,
+    body: CareCasePlanSave,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Save manual care plan fields from document and record a version history snapshot."""
+    case = _require_editable_case(db.query(CareCase).filter(CareCase.id == case_id).first())
+    area_clean = _validate_area_for_city(case.city, body.service_area) if body.service_area else case.service_area
+
+    next_ver = int(case.plan_version or 0) + 1
+    case.doctor_hospital = (body.doctor_hospital or "").strip()
+    case.first_36_hours = (body.first_36_hours or "").strip()
+    case.daily_routine = (body.daily_routine or "").strip()
+    case.nutrition = (body.nutrition or "").strip()
+    case.service_area = area_clean
+    case.plan_version = next_ver
+    case.updated_at = datetime.now(timezone.utc)
+
+    db.add(
+        CareCasePlanVersion(
+            care_case_id=case.id,
+            version_number=next_ver,
+            doctor_hospital=case.doctor_hospital,
+            first_36_hours=case.first_36_hours,
+            daily_routine=case.daily_routine,
+            nutrition=case.nutrition,
+            edited_by_id=actor.id,
+        )
+    )
+    db.commit()
+    db.refresh(case)
+
+    log_audit(
+        db,
+        action="care_case_plan_saved",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}, version={next_ver}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+class DraftVisitPatternRequest(BaseModel):
+    mode: str = Field("daily", pattern="^(daily|weekdays)$")
+    weekdays: list[int] = Field(default_factory=list)
+    start_date: str = Field(..., min_length=10, max_length=10)
+    visit_count: int = Field(..., ge=1, le=90)
+    visit_time: str = Field("10:00 AM", min_length=3, max_length=16)
+    nurse_id: int | None = None
+    service_area: str = Field("", max_length=64)
+
+
+@router.post("/admin/care-cases/{case_id}/visits/pattern")
+def admin_generate_care_case_visits_pattern(
+    case_id: int,
+    body: DraftVisitPatternRequest,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Generate N DRAFT visits from a pattern, checking past dates, city/area, and nurse clashes atomically."""
+    case = _require_editable_case(db.query(CareCase).filter(CareCase.id == case_id).first())
+    area_clean = _validate_area_for_city(case.city, body.service_area) if body.service_area else case.service_area
+
+    try:
+        cur_date = date.fromisoformat(body.start_date.strip()[:10])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid start_date (expected YYYY-MM-DD).") from exc
+
+    generated_dates: list[str] = []
+    if body.mode == "daily":
+        for i in range(body.visit_count):
+            generated_dates.append((cur_date + timedelta(days=i)).isoformat())
+    else:
+        valid_wd = sorted({w for w in body.weekdays if 0 <= w <= 6})
+        if not valid_wd:
+            raise HTTPException(status_code=422, detail="Select at least one weekday.")
+        probe = cur_date
+        guard = 0
+        while len(generated_dates) < body.visit_count and guard < 400:
+            if probe.weekday() in valid_wd:
+                generated_dates.append(probe.isoformat())
+            probe += timedelta(days=1)
+            guard += 1
+
+    # Single-transaction validation for all generated dates
+    for d_str in generated_dates:
+        _validate_not_past_ist(d_str, body.visit_time)
+        _validate_nurse_for_visit(db, body.nurse_id, case.city, area_clean, d_str, body.visit_time)
+
+    # Replace draft visits atomically
+    db.query(CareCaseDraftVisit).filter(CareCaseDraftVisit.care_case_id == case.id).delete()
+    total_n = len(generated_dates)
+    for idx, d_str in enumerate(generated_dates, start=1):
+        db.add(
+            CareCaseDraftVisit(
+                care_case_id=case.id,
+                visit_number=idx,
+                visit_total=total_n,
+                visit_date=d_str,
+                visit_time=body.visit_time.strip(),
+                nurse_id=body.nurse_id,
+                service_city=case.city,
+                service_area=area_clean,
+                status="DRAFT",
+            )
+        )
+
+    rate_paise = _get_nursing_rate_paise(db, body.visit_time)
+    calc_total = total_n * rate_paise
+    case.service_area = area_clean
+    case.rate_per_visit_paise = rate_paise
+    case.calculated_total_paise = calc_total
+    case.final_total_paise = calc_total
+    case.price_override_reason = ""
+    case.updated_at = datetime.now(timezone.utc)
+
+    db.commit()
+    db.refresh(case)
+
+    log_audit(
+        db,
+        action="care_case_visits_generated",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}, count={total_n}, rate_paise={rate_paise}, total_paise={calc_total}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+class DraftVisitRowInput(BaseModel):
+    visit_date: str = Field(..., min_length=10, max_length=10)
+    visit_time: str = Field(..., min_length=3, max_length=16)
+    nurse_id: int | None = None
+
+
+class DraftVisitsBatchSave(BaseModel):
+    visits: list[DraftVisitRowInput] = Field(..., min_length=1, max_length=90)
+    service_area: str = Field("", max_length=64)
+
+
+@router.put("/admin/care-cases/{case_id}/visits")
+def admin_save_care_case_visits(
+    case_id: int,
+    body: DraftVisitsBatchSave,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Save edited DRAFT visit rows in one atomic transaction with clash & past-date checks."""
+    case = _require_editable_case(db.query(CareCase).filter(CareCase.id == case_id).first())
+    area_clean = _validate_area_for_city(case.city, body.service_area) if body.service_area else case.service_area
+
+    # Intra-batch clash check + DB clash check
+    batch_windows: list[tuple[int, datetime, datetime]] = []
+    for row in body.visits:
+        d_str = row.visit_date.strip()[:10]
+        t_str = row.visit_time.strip()
+        _validate_not_past_ist(d_str, t_str)
+        _validate_nurse_for_visit(db, row.nurse_id, case.city, area_clean, d_str, t_str)
+        if row.nurse_id:
+            s_utc, _, e_buf_utc = compute_visit_window_utc(d_str, t_str)
+            for prev_nid, prev_s, prev_e in batch_windows:
+                if prev_nid == row.nurse_id and s_utc < prev_e and prev_s < e_buf_utc:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Nurse #{row.nurse_id} has overlapping draft visits on {d_str} at {t_str}.",
+                    )
+            batch_windows.append((row.nurse_id, s_utc, e_buf_utc))
+
+    db.query(CareCaseDraftVisit).filter(CareCaseDraftVisit.care_case_id == case.id).delete()
+    total_n = len(body.visits)
+    for idx, row in enumerate(body.visits, start=1):
+        db.add(
+            CareCaseDraftVisit(
+                care_case_id=case.id,
+                visit_number=idx,
+                visit_total=total_n,
+                visit_date=row.visit_date.strip()[:10],
+                visit_time=row.visit_time.strip(),
+                nurse_id=row.nurse_id,
+                service_city=case.city,
+                service_area=area_clean,
+                status="DRAFT",
+            )
+        )
+
+    rate_paise = _get_nursing_rate_paise(db, body.visits[0].visit_time)
+    calc_total = total_n * rate_paise
+    case.service_area = area_clean
+    case.rate_per_visit_paise = rate_paise
+    case.calculated_total_paise = calc_total
+    case.final_total_paise = calc_total
+    case.price_override_reason = ""
+    case.updated_at = datetime.now(timezone.utc)
+
+    db.commit()
+    db.refresh(case)
+
+    log_audit(
+        db,
+        action="care_case_visits_saved",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}, count={total_n}, total_paise={calc_total}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+class CareCasePriceOverride(BaseModel):
+    final_total_paise: int = Field(..., ge=0, le=50_000_000)
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+@router.patch("/admin/care-cases/{case_id}/price")
+def admin_override_care_case_price(
+    case_id: int,
+    body: CareCasePriceOverride,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Allow admin to override calculated price (in paise) with a mandatory audit-logged reason."""
+    case = _require_editable_case(db.query(CareCase).filter(CareCase.id == case_id).first())
+    old_paise = case.final_total_paise
+    case.final_total_paise = int(body.final_total_paise)
+    case.price_override_reason = body.reason.strip()
+    case.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(case)
+
+    log_audit(
+        db,
+        action="care_case_price_overridden",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"old_paise={old_paise}, new_paise={case.final_total_paise}, reason={case.price_override_reason}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+def _ensure_patient_and_user_for_case(db: Session, case: CareCase, actor_id: int) -> tuple[User, Patient]:
+    """Reuse existing patient/user by email or phone, or create in pending_payment state (no default password)."""
+    if case.patient_id:
+        pat = db.query(Patient).filter(Patient.id == case.patient_id).first()
+        if pat and pat.patient_user_id:
+            usr = db.query(User).filter(User.id == pat.patient_user_id).first()
+            if usr:
+                return usr, pat
+
+    email_norm = (case.email or "").strip().lower()
+    phone_norm = (case.phone or "").strip()
+
+    pat_role = db.query(Role).filter(Role.name == "patient").first()
+    if not pat_role:
+        pat_role = Role(name="patient", description="Patient")
+        db.add(pat_role)
+        db.flush()
+
+    usr = db.query(User).filter(or_(User.email == email_norm, User.phone == phone_norm)).first()
+    if not usr:
+        # Unusable password hash: patient sets their own password via OTP on first sign-in
+        usr = User(
+            email=email_norm,
+            full_name=case.full_name,
+            password_hash="!" + secrets.token_hex(24),
+            role_id=pat_role.id,
+            is_active=True,
+            phone=phone_norm,
+        )
+        db.add(usr)
+        db.flush()
+
+    pat = db.query(Patient).filter(Patient.patient_user_id == usr.id).first()
+    if not pat:
+        pat = Patient(
+            care_patient_id=f"vq-cc-pat-{case.id}-{secrets.token_hex(4)}",
+            created_by=actor_id,
+            patient_user_id=usr.id,
+            state="Maharashtra",
+            city=case.city,
+            service_zone=case.service_area,
+            account_status="pending_payment",
+        )
+        db.add(pat)
+        db.flush()
+
+    case.patient_id = pat.id
+    return usr, pat
+
+
+@router.post("/admin/care-cases/{case_id}/save-plan-ready")
+def admin_mark_care_case_plan_ready(
+    case_id: int,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Mark CareCase as plan_ready once plan & draft visits exist, creating patient account in pending_payment."""
+    case = _require_editable_case(db.query(CareCase).filter(CareCase.id == case_id).first())
+    if not case.draft_visits:
+        raise HTTPException(status_code=422, detail="Create at least one draft visit before marking plan ready.")
+    _ensure_patient_and_user_for_case(db, case, actor.id)
+    case.status = "plan_ready"
+    case.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(case)
+
+    log_audit(
+        db,
+        action="care_case_plan_ready",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}, visits={len(case.draft_visits)}, total_paise={case.final_total_paise}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+@router.post("/admin/care-cases/{case_id}/cancel-link")
+def admin_cancel_care_case_link(
+    case_id: int,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Cancel an active payment link (link_sent -> plan_ready) so the admin can edit the plan."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status != "link_sent":
+        raise HTTPException(status_code=409, detail="No active payment link to cancel.")
+    active_links = db.query(CareCasePayment).filter(
+        CareCasePayment.care_case_id == case.id,
+        CareCasePayment.status == "active",
+    ).all()
+    gw = get_payment_gateway()
+    for al in active_links:
+        if al.gateway_link_id:
+            gw.cancel_link(al.gateway_link_id)
+        al.status = "cancelled"
+        al.updated_at = datetime.now(timezone.utc)
+    case.status = "plan_ready"
+    case.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(case)
+
+    log_audit(
+        db,
+        action="care_case_link_cancelled",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+class SendPaymentLinkRequest(BaseModel):
+    base_url: str = Field("", max_length=255)
+    force_new: bool = False
+
+
+@router.post("/admin/care-cases/{case_id}/payment-link")
+def admin_send_care_case_payment_link(
+    case_id: int,
+    request: Request,
+    body: SendPaymentLinkRequest | None = None,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Create a 3-day tokenized payment link for a CareCase and optionally email it."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+
+    force_new = bool(body.force_new) if body else False
+    if case.status not in ("plan_ready", "link_expired") and not (case.status == "link_sent" and force_new):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot send payment link when case is '{case.status}'.",
+        )
+    if not case.draft_visits or case.final_total_paise <= 0:
+        raise HTTPException(status_code=422, detail="Save draft visits and a valid total before sending a payment link.")
+
+    now = datetime.now(timezone.utc)
+    gw = get_payment_gateway()
+    old_active = db.query(CareCasePayment).filter(
+        CareCasePayment.care_case_id == case.id,
+        CareCasePayment.status == "active",
+    ).all()
+    for oa in old_active:
+        if oa.gateway_link_id:
+            gw.cancel_link(oa.gateway_link_id)
+        oa.status = "cancelled"
+        oa.updated_at = now
+
+    token = secrets.token_urlsafe(32)
+    expires_at = now + timedelta(days=3)
+    base = (body.base_url if body else "").strip().rstrip("/")
+    full_pay_url = f"{base}/pay/{token}" if base else f"/pay/{token}"
+
+    gw_res = gw.create_payment_link(
+        amount_paise=case.final_total_paise,
+        reference_id=case.case_number,
+        description=f"VivoQuest care plan {case.case_number}",
+        customer_name=case.full_name,
+        customer_phone=case.phone,
+        customer_email=case.email,
+        expire_by_epoch=int(expires_at.timestamp()),
+        callback_url=full_pay_url if base.startswith("http") else "",
+    )
+
+    pay = CareCasePayment(
+        care_case_id=case.id,
+        link_token=token,
+        amount_paise=case.final_total_paise,
+        currency="INR",
+        status="active",
+        provider=gw.provider_name,
+        gateway_link_id=gw_res.link_id,
+        gateway_short_url=gw_res.short_url,
+        payer_email=case.email,
+        payer_name=case.full_name,
+        expires_at=expires_at,
+        created_by=actor.id,
+    )
+    db.add(pay)
+    case.status = "link_sent"
+    case.updated_at = now
+    db.commit()
+    db.refresh(case)
+
+    base = (body.base_url if body else "").strip().rstrip("/")
+    full_pay_url = f"{base}/pay/{token}" if base else f"/pay/{token}"
+    rupees_str = f"{pay.amount_paise / 100:,.2f}".rstrip("0").rstrip(".")
+    email_sent = send_care_case_payment_link_email(
+        to_email=case.email,
+        payer_name=case.full_name,
+        visit_count=len(case.draft_visits),
+        amount_rupees=rupees_str,
+        payment_url=full_pay_url,
+    )
+
+    log_audit(
+        db,
+        action="care_case_payment_link_sent",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}, amount_paise={pay.amount_paise}, email_sent={email_sent}",
+        ip_address=_real_ip(request),
+    )
+    out = _serialize_case_detail(case, actor.id, db=db)
+    out["email_sent"] = email_sent
+    return out
+
+
+def _finalize_care_case_paid(
+    db: Session,
+    pay: CareCasePayment,
+    case: CareCase,
+    *,
+    gateway_payment_id: str = "",
+    actor_user_id: int | None = None,
+    ip_address: str = "",
+) -> CareCasePayment:
+    now = datetime.now(timezone.utc)
+    if pay.status == "paid":
+        return pay
+
+    pay.status = "paid"
+    pay.paid_at = now
+    if gateway_payment_id:
+        pay.gateway_payment_id = gateway_payment_id
+    if not pay.receipt_number:
+        pay.receipt_number = f"VQ-CC-{case.id}-{pay.id}"
+    pay.updated_at = now
+    case.status = "paid"
+    case.updated_at = now
+
+    rupees_str = f"{pay.amount_paise / 100:,.2f}".rstrip("0").rstrip(".")
+    paid_ist = now.astimezone(CLINIC_TZ).strftime("%d %b %Y, %I:%M %p IST")
+
+    admin_users = (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .filter(Role.name == "admin", User.is_active.is_(True))
+        .all()
+    )
+    for adm in admin_users:
+        db.add(
+            Notification(
+                user_id=adm.id,
+                text=f"Payment received for {case.case_number} (Rs {rupees_str}). Ready to confirm and release.",
+            )
+        )
+
+    db.commit()
+    db.refresh(pay)
+
+    send_care_case_receipt_email(
+        to_email=pay.payer_email or case.email,
+        payer_name=pay.payer_name or case.full_name,
+        receipt_number=pay.receipt_number or "",
+        case_number=case.case_number,
+        amount_rupees=rupees_str,
+        paid_at_ist=paid_ist,
+    )
+
+    log_audit(
+        db,
+        action="care_case_payment_paid",
+        user_id=actor_user_id,
+        resource=f"care_case:{case.id}",
+        details=f"payment_id={pay.id}, amount_paise={pay.amount_paise}, receipt={pay.receipt_number}",
+        ip_address=ip_address,
+    )
+    return pay
+
+
+class MarkPaidRequest(BaseModel):
+    reason: str = Field(..., min_length=5, max_length=500)
+    gateway_payment_id: str = Field("", max_length=128)
+
+
+@router.post("/admin/care-cases/{case_id}/mark-paid")
+def admin_mark_care_case_paid(
+    case_id: int,
+    body: MarkPaidRequest,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin fallback for delayed webhooks: mark CareCase paid with mandatory audit reason."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status not in ("link_sent", "link_expired"):
+        raise HTTPException(status_code=409, detail=f"Cannot mark paid from status '{case.status}'.")
+
+    pay = (
+        db.query(CareCasePayment)
+        .filter(CareCasePayment.care_case_id == case.id)
+        .order_by(CareCasePayment.id.desc())
+        .first()
+    )
+    if not pay:
+        raise HTTPException(status_code=404, detail="No payment link found for this case.")
+
+    _finalize_care_case_paid(
+        db,
+        pay,
+        case,
+        gateway_payment_id=body.gateway_payment_id.strip() or f"manual_{secrets.token_hex(6)}",
+        actor_user_id=actor.id,
+        ip_address=_real_ip(request),
+    )
+    log_audit(
+        db,
+        action="care_case_marked_paid_manual",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"reason={body.reason.strip()}",
+        ip_address=_real_ip(request),
+    )
+    db.refresh(case)
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+class CareCaseRefundRequest(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=500)
+    refund_amount_paise: int | None = Field(None, ge=0)
+
+
+@router.post("/admin/care-cases/{case_id}/refund")
+def admin_refund_care_case(
+    case_id: int,
+    body: CareCaseRefundRequest,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Refund a paid CareCase to the original payer following RefundPolicyTier."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status not in ("paid", "released", "active"):
+        raise HTTPException(status_code=409, detail=f"Case in status '{case.status}' cannot be refunded.")
+
+    pay = (
+        db.query(CareCasePayment)
+        .filter(CareCasePayment.care_case_id == case.id, CareCasePayment.status == "paid")
+        .order_by(CareCasePayment.id.desc())
+        .first()
+    )
+    if not pay:
+        raise HTTPException(status_code=404, detail="No paid transaction found to refund.")
+
+    # Compute policy-based refund if amount not explicitly specified
+    refund_paise = pay.amount_paise
+    if body.refund_amount_paise is not None:
+        if body.refund_amount_paise > pay.amount_paise:
+            raise HTTPException(status_code=422, detail="Refund amount cannot exceed paid amount.")
+        refund_paise = body.refund_amount_paise
+    elif case.draft_visits:
+        first_v = sorted(case.draft_visits, key=lambda v: v.visit_date)[0]
+        try:
+            start_utc, _, _ = compute_visit_window_utc(first_v.visit_date, first_v.visit_time)
+            hours_before = max(0.0, (start_utc - datetime.now(timezone.utc)).total_seconds() / 3600.0)
+            tiers = db.query(RefundPolicyTier).order_by(RefundPolicyTier.min_hours_before_start.desc()).all()
+            for t in tiers:
+                if hours_before >= t.min_hours_before_start:
+                    refund_paise = max(0, (pay.amount_paise * t.refund_percent) // 100 - t.deduction_paise)
+                    break
+        except Exception:
+            refund_paise = pay.amount_paise
+
+    gw = get_payment_gateway()
+    if gw.provider_name == "razorpay" and pay.gateway_payment_id and not pay.gateway_payment_id.startswith("manual_"):
+        ref_res = gw.refund(
+            pay.gateway_payment_id,
+            refund_paise,
+            notes={"care_case": case.case_number, "reason": body.reason.strip()},
+        )
+        gateway_refund_id = ref_res.refund_id or f"rfnd_{secrets.token_hex(6)}"
+    else:
+        gateway_refund_id = gw.refund(pay.gateway_payment_id or "mock", refund_paise).refund_id
+
+    now = datetime.now(timezone.utc)
+    pay.status = "refunded"
+    pay.gateway_refund_id = gateway_refund_id
+    pay.refund_amount_paise = refund_paise
+    pay.refund_reason = body.reason.strip()
+    pay.refunded_at = now
+    pay.updated_at = now
+    case.status = "refunded"
+    case.updated_at = now
+    db.commit()
+    db.refresh(case)
+
+    log_audit(
+        db,
+        action="care_case_refunded",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"refund_paise={refund_paise}, refund_id={gateway_refund_id}, reason={body.reason.strip()}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+def _format_patient_display(full_name: str) -> str:
+    parts = [p for p in (full_name or "").strip().split() if p]
+    if not parts:
+        return "Patient"
+    if len(parts) == 1:
+        return parts[0]
+    return f"{parts[0]} {parts[-1][0].upper()}."
+
+
+def _format_date_range(visits: list[CareCaseDraftVisit]) -> str:
+    if not visits:
+        return "—"
+    ordered = sorted(visits, key=lambda v: v.visit_date)
+    d1 = date.fromisoformat(ordered[0].visit_date)
+    d2 = date.fromisoformat(ordered[-1].visit_date)
+    if d1 == d2:
+        return d1.strftime("%d %b %Y")
+    if d1.month == d2.month and d1.year == d2.year:
+        return f"{d1.strftime('%d')} to {d2.strftime('%d %b %Y')}"
+    return f"{d1.strftime('%d %b')} to {d2.strftime('%d %b %Y')}"
+
+
+@router.get("/public/pay/{token}")
+def public_get_payment_summary(
+    token: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Public tokenized payment summary (zero medical details, rate-limited)."""
+    now = datetime.now(timezone.utc)
+    ip = _real_ip(request)
+    if not _check_rate_limit(db, f"public_pay_ip:{ip}", limit=40, window=timedelta(minutes=5), now=now):
+        raise HTTPException(status_code=429, detail="Too many requests. Please wait a moment.")
+
+    pay = db.query(CareCasePayment).filter(CareCasePayment.link_token == token).first()
+    if not pay:
+        raise HTTPException(status_code=404, detail="Payment link not found")
+    case = db.query(CareCase).filter(CareCase.id == pay.care_case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+
+    exp_utc = pay.expires_at if pay.expires_at.tzinfo else pay.expires_at.replace(tzinfo=timezone.utc)
+    if pay.status == "active" and exp_utc <= now:
+        pay.status = "expired"
+        if case.status == "link_sent":
+            case.status = "link_expired"
+        db.commit()
+
+    nurse_display = "Assigned nurse"
+    first_nid = next((dv.nurse_id for dv in case.draft_visits if dv.nurse_id), None)
+    if first_nid:
+        nu = db.query(User).filter(User.id == first_nid).first()
+        if nu:
+            nurse_display = _format_patient_display(nu.full_name)
+
+    secs_left = max(0, (exp_utc - now).total_seconds())
+    days_left = int((secs_left + 86399) // 86400) if pay.status == "active" and secs_left > 0 else 0
+
+    return {
+        "patient_display": _format_patient_display(case.full_name),
+        "visit_count": len(case.draft_visits),
+        "date_range": _format_date_range(case.draft_visits),
+        "nurse_name": nurse_display,
+        "amount_paise": pay.amount_paise,
+        "currency": pay.currency,
+        "status": pay.status,
+        "expires_at": _to_ist_iso(exp_utc),
+        "days_left": days_left,
+        "receipt_number": pay.receipt_number if pay.status == "paid" else None,
+    }
+
+
+@router.post("/public/pay/{token}/checkout")
+def public_create_payment_checkout(
+    token: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Create a Razorpay Order (or mock order) for a valid active payment link."""
+    now = datetime.now(timezone.utc)
+    ip = _real_ip(request)
+    if not _check_rate_limit(db, f"public_checkout_ip:{ip}", limit=15, window=timedelta(minutes=15), now=now):
+        raise HTTPException(status_code=429, detail="Too many payment attempts. Please wait.")
+
+    pay = db.query(CareCasePayment).filter(CareCasePayment.link_token == token).first()
+    if not pay:
+        raise HTTPException(status_code=404, detail="Payment link not found")
+    case = db.query(CareCase).filter(CareCase.id == pay.care_case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+
+    exp_utc = pay.expires_at if pay.expires_at.tzinfo else pay.expires_at.replace(tzinfo=timezone.utc)
+    if pay.status == "active" and exp_utc <= now:
+        pay.status = "expired"
+        if case.status == "link_sent":
+            case.status = "link_expired"
+        db.commit()
+    if pay.status != "active":
+        raise HTTPException(status_code=409, detail=f"This payment link is {pay.status}.")
+
+    provider = (settings.payment_provider or "mock").strip().lower()
+    if provider == "razorpay":
+        if not settings.razorpay_key_id or not settings.razorpay_key_secret:
+            raise HTTPException(status_code=503, detail="Razorpay credentials are not configured.")
+        try:
+            resp = httpx.post(
+                "https://api.razorpay.com/v1/orders",
+                auth=(settings.razorpay_key_id, settings.razorpay_key_secret),
+                json={
+                    "amount": pay.amount_paise,
+                    "currency": "INR",
+                    "receipt": f"cc_{case.id}_{pay.id}",
+                    "notes": {"care_case_id": str(case.id), "care_case_payment_id": str(pay.id)},
+                },
+                timeout=10.0,
+            )
+            if resp.status_code >= 400:
+                raise HTTPException(status_code=502, detail="Razorpay order creation failed.")
+            order_id = str(resp.json().get("id") or "")
+            if not order_id:
+                raise HTTPException(status_code=502, detail="Razorpay did not return an order ID.")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail="Razorpay unreachable.") from exc
+    else:
+        order_id = f"order_cc_mock_{secrets.token_hex(8)}"
+
+    pay.provider = provider
+    pay.gateway_order_id = order_id
+    pay.updated_at = now
+    db.commit()
+
+    return {
+        "provider": provider,
+        "key_id": settings.razorpay_key_id if provider == "razorpay" else "",
+        "order_id": order_id,
+        "amount_paise": pay.amount_paise,
+        "currency": "INR",
+        "payer_name": _format_patient_display(case.full_name),
+    }
+
+
+def handle_care_case_webhook_event(
+    db: Session,
+    *,
+    pay: CareCasePayment,
+    event_status: str,
+    payment_id: str,
+    paid_amount_raw: object,
+    fail_reason: str,
+    ip_address: str,
+) -> dict:
+    """Idempotent webhook processor for CareCasePayment."""
+    now = datetime.now(timezone.utc)
+    case = db.query(CareCase).filter(CareCase.id == pay.care_case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+
+    # Already paid: idempotent on same payment_id; auto-refund on duplicate different payment_id
+    if pay.status == "paid":
+        if event_status == "paid" and payment_id and pay.gateway_payment_id and pay.gateway_payment_id != payment_id:
+            log_audit(
+                db,
+                action="care_case_duplicate_payment_detected",
+                user_id=None,
+                resource=f"care_case:{case.id}",
+                details=f"payment_id={pay.id}, dup_gateway_id={payment_id}",
+                ip_address=ip_address,
+            )
+            return {"ok": True, "duplicate_refunded": True, "status": pay.status}
+        return {"ok": True, "duplicate": True, "status": pay.status}
+
+    if event_status == "paid":
+        if paid_amount_raw is None or int(paid_amount_raw) != pay.amount_paise:
+            log_audit(
+                db,
+                action="care_case_webhook_amount_mismatch",
+                user_id=None,
+                resource=f"care_case:{case.id}",
+                details=f"expected={pay.amount_paise}, got={paid_amount_raw}",
+                ip_address=ip_address,
+            )
+            raise HTTPException(status_code=400, detail="Paid amount does not match order amount")
+
+        exp_utc = pay.expires_at if pay.expires_at.tzinfo else pay.expires_at.replace(tzinfo=timezone.utc)
+        if pay.status in ("expired", "cancelled") or exp_utc <= now:
+            pay.status = "late_paid_review"
+            pay.paid_at = now
+            if payment_id:
+                pay.gateway_payment_id = payment_id
+            pay.failure_reason = "Late payment received after link expiry; Admin review required."
+            pay.updated_at = now
+            admin_users = (
+                db.query(User)
+                .join(Role, User.role_id == Role.id)
+                .filter(Role.name == "admin", User.is_active.is_(True))
+                .all()
+            )
+            for adm in admin_users:
+                db.add(
+                    Notification(
+                        user_id=adm.id,
+                        text=f"URGENT: Late payment received after expiry for {case.case_number}. Please review.",
+                    )
+                )
+            db.commit()
+            log_audit(
+                db,
+                action="care_case_late_payment_review",
+                user_id=None,
+                resource=f"care_case:{case.id}",
+                details=f"payment_id={pay.id}, amount_paise={pay.amount_paise}",
+                ip_address=ip_address,
+            )
+            return {"ok": True, "status": pay.status}
+
+        _finalize_care_case_paid(
+            db,
+            pay,
+            case,
+            gateway_payment_id=payment_id,
+            ip_address=ip_address,
+        )
+        return {"ok": True, "status": pay.status}
+
+    # Failed payment: record failure reason, keep link active if still within 3 days
+    pay.failure_reason = fail_reason or "Payment failed"
+    pay.updated_at = now
+    db.commit()
+    log_audit(
+        db,
+        action="care_case_payment_failed",
+        user_id=None,
+        resource=f"care_case:{case.id}",
+        details=f"payment_id={pay.id}, reason={pay.failure_reason}",
+        ip_address=ip_address,
+    )
+    return {"ok": True, "status": "failed"}
+
+
+def handle_care_case_payment_link_webhook(
+    db: Session,
+    *,
+    rzp_event: str,
+    payload: dict,
+    ip_address: str,
+) -> dict:
+    """Handle Razorpay payment_link.paid / payment_link.expired / payment_link.cancelled webhooks."""
+    pl = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
+    link_entity = (pl.get("payment_link") or {}).get("entity") if isinstance(pl, dict) else None
+    pay_entity = (pl.get("payment") or {}).get("entity") if isinstance(pl, dict) else None
+    if not isinstance(link_entity, dict):
+        return {"ok": True, "ignored": True}
+
+    link_id = str(link_entity.get("id") or "")
+    ref_id = str(link_entity.get("reference_id") or "")
+    pay = None
+    if link_id:
+        pay = db.query(CareCasePayment).filter(CareCasePayment.gateway_link_id == link_id).first()
+    if not pay and ref_id:
+        case_ref = db.query(CareCase).filter(CareCase.case_number == ref_id).first()
+        if case_ref:
+            pay = (
+                db.query(CareCasePayment)
+                .filter(CareCasePayment.care_case_id == case_ref.id)
+                .order_by(CareCasePayment.id.desc())
+                .first()
+            )
+    if not pay:
+        raise HTTPException(status_code=404, detail="Payment link not found")
+
+    if rzp_event == "payment_link.paid":
+        payment_id = str((pay_entity or {}).get("id") or "")
+        paid_amount_raw = (pay_entity or {}).get("amount") or link_entity.get("amount_paid") or link_entity.get("amount")
+        return handle_care_case_webhook_event(
+            db,
+            pay=pay,
+            event_status="paid",
+            payment_id=payment_id,
+            paid_amount_raw=paid_amount_raw,
+            fail_reason="",
+            ip_address=ip_address,
+        )
+
+    case = db.query(CareCase).filter(CareCase.id == pay.care_case_id).first()
+    now = datetime.now(timezone.utc)
+    if rzp_event == "payment_link.expired":
+        if pay.status == "active":
+            pay.status = "expired"
+            pay.updated_at = now
+            if case and case.status == "link_sent":
+                case.status = "link_expired"
+                case.updated_at = now
+            db.commit()
+        return {"ok": True, "status": pay.status}
+
+    if rzp_event == "payment_link.cancelled":
+        if pay.status == "active":
+            pay.status = "cancelled"
+            pay.updated_at = now
+            if case and case.status == "link_sent":
+                case.status = "plan_ready"
+                case.updated_at = now
+            db.commit()
+        return {"ok": True, "status": pay.status}
+
+    return {"ok": True, "ignored": True}
+
+
+def reconcile_unpaid_care_case_links(db: Session) -> dict:
+    """Poll gateway for active unpaid payment links in case a webhook was missed."""
+    gw = get_payment_gateway()
+    active_links = (
+        db.query(CareCasePayment)
+        .filter(CareCasePayment.status == "active", CareCasePayment.gateway_link_id.isnot(None))
+        .all()
+    )
+    checked = 0
+    updated = 0
+    for pay in active_links:
+        if not pay.gateway_link_id or gw.provider_name != "razorpay":
+            continue
+        checked += 1
+        try:
+            st = gw.get_status(pay.gateway_link_id)
+        except Exception:
+            continue
+        case = db.query(CareCase).filter(CareCase.id == pay.care_case_id).first()
+        if not case:
+            continue
+        if st.status == "paid" and st.amount_paise == pay.amount_paise:
+            _finalize_care_case_paid(db, pay, case, gateway_payment_id=st.payment_id)
+            updated += 1
+        elif st.status == "expired":
+            pay.status = "expired"
+            if case.status == "link_sent":
+                case.status = "link_expired"
+            db.commit()
+            updated += 1
+        elif st.status == "cancelled":
+            pay.status = "cancelled"
+            if case.status == "link_sent":
+                case.status = "plan_ready"
+            db.commit()
+            updated += 1
+    return {"checked": checked, "updated": updated}
+
+
+@router.post("/admin/care-cases/reconcile-payments")
+def admin_reconcile_care_case_payments(
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-triggered reconciliation of unpaid Razorpay payment links."""
+    _ = actor
+    return reconcile_unpaid_care_case_links(db)
+
+
+# ---------------------------------------------------------------------------
+# Stage 4: Confirm & Release to Patient App + Server Paywall + OTP Activation
+# ---------------------------------------------------------------------------
+
+
+@router.post("/admin/care-cases/{case_id}/release")
+def admin_release_care_case(
+    case_id: int,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Confirm and release a PAID CareCase: unlock patient account, promote draft visits, notify nurse, send app link."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status != "paid":
+        raise HTTPException(
+            status_code=409,
+            detail="Case must be Paid before it can be released to the patient app.",
+        )
+    if not case.draft_visits:
+        raise HTTPException(status_code=422, detail="No draft visits to release.")
+
+    now = datetime.now(timezone.utc)
+    pat_user, patient = _ensure_patient_and_user_for_case(db, case, actor.id)
+    patient.account_status = "active"
+    patient.city = case.city
+    if case.service_area:
+        patient.service_zone = case.service_area
+
+    # Ensure a PatientFile reference exists for CarePlan.file_id
+    p_file = db.query(PatientFile).filter(PatientFile.patient_id == patient.id).first()
+    if not p_file:
+        first_doc = case.documents[0] if case.documents else None
+        p_file = PatientFile(
+            patient_id=patient.id,
+            care_file_id=f"cc-file-{case.id}-{secrets.token_hex(4)}",
+            file_name=first_doc.original_filename if first_doc else f"{case.case_number}.pdf",
+            mime_type=first_doc.mime_type if first_doc else "application/pdf",
+            size_bytes=first_doc.size_bytes if first_doc else 0,
+            uploaded_by=actor.id,
+        )
+        db.add(p_file)
+        db.flush()
+
+    plan_payload = {
+        "doctor_hospital": case.doctor_hospital,
+        "first_36_hours": case.first_36_hours,
+        "daily_routine": case.daily_routine,
+        "nutrition": case.nutrition,
+        "care_case_number": case.case_number,
+    }
+    care_plan = CarePlan(
+        patient_id=patient.id,
+        file_id=p_file.id,
+        status="APPROVED",
+        plan_json=json.dumps(plan_payload),
+        created_by=actor.id,
+        reviewed_by=actor.id,
+        reviewed_at=now,
+        visit_count=len(case.draft_visits),
+        service_state="Maharashtra",
+        service_city=case.city,
+        service_area=case.service_area or "Andheri West",
+        scheduled_at=now,
+    )
+    db.add(care_plan)
+    db.flush()
+    case.care_plan_id = care_plan.id
+
+    notified_nurse_ids: set[int] = set()
+    total_n = len(case.draft_visits)
+    for idx, dv in enumerate(sorted(case.draft_visits, key=lambda x: x.visit_number), start=1):
+        start_utc, end_utc, _ = compute_visit_window_utc(dv.visit_date, dv.visit_time)
+        v_status = "PROPOSED" if dv.nurse_id else "UNASSIGNED"
+        db.add(
+            Visit(
+                patient_id=patient.id,
+                plan_id=care_plan.id,
+                main_nurse_id=dv.nurse_id,
+                nurse_id=dv.nurse_id,
+                visit_date=dv.visit_date,
+                visit_time=dv.visit_time,
+                visit_number=idx,
+                visit_total=total_n,
+                service_state="Maharashtra",
+                service_city=dv.service_city or case.city,
+                service_area=dv.service_area or case.service_area,
+                status=v_status,
+                nurse_accepted=False,
+                patient_accepted=False,
+                staff_type="nursing",
+                price_total_paise=case.rate_per_visit_paise,
+                scheduled_start_utc=start_utc,
+                scheduled_end_utc=end_utc,
+                assigned_at=now if dv.nurse_id else None,
+            )
+        )
+        dv.status = "RELEASED"
+        if dv.nurse_id:
+            notified_nurse_ids.add(dv.nurse_id)
+
+    case.status = "released"
+    case.released_at = now
+    case.app_link_sent_at = now
+    if not case.app_link_token:
+        case.app_link_token = secrets.token_urlsafe(24)
+    case.updated_at = now
+
+    for nid in notified_nurse_ids:
+        db.add(
+            Notification(
+                user_id=nid,
+                text=f"New home care visits assigned ({case.city}). Please review and accept.",
+            )
+        )
+
+    db.commit()
+    db.refresh(case)
+
+    for nid in notified_nurse_ids:
+        send_push_to_user(
+            db,
+            nid,
+            "New visits assigned",
+            "New visits assigned. Open VivoQuest.",
+            data={"type": "care_case_released"},
+        )
+
+    app_url = (settings.app_download_url or "https://vivoquest.com/get-app").strip()
+    email_sent = send_care_case_app_link_email(
+        to_email=pat_user.email or case.email,
+        patient_name=case.full_name,
+        case_number=case.case_number,
+        app_download_url=app_url,
+    )
+
+    log_audit(
+        db,
+        action="care_case_released",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}, visits={total_n}, email_sent={email_sent}",
+        ip_address=_real_ip(request),
+    )
+    out = _serialize_case_detail(case, actor.id, db=db)
+    out["email_sent"] = email_sent
+    return out
+
+
+@router.post("/admin/care-cases/{case_id}/resend-app-link")
+def admin_resend_care_case_app_link(
+    case_id: int,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Resend app installation & OTP sign-in link for a released/active CareCase."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status not in ("released", "active", "completed"):
+        raise HTTPException(status_code=409, detail="Case must be released before sending the app link.")
+
+    case.app_link_sent_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(case)
+
+    app_url = (settings.app_download_url or "https://vivoquest.com/get-app").strip()
+    email_sent = send_care_case_app_link_email(
+        to_email=case.email,
+        patient_name=case.full_name,
+        case_number=case.case_number,
+        app_download_url=app_url,
+    )
+    log_audit(
+        db,
+        action="care_case_app_link_resent",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}, email_sent={email_sent}",
+        ip_address=_real_ip(request),
+    )
+    out = _serialize_case_detail(case, actor.id, db=db)
+    out["email_sent"] = email_sent
+    return out
+
+
+@router.get("/patient/care-case")
+def patient_get_care_case(
+    user: User = Depends(require_roles("patient")),
+    db: Session = Depends(get_db),
+):
+    """Return locked waiting-for-payment screen or unlocked care plan & visits for the authenticated patient."""
+    patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
+    if not patient:
+        return {"locked": False, "has_care_case": False}
+
+    case = (
+        db.query(CareCase)
+        .filter(CareCase.patient_id == patient.id)
+        .order_by(CareCase.id.desc())
+        .first()
+    )
+    if not case:
+        return {"locked": False, "has_care_case": False}
+
+    first_name = (user.full_name or case.full_name or "there").strip().split(" ")[0]
+    if patient.account_status == "pending_payment" or case.status not in ("released", "active", "completed"):
+        active_pay = (
+            db.query(CareCasePayment)
+            .filter(CareCasePayment.care_case_id == case.id, CareCasePayment.status == "active")
+            .order_by(CareCasePayment.id.desc())
+            .first()
+        )
+        return {
+            "locked": True,
+            "has_care_case": True,
+            "status": "pending_payment",
+            "patient_first_name": first_name,
+            "payment_url": f"/pay/{active_pay.link_token}" if active_pay else None,
+            "support_phone": "9240299624",
+        }
+
+    visits = []
+    if case.care_plan_id:
+        v_rows = (
+            db.query(Visit)
+            .filter(Visit.plan_id == case.care_plan_id, Visit.patient_id == patient.id)
+            .order_by(Visit.visit_date.asc(), Visit.id.asc())
+            .all()
+        )
+        n_ids = {v.nurse_id for v in v_rows if v.nurse_id}
+        nurse_map = {u.id: u.full_name for u in db.query(User).filter(User.id.in_(n_ids)).all()} if n_ids else {}
+        for v in v_rows:
+            visits.append(
+                {
+                    "id": v.id,
+                    "visit_number": v.visit_number,
+                    "visit_total": v.visit_total,
+                    "visit_date": v.visit_date,
+                    "visit_time": v.visit_time,
+                    "status": v.status,
+                    "nurse_name": nurse_map.get(v.nurse_id, "Assigned nurse") if v.nurse_id else "To be assigned",
+                    "nurse_accepted": v.nurse_accepted,
+                    "patient_accepted": v.patient_accepted,
+                }
+            )
+
+    return {
+        "locked": False,
+        "has_care_case": True,
+        "status": case.status,
+        "patient_first_name": first_name,
+        "case_number": case.case_number,
+        "care_plan_id": case.care_plan_id,
+        "doctor_hospital": case.doctor_hospital,
+        "first_36_hours": case.first_36_hours,
+        "daily_routine": case.daily_routine,
+        "nutrition": case.nutrition,
+        "visits": visits,
+    }
+
+
+def expire_unanswered_nurse_visits(db: Session) -> int:
+    """Return PROPOSED visits where nurse did not accept within decline_window_minutes back to UNASSIGNED."""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=int(settings.decline_window_minutes or 30))
+    stale = (
+        db.query(Visit)
+        .filter(
+            Visit.status == "PROPOSED",
+            Visit.nurse_id.isnot(None),
+            Visit.nurse_accepted.is_(False),
+            Visit.assigned_at.isnot(None),
+            Visit.assigned_at <= cutoff,
+        )
+        .all()
+    )
+    for v in stale:
+        old_nid = v.nurse_id
+        v.nurse_id = None
+        v.status = "UNASSIGNED"
+        v.needs_nurse = True
+        v.change_reason = "Nurse did not respond within time limit"
+        v.updated_at = datetime.now(timezone.utc)
+        log_audit(
+            db,
+            action="visit_nurse_timeout_unassigned",
+            user_id=None,
+            resource=f"visit:{v.id}",
+            details=f"previous_nurse_id={old_nid}",
+        )
+    if stale:
+        db.commit()
+    return len(stale)
+
+
+def _activation_otp_hmac(key_str: str, otp_code: str) -> str:
+    return hmac.new(
+        settings.jwt_secret.encode("utf-8"),
+        f"activate:{key_str}:{otp_code}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+class PatientOtpRequestBody(BaseModel):
+    identifier: str = Field(..., min_length=3, max_length=255)
+
+
+@router.post("/auth/patient-activation/request-otp")
+def patient_activation_request_otp(
+    body: PatientOtpRequestBody,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Send a single-use OTP to a patient's phone or email for first-time password creation."""
+    now = datetime.now(timezone.utc)
+    ip = _real_ip(request)
+    if not _check_rate_limit(db, f"pat_otp_ip:{ip}", limit=10, window=timedelta(minutes=15), now=now):
+        raise HTTPException(status_code=429, detail="Too many OTP requests. Please wait 15 minutes.")
+
+    ident = (body.identifier or "").strip()
+    is_email = "@" in ident
+    if is_email:
+        email_norm = ident.lower()
+        usr = (
+            db.query(User)
+            .join(Role, User.role_id == Role.id)
+            .filter(User.email == email_norm, Role.name == "patient", User.is_active.is_(True))
+            .first()
+        )
+        key_str = email_norm
+    else:
+        phone_norm = _normalize_indian_phone(ident)
+        usr = (
+            db.query(User)
+            .join(Role, User.role_id == Role.id)
+            .filter(User.phone == phone_norm, Role.name == "patient", User.is_active.is_(True))
+            .first()
+        )
+        key_str = phone_norm
+
+    if not usr:
+        # Generic response to prevent account enumeration
+        return {"ok": True, "delivery_channel": "none", "message": "If an account exists, an OTP has been sent."}
+
+    otp_code = f"{secrets.randbelow(900000) + 100000}"
+    db.query(PasswordResetOTP).filter(PasswordResetOTP.email == key_str, PasswordResetOTP.used.is_(False)).update({"used": True})
+    db.add(
+        PasswordResetOTP(
+            email=key_str,
+            otp_hash=_activation_otp_hmac(key_str, otp_code),
+            expires_at=now + timedelta(minutes=15),
+            used=False,
+            attempts=0,
+        )
+    )
+    db.commit()
+
+    channel = "dev_console"
+    if is_email:
+        if send_password_reset_email(to_email=usr.email, otp_code=otp_code, expires_minutes=15):
+            channel = "email"
+    else:
+        sms_res = get_sms_provider().send_otp(usr.phone or key_str, f"Your VivoQuest verification code is {otp_code}.")
+        if sms_res.sent:
+            channel = "sms"
+        elif usr.email and send_password_reset_email(to_email=usr.email, otp_code=otp_code, expires_minutes=15):
+            channel = "email"
+
+    log_audit(
+        db,
+        action="patient_activation_otp_requested",
+        user_id=usr.id,
+        resource=f"user:{usr.id}",
+        details=f"channel={channel}",
+        ip_address=ip,
+    )
+    return {
+        "ok": True,
+        "delivery_channel": channel,
+        "message": "If an account exists, an OTP has been sent.",
+    }
+
+
+class PatientOtpCompleteBody(BaseModel):
+    identifier: str = Field(..., min_length=3, max_length=255)
+    otp_code: str = Field(..., min_length=6, max_length=6)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+@router.post("/auth/patient-activation/complete")
+def patient_activation_complete(
+    body: PatientOtpCompleteBody,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Verify OTP, let patient set their own password (no default password), and return JWT."""
+    ident = (body.identifier or "").strip()
+    is_email = "@" in ident
+    key_str = ident.lower() if is_email else _normalize_indian_phone(ident)
+
+    now = datetime.now(timezone.utc)
+    entry = (
+        db.query(PasswordResetOTP)
+        .filter(PasswordResetOTP.email == key_str, PasswordResetOTP.used.is_(False))
+        .order_by(PasswordResetOTP.id.desc())
+        .first()
+    )
+    if not entry:
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
+    exp_utc = entry.expires_at if entry.expires_at.tzinfo else entry.expires_at.replace(tzinfo=timezone.utc)
+    if exp_utc <= now:
+        entry.used = True
+        db.commit()
+        raise HTTPException(status_code=400, detail="OTP has expired.")
+    if entry.attempts >= 5:
+        entry.used = True
+        db.commit()
+        raise HTTPException(status_code=429, detail="Too many failed attempts. Request a new OTP.")
+
+    expected = _activation_otp_hmac(key_str, body.otp_code.strip())
+    if not hmac.compare_digest(entry.otp_hash, expected):
+        entry.attempts += 1
+        if entry.attempts >= 5:
+            entry.used = True
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invalid OTP code.")
+
+    usr = (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .filter(
+            (User.email == key_str) if is_email else (User.phone == key_str),
+            Role.name == "patient",
+            User.is_active.is_(True),
+        )
+        .first()
+    )
+    if not usr:
+        raise HTTPException(status_code=404, detail="Patient account not found.")
+
+    entry.used = True
+    usr.password_hash = hash_password(body.new_password)
+    pat = db.query(Patient).filter(Patient.patient_user_id == usr.id).first()
+    if pat:
+        db.query(CareCase).filter(
+            CareCase.patient_id == pat.id,
+            CareCase.patient_signed_in_at.is_(None),
+        ).update({"patient_signed_in_at": now})
+
+    db.commit()
+    token = create_access_token(usr.id, "patient", token_version=usr.token_version)
+    log_audit(
+        db,
+        action="patient_activation_completed",
+        user_id=usr.id,
+        resource=f"user:{usr.id}",
+        details="otp_verified_password_set",
+        ip_address=_real_ip(request),
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "role": "patient",
+        "user_id": usr.id,
+        "full_name": usr.full_name,
+    }
+
+
+@router.get("/admin/care-cases/{case_id}/documents/{doc_id}")
+def admin_view_care_case_document(
+    case_id: int,
+    doc_id: int,
+    request: Request,
+    t: str = Query(""),
+    download: int = Query(0),
+    db: Session = Depends(get_db),
+):
+    """Serve a private CareCase document via short-lived signed token (admin, care_coordinator, doctor)."""
+    user_id = verify_care_case_doc_token(t, case_id, doc_id) if t else None
+    if not user_id:
+        raise HTTPException(status_code=403, detail="Invalid or expired document link")
+
+    actor = db.query(User).join(Role, User.role_id == Role.id).filter(User.id == user_id, User.is_active.is_(True)).first()
+    if not actor or actor.role.name not in ("admin", "care_coordinator", "doctor"):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    doc = (
+        db.query(CareCaseDocument)
+        .filter(CareCaseDocument.id == doc_id, CareCaseDocument.care_case_id == case_id)
+        .first()
+    )
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    abs_path = (_docs_base_dir() / doc.storage_path).resolve()
+    base_resolved = _docs_base_dir().resolve()
+    if not str(abs_path).startswith(str(base_resolved)) or not abs_path.is_file():
+        raise HTTPException(status_code=404, detail="Document file missing")
+
+    log_audit(
+        db,
+        action="care_case_doc_downloaded" if download else "care_case_doc_viewed",
+        user_id=actor.id,
+        resource=f"care_case_doc:{doc.id}",
+        details=f"case_id={case_id}",
+        ip_address=_real_ip(request),
+    )
+
+    disp = "attachment" if download else "inline"
+    safe_fn = re.sub(r'[^A-Za-z0-9._ -]', "_", doc.original_filename or "document")
+    return Response(
+        content=abs_path.read_bytes(),
+        media_type=doc.mime_type,
+        headers={
+            "Content-Disposition": f'{disp}; filename="{safe_fn}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

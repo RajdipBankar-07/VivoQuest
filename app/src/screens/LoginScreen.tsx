@@ -1,6 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { ActivityIndicator, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
-import { acceptFamilyInvite, AuthUser, login, requestFamilyAccess } from "../api";
+import {
+  acceptFamilyInvite,
+  AuthUser,
+  completePatientActivationOtp,
+  login,
+  requestFamilyAccess,
+  requestPatientActivationOtp,
+} from "../api";
 import { VivoQuestLogo } from "../components/VivoQuestLogo";
 import { styles } from "../styles";
 import { nurseTheme, theme } from "../theme";
@@ -18,9 +25,12 @@ export default function LoginScreen({
   onClearRevokedInfo?: () => void;
   onSuccess: (token: string, user: AuthUser) => void;
 }) {
-  const [mode, setMode] = useState<"login" | "invite" | "revoked">(
+  const [mode, setMode] = useState<"login" | "invite" | "revoked" | "activate">(
     revokedInfo ? "revoked" : pendingInviteToken ? "invite" : "login"
   );
+  const [actIdentifier, setActIdentifier] = useState("");
+  const [actOtpSent, setActOtpSent] = useState(false);
+  const [actInfo, setActInfo] = useState("");
   const [email, setEmail] = useState("nurse@vivoquest.com");
   const [password, setPassword] = useState("");
   const [inviteToken, setInviteToken] = useState(pendingInviteToken || "");
@@ -280,6 +290,118 @@ export default function LoginScreen({
             </TouchableOpacity>
           </View>
         </>
+      ) : mode === "activate" ? (
+        <View style={[styles.card, { marginTop: 12 }]}>
+          <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary, marginBottom: 6 }}>
+            Activate your patient account
+          </Text>
+          <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginBottom: 12 }}>
+            Enter your phone number or email, verify with an OTP, and create your own password.
+          </Text>
+          {error ? (
+            <View style={styles.errorBox}>
+              <Text style={styles.errorText}>{error}</Text>
+            </View>
+          ) : null}
+          {actInfo ? (
+            <Text style={{ fontSize: 13, fontWeight: "700", color: theme.colors.successText, marginBottom: 10 }}>
+              {actInfo}
+            </Text>
+          ) : null}
+          <Text style={styles.label}>Phone number or Email</Text>
+          <TextInput
+            style={styles.input}
+            value={actIdentifier}
+            onChangeText={setActIdentifier}
+            autoCapitalize="none"
+            placeholder="10-digit mobile or email"
+          />
+          {!actOtpSent ? (
+            <TouchableOpacity
+              style={[styles.button, { minHeight: 46, justifyContent: "center" }]}
+              disabled={loading}
+              onPress={async () => {
+                if (!actIdentifier.trim()) {
+                  setError("Enter your phone number or email");
+                  return;
+                }
+                setLoading(true);
+                setError("");
+                try {
+                  const res = await requestPatientActivationOtp(actIdentifier.trim());
+                  setActOtpSent(true);
+                  setActInfo(res.message);
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : "Could not send OTP");
+                } finally {
+                  setLoading(false);
+                }
+              }}
+            >
+              <Text style={styles.buttonText}>{loading ? "Sending..." : "Send OTP"}</Text>
+            </TouchableOpacity>
+          ) : (
+            <>
+              <Text style={styles.label}>6-digit OTP</Text>
+              <TextInput
+                style={styles.input}
+                value={otpCode}
+                onChangeText={setOtpCode}
+                keyboardType="number-pad"
+                placeholder="6-digit OTP"
+              />
+              <Text style={styles.label}>Create your password (min 8 characters)</Text>
+              <TextInput
+                style={styles.input}
+                value={newPassword}
+                onChangeText={setNewPassword}
+                secureTextEntry
+                placeholder="Minimum 8 characters"
+              />
+              <TouchableOpacity
+                style={[styles.button, { minHeight: 46, justifyContent: "center" }]}
+                disabled={loading}
+                onPress={async () => {
+                  if (!otpCode.trim() || newPassword.length < 8) {
+                    setError("Enter the 6-digit OTP and a password of at least 8 characters.");
+                    return;
+                  }
+                  setLoading(true);
+                  setError("");
+                  try {
+                    const res = await completePatientActivationOtp({
+                      identifier: actIdentifier.trim(),
+                      otp_code: otpCode.trim(),
+                      new_password: newPassword,
+                    });
+                    onSuccess(res.access_token, {
+                      id: res.user_id,
+                      email: actIdentifier.includes("@") ? actIdentifier.trim() : "",
+                      full_name: res.full_name,
+                      role: res.role,
+                    });
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : "Activation failed");
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
+              >
+                <Text style={styles.buttonText}>{loading ? "Activating..." : "Set password & sign in"}</Text>
+              </TouchableOpacity>
+            </>
+          )}
+          <TouchableOpacity
+            onPress={() => {
+              setMode("login");
+              setActOtpSent(false);
+              setError("");
+            }}
+            style={{ marginTop: 12, alignItems: "center", paddingVertical: 6 }}
+          >
+            <Text style={{ color: theme.colors.textSecondary, fontWeight: "700" }}>Back to Sign In</Text>
+          </TouchableOpacity>
+        </View>
       ) : (
         <>
           <Text style={[styles.subtitle, { marginBottom: 20 }]}>Sign in with your VivoQuest account</Text>
@@ -314,12 +436,24 @@ export default function LoginScreen({
             </TouchableOpacity>
             <TouchableOpacity
               onPress={() => {
+                setMode("activate");
+                setError("");
+                setActInfo("");
+              }}
+              style={{ marginTop: 10, alignItems: "center", paddingVertical: 8 }}
+            >
+              <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>
+                First time here? Sign in with OTP
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
                 setMode("invite");
                 setError("");
               }}
-              style={{ marginTop: 14, alignItems: "center", paddingVertical: 8 }}
+              style={{ marginTop: 4, alignItems: "center", paddingVertical: 8 }}
             >
-              <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>
+              <Text style={{ color: theme.colors.textSecondary, fontWeight: "600" }}>
                 Have a family invite? Set Password
               </Text>
             </TouchableOpacity>

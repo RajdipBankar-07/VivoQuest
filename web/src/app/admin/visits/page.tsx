@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Calendar, ChevronDown, ChevronUp, Download, FileText, Search, UserCheck } from "lucide-react";
@@ -23,6 +24,8 @@ interface DischargeVisitRow {
   patient_id: number;
   patient_short_name: string;
   plan_id: number | null;
+  care_case_id?: number | null;
+  care_case_number?: string | null;
   visit_number: number | null;
   visit_total: number | null;
   nurse_id: number | null;
@@ -898,6 +901,17 @@ export default function AdminVisitsPage() {
                                     {v.visit_number && v.visit_total
                                       ? ` · Visit ${v.visit_number} of ${v.visit_total}`
                                       : ""}
+                                    {v.care_case_id && v.care_case_number ? (
+                                      <>
+                                        {" · "}
+                                        <Link
+                                          href={`/admin/care-cases?case=${v.care_case_id}`}
+                                          className="font-semibold text-[#4520B8] hover:underline"
+                                        >
+                                          {v.care_case_number}
+                                        </Link>
+                                      </>
+                                    ) : null}
                                   </div>
                                 </div>
                               </div>
@@ -1052,6 +1066,17 @@ export default function AdminVisitsPage() {
                 <div>
                   <strong>Discharge plan:</strong> Plan #{detailVisit.plan_id} (Visit{" "}
                   {detailVisit.visit_number ?? "—"} of {detailVisit.visit_total ?? "—"})
+                  {detailVisit.care_case_id && detailVisit.care_case_number && (
+                    <>
+                      {" · "}
+                      <Link
+                        href={`/admin/care-cases?case=${detailVisit.care_case_id}`}
+                        className="font-semibold text-[#4520B8] hover:underline"
+                      >
+                        Care case {detailVisit.care_case_number}
+                      </Link>
+                    </>
+                  )}
                 </div>
               )}
               <div>

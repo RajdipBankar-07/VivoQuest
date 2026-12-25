@@ -134,3 +134,90 @@ def send_password_reset_email(*, to_email: str, otp_code: str, expires_minutes: 
                 flush=True,
             )
         return False
+
+
+def _send_smtp_or_dev(subject: str, to_email: str, body: str) -> bool:
+    host = (settings.smtp_host or "").strip()
+    if not host:
+        return False
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = settings.smtp_from_email or "no-reply@vivoquest.com"
+    msg["To"] = to_email
+    msg.set_content(body)
+    try:
+        with smtplib.SMTP(host, int(settings.smtp_port or 587), timeout=10) as server:
+            if settings.smtp_use_tls:
+                server.starttls()
+            if settings.smtp_username:
+                server.login(settings.smtp_username, settings.smtp_password)
+            server.send_message(msg)
+        return True
+    except Exception as exc:
+        logger.warning("SMTP send failed: %s", exc)
+        return False
+
+
+def send_care_case_payment_link_email(
+    *,
+    to_email: str,
+    payer_name: str,
+    visit_count: int,
+    amount_rupees: str,
+    payment_url: str,
+) -> bool:
+    """Send payment link email (no medical details). Returns True if SMTP delivered."""
+    subject = "VivoQuest Care Plan — Payment Link (Valid for 3 Days)"
+    body = (
+        f"Hello {payer_name},\n\n"
+        f"Your VivoQuest home-care visit schedule ({visit_count} visit{'s' if visit_count != 1 else ''}) is ready.\n"
+        f"Total amount: Rs {amount_rupees}\n\n"
+        f"Please complete payment within 3 days using this secure link:\n"
+        f"{payment_url}\n\n"
+        f"— VivoQuest Care Team\n"
+    )
+    return _send_smtp_or_dev(subject, to_email, body)
+
+
+def send_care_case_receipt_email(
+    *,
+    to_email: str,
+    payer_name: str,
+    receipt_number: str,
+    case_number: str,
+    amount_rupees: str,
+    paid_at_ist: str,
+) -> bool:
+    """Send payment receipt email to the payer (no medical details). Returns True if SMTP delivered."""
+    subject = f"VivoQuest Payment Receipt — {receipt_number}"
+    body = (
+        f"Hello {payer_name},\n\n"
+        f"Thank you. We have received your payment for Care Case {case_number}.\n\n"
+        f"Receipt Number: {receipt_number}\n"
+        f"Amount Paid: Rs {amount_rupees}\n"
+        f"Paid On (IST): {paid_at_ist}\n\n"
+        f"Our team will confirm your schedule and share your app link shortly.\n\n"
+        f"— VivoQuest Care Team\n"
+    )
+    return _send_smtp_or_dev(subject, to_email, body)
+
+
+def send_care_case_app_link_email(
+    *,
+    to_email: str,
+    patient_name: str,
+    case_number: str,
+    app_download_url: str,
+) -> bool:
+    """Send app installation & OTP sign-in instructions (no medical details, no password)."""
+    subject = "Your VivoQuest Care Plan is Ready"
+    body = (
+        f"Hello {patient_name},\n\n"
+        f"Your VivoQuest home-care schedule ({case_number}) is confirmed.\n\n"
+        f"1. Install or open the VivoQuest app:\n"
+        f"   {app_download_url}\n\n"
+        f"2. Tap 'First time? Sign in with OTP', enter your phone number or email ({to_email}), "
+        f"verify the OTP, and create your own password.\n\n"
+        f"— VivoQuest Care Team\n"
+    )
+    return _send_smtp_or_dev(subject, to_email, body)

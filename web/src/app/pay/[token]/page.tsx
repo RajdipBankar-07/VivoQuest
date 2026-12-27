@@ -2,11 +2,21 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { CheckCircle2, Clock, Home, ShieldCheck, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, FileDown, Home, ShieldCheck, XCircle } from "lucide-react";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
+declare global {
+  interface Window {
+    Razorpay?: new (options: Record<string, unknown>) => {
+      open: () => void;
+      on: (event: string, cb: (resp: { error?: { description?: string } }) => void) => void;
+    };
+  }
+}
+
 interface PublicPayData {
+  case_number?: string;
   patient_display: string;
   visit_count: number;
   date_range: string;
@@ -16,7 +26,25 @@ interface PublicPayData {
   status: string;
   expires_at: string | null;
   days_left: number;
+  payment_link_url?: string | null;
+  checkout_mode?: "razorpay_order" | "payment_link";
   receipt_number: string | null;
+  receipt_pdf_url?: string | null;
+  is_test_mode?: boolean;
+  provider?: string;
+}
+
+function loadRazorpayScript(): Promise<boolean> {
+  if (typeof window === "undefined") return Promise.resolve(false);
+  if (window.Razorpay) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
 }
 
 function formatRupees(paise: number): string {
@@ -37,7 +65,9 @@ export default function PublicPaymentPage() {
   const fetchSummary = useCallback(async () => {
     if (!token) return;
     try {
-      const res = await fetch(`${API_URL}/public/pay/${encodeURIComponent(token)}`);
+      const res = await fetch(`${API_URL}/public/pay/${encodeURIComponent(token)}`, {
+        headers: { "ngrok-skip-browser-warning": "1" },
+      });
       if (res.status === 404) {
         setError("This payment link is invalid or no longer exists.");
         return;
@@ -70,54 +100,95 @@ export default function PublicPaymentPage() {
   }, [waitingWebhook, fetchSummary]);
 
   const handlePayNow = async () => {
-    if (!token || !data) return;
-    setPaying(true);
+    if (!data) return;
     setError(null);
     setCheckoutInfo(null);
+
+    // Migration support: existing real Razorpay Payment Links open short_url
+    if (data.checkout_mode === "payment_link" && data.payment_link_url) {
+      setPaying(true);
+      setWaitingWebhook(true);
+      setCheckoutInfo("Opening Razorpay checkout...");
+      window.location.href = data.payment_link_url;
+      return;
+    }
+
+    setPaying(true);
     try {
-      const res = await fetch(`${API_URL}/public/pay/${encodeURIComponent(token)}/checkout`, {
-        method: "POST",
-      });
-      const ck = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(ck.detail || "Could not start payment.");
-        fetchSummary();
+      const loaded = await loadRazorpayScript();
+      if (!loaded || !window.Razorpay) {
+        setError("Could not load Razorpay Checkout. Please check your internet connection.");
+        setPaying(false);
         return;
       }
 
-      if (ck.provider === "razorpay" && ck.key_id) {
-        const win = window as unknown as { Razorpay?: new (opts: Record<string, unknown>) => { open: () => void } };
-        if (!win.Razorpay) {
-          await new Promise<void>((resolve, reject) => {
-            const s = document.createElement("script");
-            s.src = "https://checkout.razorpay.com/v1/checkout.js";
-            s.onload = () => resolve();
-            s.onerror = () => reject(new Error("Razorpay script failed"));
-            document.body.appendChild(s);
-          });
-        }
-        const RazorpayCtor = (window as unknown as { Razorpay: new (opts: Record<string, unknown>) => { open: () => void } }).Razorpay;
-        const rzp = new RazorpayCtor({
-          key: ck.key_id,
-          amount: ck.amount_paise,
-          currency: ck.currency || "INR",
-          name: "VivoQuest",
-          description: `Home Care (${data.visit_count} visits)`,
-          order_id: ck.order_id,
-          handler: () => {
-            setWaitingWebhook(true);
-            setCheckoutInfo("Payment submitted. Confirming with server...");
-          },
-          theme: { color: "#4520B8" },
-        });
-        rzp.open();
-      } else {
-        setWaitingWebhook(true);
-        setCheckoutInfo(`Test order ${ck.order_id} created. Waiting for verified server webhook...`);
+      const ordRes = await fetch(`${API_URL}/public/pay/${encodeURIComponent(token)}/order`, {
+        method: "POST",
+        headers: { "ngrok-skip-browser-warning": "1" },
+      });
+      const ordData = await ordRes.json().catch(() => ({}));
+      if (!ordRes.ok) {
+        setError(ordData.detail || "Unable to start payment.");
+        setPaying(false);
+        return;
       }
+
+      const rzp = new window.Razorpay({
+        key: ordData.key_id,
+        amount: ordData.amount_paise,
+        currency: ordData.currency || "INR",
+        name: "VivoQuest Care",
+        description: ordData.description || `Care Case ${ordData.case_number || ""}`,
+        order_id: ordData.order_id,
+        prefill: ordData.prefill || {},
+        theme: { color: "#4520B8" },
+        handler: async (resp: {
+          razorpay_order_id: string;
+          razorpay_payment_id: string;
+          razorpay_signature: string;
+        }) => {
+          setWaitingWebhook(true);
+          setCheckoutInfo("Verifying payment...");
+          try {
+            const verRes = await fetch(`${API_URL}/public/pay/${encodeURIComponent(token)}/verify`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "ngrok-skip-browser-warning": "1",
+              },
+              body: JSON.stringify(resp),
+            });
+            const verData = await verRes.json().catch(() => ({}));
+            if (!verRes.ok) {
+              setError(verData.detail || "Payment verification failed.");
+              setWaitingWebhook(false);
+              setPaying(false);
+              return;
+            }
+            setCheckoutInfo(null);
+            await fetchSummary();
+          } catch {
+            setError("Network error verifying payment. Please refresh in a moment.");
+          } finally {
+            setPaying(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setPaying(false);
+            setWaitingWebhook(false);
+            setCheckoutInfo("Payment cancelled. You can tap Pay now whenever you are ready.");
+          },
+        },
+      });
+      rzp.on("payment.failed", (resp) => {
+        setPaying(false);
+        setWaitingWebhook(false);
+        setError(resp?.error?.description || "Payment failed. Please try again.");
+      });
+      rzp.open();
     } catch {
-      setError("Unable to open payment gateway. Please try again.");
-    } finally {
+      setError("Network error starting Razorpay Checkout.");
       setPaying(false);
     }
   };
@@ -134,6 +205,11 @@ export default function PublicPaymentPage() {
         </div>
 
         <h1 className="text-center text-2xl font-extrabold text-[#1E1636]">Your care plan</h1>
+        {data?.is_test_mode && (
+          <div className="mx-auto w-fit rounded-full border border-[#F59E0B]/40 bg-[#FFF8EB] px-3 py-1 text-[11px] font-bold text-[#92400E]">
+            Test mode: no real money is charged
+          </div>
+        )}
 
         {loading ? (
           <div className="py-10 text-center text-sm text-[#4B5565]">Loading payment details...</div>
@@ -148,6 +224,13 @@ export default function PublicPaymentPage() {
                 <div className="text-xs text-[#4B5565]">Prepared for</div>
                 <div className="text-base font-bold text-[#1E1636]">{data.patient_display}</div>
               </div>
+
+              {data.case_number && (
+                <div className="flex items-center justify-between text-xs py-1 border-b border-[#E6E0F5]">
+                  <span className="text-[#4B5565]">Case ID</span>
+                  <span className="font-bold text-[#1E1636]">{data.case_number}</span>
+                </div>
+              )}
 
               <div className="flex items-center justify-between text-xs py-1 border-b border-[#E6E0F5]">
                 <span className="text-[#4B5565]">Home visits</span>
@@ -175,8 +258,19 @@ export default function PublicPaymentPage() {
                   <div className="text-xs text-[#1B6E3C]">Receipt: {data.receipt_number}</div>
                 )}
                 <div className="text-xs text-[#1B6E3C]">
-                  Your receipt has been emailed and our team will share your app link shortly.
+                  Your receipt has been emailed (when configured) and our team will share your app link shortly.
                 </div>
+                {data.receipt_pdf_url && (
+                  <a
+                    href={`${API_URL}${data.receipt_pdf_url}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-[#1B6E3C] px-4 py-2 text-xs font-bold text-white hover:bg-[#155730]"
+                  >
+                    <FileDown className="h-3.5 w-3.5" />
+                    Download receipt PDF
+                  </a>
+                )}
               </div>
             ) : data.status === "expired" || data.status === "cancelled" || data.status === "refunded" ? (
               <div className="rounded-2xl border border-[#F5C2C7] bg-[#FBE9EA] p-4 text-center space-y-1">
@@ -195,10 +289,10 @@ export default function PublicPaymentPage() {
                 <button
                   type="button"
                   onClick={handlePayNow}
-                  disabled={paying || waitingWebhook}
+                  disabled={paying || waitingWebhook || (data.checkout_mode === "payment_link" && !data.payment_link_url)}
                   className="w-full rounded-xl bg-[#4520B8] px-5 py-3.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#3A1A9C] disabled:opacity-60"
                 >
-                  {paying ? "Starting payment..." : waitingWebhook ? "Confirming payment..." : "Pay now (UPI or card)"}
+                  {paying ? "Opening Razorpay..." : waitingWebhook ? "Confirming payment..." : "Pay now"}
                 </button>
 
                 {checkoutInfo && (

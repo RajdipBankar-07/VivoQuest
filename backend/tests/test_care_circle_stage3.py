@@ -155,8 +155,14 @@ def test_stage3_care_circle_chat_privacy_cover_nurse_and_delete():
         assert len(client.get(f"/messages?patient_id={pid}", headers=cov_h).json()["messages"]) == 1
 
         # Finish cover visit -> cover nurse loses chat access immediately (403)
-        assert client.post(f"/nurse/visits/{v1_id}/arrive", headers=cov_h, json={}).status_code == 200
-        assert client.post(f"/nurse/visits/{v1_id}/finish", headers=cov_h, json={}).status_code == 200
+        frozen_dt = datetime.fromisoformat(f"{today_str}T04:45:00+00:00")
+        with patch("app.main.datetime") as mock_dt:
+            mock_dt.now.return_value = frozen_dt
+            mock_dt.side_effect = lambda *a, **kw: datetime(*a, **kw)
+            mock_dt.strptime = datetime.strptime
+            mock_dt.fromisoformat = datetime.fromisoformat
+            assert client.post(f"/nurse/visits/{v1_id}/arrive", headers=cov_h, json={}).status_code == 200
+            assert client.post(f"/nurse/visits/{v1_id}/finish", headers=cov_h, json={}).status_code == 200
         assert client.get(f"/messages?patient_id={pid}", headers=cov_h).status_code == 403
 
         # 6. Assigned nurse changes: Nurse One loses access (403); Nurse Two sees only messages from assignment onward

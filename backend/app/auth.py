@@ -30,6 +30,14 @@ def create_access_token(user_id: int, role: str, token_version: int = 0, scope: 
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
+def decode_access_token(token: str) -> dict | None:
+    """Decode and verify a signed JWT access token, returning its payload or None."""
+    try:
+        return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+    except jwt.PyJWTError:
+        return None
+
+
 def log_audit(
     db: Session,
     action: str,

@@ -143,7 +143,7 @@ def test_public_service_lead_validation_and_rate_limit():
         data = r_ok.json()
         assert data["request_number"].startswith("VQ-SL-")
 
-        # Identical duplicate within 15 minutes -> 429
+        # Identical duplicate active request -> 409 Conflict
         r_dup = client.post(
             "/public/service-leads",
             headers={"X-Forwarded-For": "203.0.113.11"},
@@ -159,7 +159,7 @@ def test_public_service_lead_validation_and_rate_limit():
                 "consent_agreed": True,
             },
         )
-        assert r_dup.status_code == 429
+        assert r_dup.status_code == 409
 
         # Rate limit after 5 requests from same IP
         for idx in range(5):

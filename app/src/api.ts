@@ -29,7 +29,7 @@ export interface Visit {
   status: string;
   canonical_status?: CanonicalVisitStatus;
   visit_number?: number;
-  visit_total?: number;
+  visits_in_plan?: number;
   nurse_accepted: boolean;
   patient_accepted: boolean;
   accepted_by_user_id?: number | null;
@@ -218,7 +218,7 @@ export interface VisitReportData {
   sync_status?: string;
   extra_tests?: ExtraTestItem[];
   approved_extra_items?: VisitExtraItemRecord[];
-  visit_total?: number;
+  visits_in_plan?: number;
 }
 
 export interface HealthAlertItem {
@@ -1403,7 +1403,7 @@ export interface LatestVisitSummaryResponse {
     visit_time: string;
     nurse_name?: string;
     visit_number?: number;
-    visit_total?: number;
+    visits_in_plan?: number;
     previous_visit_date?: string | null;
   } | null;
   vitals: VisitSummaryVital[];
@@ -3073,7 +3073,7 @@ export interface PatientCareCaseState {
   visits?: Array<{
     id: number;
     visit_number: number | null;
-    visit_total: number | null;
+    visits_in_plan: number | null;
     visit_date: string;
     visit_time: string;
     status: string;

@@ -9,12 +9,12 @@ from app.models import (
     CareCase,
     CareCaseDraftVisit,
     CareCasePlanVersion,
-    ExtraCareRateCard,
     NurseProfile,
     Patient,
     Role,
     User,
     Visit,
+    VisitRateCard,
 )
 
 
@@ -28,10 +28,10 @@ def _ensure_role(db, name: str) -> Role:
     return r
 
 
-def _ensure_user(db, email: str, role_name: str, full_name: str) -> User:
+def _ensure_user(db, email: str, role_name: str, full_name: str) -> int:
     u = db.query(User).filter(User.email == email).first()
     if u:
-        return u
+        return u.id
     role = _ensure_role(db, role_name)
     u = User(
         email=email,
@@ -43,7 +43,7 @@ def _ensure_user(db, email: str, role_name: str, full_name: str) -> User:
     db.add(u)
     db.commit()
     db.refresh(u)
-    return u
+    return u.id
 
 
 def test_stage2_plan_builder_pattern_clashes_pricing_and_rbac():
@@ -57,32 +57,32 @@ def test_stage2_plan_builder_pattern_clashes_pricing_and_rbac():
         patient_u = _ensure_user(db, "s2_pat@test.com", "patient", "Asha T")
         family_u = _ensure_user(db, "s2_fam@test.com", "family", "Ravi T")
 
-        if not db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse_mum.id).first():
+        if not db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse_mum).first():
             db.add(
                 NurseProfile(
-                    nurse_id=nurse_mum.id,
+                    nurse_id=nurse_mum,
                     city="Mumbai",
                     service_zones=["Andheri West", "Bandra West"],
                     is_active=True,
                 )
             )
-        if not db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse_thn.id).first():
+        if not db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse_thn).first():
             db.add(
                 NurseProfile(
-                    nurse_id=nurse_thn.id,
+                    nurse_id=nurse_thn,
                     city="Thane",
                     service_zones=["Thane West"],
                     is_active=True,
                 )
             )
 
-        # Ensure an active nursing rate card (₹900/day)
-        db.query(ExtraCareRateCard).filter(ExtraCareRateCard.staff_type == "nursing").update({"is_active": False})
+        # Ensure an active Mumbai nursing VisitRateCard (₹900/visit)
+        db.query(VisitRateCard).filter(VisitRateCard.city == "Mumbai", VisitRateCard.service_type == "nursing").update({"is_active": False})
         db.add(
-            ExtraCareRateCard(
-                staff_type="nursing",
-                day_hourly_rate_paise=90000,
-                night_hourly_rate_paise=120000,
+            VisitRateCard(
+                city="Mumbai",
+                service_type="nursing",
+                per_visit_rate_paise=90000,
                 is_active=True,
                 effective_from=datetime(2025, 1, 1, tzinfo=timezone.utc),
             )
@@ -105,13 +105,13 @@ def test_stage2_plan_builder_pattern_clashes_pricing_and_rbac():
         # Existing firm Visit clash for nurse_mum on 2027-01-30 at 10:00 AM
         pat = db.query(Patient).first()
         if not pat:
-            pat = Patient(full_name="Existing Pat", care_patient_id="care-pat-s2")
+            pat = Patient(care_patient_id="care-pat-s2", created_by=admin)
             db.add(pat)
             db.flush()
         db.add(
             Visit(
                 patient_id=pat.id,
-                nurse_id=nurse_mum.id,
+                nurse_id=nurse_mum,
                 visit_date="2027-01-30",
                 visit_time="10:00 AM",
                 status="PROPOSED",
@@ -125,17 +125,16 @@ def test_stage2_plan_builder_pattern_clashes_pricing_and_rbac():
         db.close()
 
     client = TestClient(app)
-    admin_hdr = {"Authorization": f"Bearer {create_access_token(admin.id, 'admin')}"}
+    admin_hdr = {"Authorization": f"Bearer {create_access_token(admin, 'admin')}"}
 
-    # 1. RBAC: only admin allowed on Stage 2 endpoints
-    for u, rname in [
-        (coord, "care_coordinator"),
+    # 1. RBAC: doctor, nurse, patient, family rejected on Stage 2 plan/visit endpoints
+    for uid, rname in [
         (doc, "doctor"),
         (nurse_mum, "nurse"),
         (patient_u, "patient"),
         (family_u, "family"),
     ]:
-        hdr = {"Authorization": f"Bearer {create_access_token(u.id, rname)}"}
+        hdr = {"Authorization": f"Bearer {create_access_token(uid, rname)}"}
         assert client.post(f"/admin/care-cases/{case_id}/plan", json={"doctor_hospital": "Dr X"}, headers=hdr).status_code == 403
         assert (
             client.post(
@@ -186,7 +185,7 @@ def test_stage2_plan_builder_pattern_clashes_pricing_and_rbac():
             "start_date": "2020-01-01",
             "visit_count": 3,
             "visit_time": "10:00 AM",
-            "nurse_id": nurse_mum.id,
+            "nurse_id": nurse_mum,
         },
         headers=admin_hdr,
     )
@@ -200,7 +199,7 @@ def test_stage2_plan_builder_pattern_clashes_pricing_and_rbac():
             "start_date": "2027-01-28",
             "visit_count": 2,
             "visit_time": "10:00 AM",
-            "nurse_id": nurse_thn.id,
+            "nurse_id": nurse_thn,
         },
         headers=admin_hdr,
     )
@@ -214,7 +213,7 @@ def test_stage2_plan_builder_pattern_clashes_pricing_and_rbac():
             "start_date": "2027-01-28",
             "visit_count": 7,
             "visit_time": "10:00 AM",
-            "nurse_id": nurse_mum.id,
+            "nurse_id": nurse_mum,
             "service_area": "Andheri West",
         },
         headers=admin_hdr,
@@ -229,7 +228,7 @@ def test_stage2_plan_builder_pattern_clashes_pricing_and_rbac():
             "start_date": "2027-01-28",
             "visit_count": 7,
             "visit_time": "02:00 PM",
-            "nurse_id": nurse_mum.id,
+            "nurse_id": nurse_mum,
             "service_area": "Andheri West",
         },
         headers=admin_hdr,
@@ -247,7 +246,7 @@ def test_stage2_plan_builder_pattern_clashes_pricing_and_rbac():
         "2027-02-03",
     ]
     assert det["draft_visits"][1]["visit_number"] == 2
-    assert det["draft_visits"][1]["visit_total"] == 7
+    assert det["draft_visits"][1]["visits_in_plan"] == 7
     assert det["draft_visits"][1]["status"] == "DRAFT"
 
     # Price calculated in paise from ExtraCareRateCard: 7 * 90000 = 630000

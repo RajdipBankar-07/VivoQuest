@@ -27,7 +27,7 @@ interface DischargeVisitRow {
   care_case_id?: number | null;
   care_case_number?: string | null;
   visit_number: number | null;
-  visit_total: number | null;
+  visits_in_plan: number | null;
   nurse_id: number | null;
   nurse_short_name: string | null;
   visit_date: string;
@@ -405,7 +405,7 @@ export default function AdminVisitsPage() {
           r.service_area,
           r.nurse_short_name || "Not assigned",
           r.display_status,
-          r.plan_id ? `Plan #${r.plan_id} (${r.visit_number ?? ""}/${r.visit_total ?? ""})` : "—",
+          r.plan_id ? `Plan #${r.plan_id} (${r.visit_number ?? ""}/${r.visits_in_plan ?? ""})` : "—",
         ]
           .map(csvSafeCell)
           .join(","),
@@ -898,8 +898,8 @@ export default function AdminVisitsPage() {
                                   </div>
                                   <div className="text-xs text-[#667085]">
                                     {v.service_area || v.service_city}
-                                    {v.visit_number && v.visit_total
-                                      ? ` · Visit ${v.visit_number} of ${v.visit_total}`
+                                    {v.visit_number && v.visits_in_plan
+                                      ? ` · Visit ${v.visit_number} of ${v.visits_in_plan}`
                                       : ""}
                                     {v.care_case_id && v.care_case_number ? (
                                       <>
@@ -1065,7 +1065,7 @@ export default function AdminVisitsPage() {
               {detailVisit.plan_id && (
                 <div>
                   <strong>Discharge plan:</strong> Plan #{detailVisit.plan_id} (Visit{" "}
-                  {detailVisit.visit_number ?? "—"} of {detailVisit.visit_total ?? "—"})
+                  {detailVisit.visit_number ?? "—"} of {detailVisit.visits_in_plan ?? "—"})
                   {detailVisit.care_case_id && detailVisit.care_case_number && (
                     <>
                       {" · "}

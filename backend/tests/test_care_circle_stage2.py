@@ -132,8 +132,14 @@ def test_stage2_family_home_gating_two_accept_and_finish_status():
             json={"visit_date": today_str, "visit_time": "10:00 AM", "reason": "Today"},
         )
         client.post(f"/visits/{v2_id}/accept", headers=pat_h, json={"proposal_version": 1})
-        assert client.post(f"/nurse/visits/{v2_id}/arrive", headers=nurse_h, json={}).status_code == 200
-        fin = client.post(f"/nurse/visits/{v2_id}/finish", headers=nurse_h, json={})
+        frozen_dt = datetime.fromisoformat(f"{today_str}T04:45:00+00:00")
+        with patch("app.main.datetime") as mock_dt:
+            mock_dt.now.return_value = frozen_dt
+            mock_dt.side_effect = lambda *a, **kw: datetime(*a, **kw)
+            mock_dt.strptime = datetime.strptime
+            mock_dt.fromisoformat = datetime.fromisoformat
+            assert client.post(f"/nurse/visits/{v2_id}/arrive", headers=nurse_h, json={}).status_code == 200
+            fin = client.post(f"/nurse/visits/{v2_id}/finish", headers=nurse_h, json={})
         assert fin.status_code == 200
         v2_after_fin = next(x for x in client.get("/visits", headers=fam_h).json() if x["id"] == v2_id)
         assert v2_after_fin["status"] == "CONFIRMED"

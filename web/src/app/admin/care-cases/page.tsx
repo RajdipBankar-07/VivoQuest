@@ -54,7 +54,7 @@ interface CareCaseDoc {
 interface DraftVisitRow {
   id?: number;
   visit_number: number;
-  visit_total: number;
+  visits_in_plan: number;
   visit_date: string;
   visit_time: string;
   nurse_id: number | null;
@@ -90,12 +90,25 @@ interface CareCasePaymentInfo {
   refunded_at: string | null;
   whatsapp_text: string;
   whatsapp_url: string;
+  payment_confirmation_whatsapp_text?: string;
+  payment_confirmation_whatsapp_url?: string;
+  receipt_pdf_url?: string | null;
+  is_local_public_url?: boolean;
+  provider?: string;
+  gateway_status?: string;
+  gateway_order_id?: string;
+  gateway_payment_id?: string;
+  is_test_mode?: boolean;
   smtp_configured: boolean;
 }
 
 interface CareCaseDetail extends CareCaseSummary {
   address: string;
   service_area: string;
+  service_type?: "nursing" | "non_nursing";
+  patient_name?: string;
+  patient_phone?: string;
+  patient_email?: string;
   consent_agreed: boolean;
   consent_text_version: string;
   consent_at: string | null;
@@ -112,6 +125,7 @@ interface CareCaseDetail extends CareCaseSummary {
   calculated_total_paise: number;
   final_total_paise: number;
   price_override_reason: string;
+  rate_missing?: boolean;
   payment: CareCasePaymentInfo | null;
   checklist?: {
     paid: boolean;
@@ -230,6 +244,7 @@ export default function AdminCareCasesPage() {
   const [tab, setTab] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
   const [counts, setCounts] = useState<Record<string, number>>({});
+  const [paymentTestMode, setPaymentTestMode] = useState(false);
   const [items, setItems] = useState<CareCaseSummary[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -254,6 +269,10 @@ export default function AdminCareCasesPage() {
   const [dailyRoutine, setDailyRoutine] = useState("");
   const [nutrition, setNutrition] = useState("");
   const [serviceArea, setServiceArea] = useState("");
+  const [serviceType, setServiceType] = useState<"nursing" | "non_nursing">("nursing");
+  const [patientNameInput, setPatientNameInput] = useState("");
+  const [patientPhoneInput, setPatientPhoneInput] = useState("");
+  const [patientEmailInput, setPatientEmailInput] = useState("");
   const [showVersions, setShowVersions] = useState(false);
   const [savingPlan, setSavingPlan] = useState(false);
   const [planMsg, setPlanMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -275,7 +294,7 @@ export default function AdminCareCasesPage() {
   const [priceReason, setPriceReason] = useState("");
   const [savingPrice, setSavingPrice] = useState(false);
 
-  // Section 3: Payment link, mark paid, refund
+  // Section 3: Payment link, mark paid, release, refund
   const [payActionLoading, setPayActionLoading] = useState(false);
   const [payMsg, setPayMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [showMarkPaid, setShowMarkPaid] = useState(false);
@@ -285,9 +304,10 @@ export default function AdminCareCasesPage() {
   const [showReleaseConfirm, setShowReleaseConfirm] = useState(false);
 
   const isAdmin = sessionInfo?.role === "admin";
+  const isStaffEditor = sessionInfo?.role === "admin" || sessionInfo?.role === "care_coordinator";
   const isLockedLinkSent = detail?.status === "link_sent";
   const isEditableStatus = detail?.status === "inquiry" || detail?.status === "plan_ready";
-  const canEditPlan = isAdmin && isEditableStatus;
+  const canEditPlan = isStaffEditor && isEditableStatus;
 
   const syncDetailState = useCallback((data: CareCaseDetail) => {
     setDetail(data);
@@ -297,6 +317,10 @@ export default function AdminCareCasesPage() {
     setDailyRoutine(data.daily_routine || "");
     setNutrition(data.nutrition || "");
     setServiceArea(data.service_area || "");
+    setServiceType(data.service_type || "nursing");
+    setPatientNameInput(data.patient_name || "");
+    setPatientPhoneInput(data.patient_phone || "");
+    setPatientEmailInput(data.patient_email || "");
     setDraftVisits(data.draft_visits || []);
     setPriceRupeesInput(String((data.final_total_paise || 0) / 100));
     setPriceReason(data.price_override_reason || "");
@@ -325,6 +349,7 @@ export default function AdminCareCasesPage() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setCounts(data.counts || {});
+      setPaymentTestMode(Boolean(data.payment_test_mode));
       const list: CareCaseSummary[] = data.items || [];
       setItems(list);
       setSelectedId((prev) => {
@@ -344,7 +369,7 @@ export default function AdminCareCasesPage() {
 
   useEffect(() => {
     const session = getAdminSession();
-    if (!session || session.role !== "admin") return;
+    if (!session || (session.role !== "admin" && session.role !== "care_coordinator")) return;
     fetch(`${API_URL}/admin/care-cases/nurses`, {
       headers: { Authorization: `Bearer ${session.token}` },
     })
@@ -381,8 +406,7 @@ export default function AdminCareCasesPage() {
           return;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data: CareCaseDetail = await res.json();
-        syncDetailState(data);
+        syncDetailState(await res.json());
       } catch {
         setDetailError("Could not load case details.");
       } finally {
@@ -393,11 +417,8 @@ export default function AdminCareCasesPage() {
   );
 
   useEffect(() => {
-    if (selectedId) {
-      loadDetail(selectedId);
-    } else {
-      setDetail(null);
-    }
+    if (selectedId) loadDetail(selectedId);
+    else setDetail(null);
   }, [selectedId, loadDetail]);
 
   const handleSaveNotes = async () => {
@@ -409,10 +430,7 @@ export default function AdminCareCasesPage() {
     try {
       const res = await fetch(`${API_URL}/admin/care-cases/${detail.id}/notes`, {
         method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.token}`,
-        },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
         body: JSON.stringify({ notes: notesDraft }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -434,16 +452,17 @@ export default function AdminCareCasesPage() {
     try {
       const res = await fetch(`${API_URL}/admin/care-cases/${detail.id}/plan`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.token}`,
-        },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
         body: JSON.stringify({
           doctor_hospital: doctorHospital,
           first_36_hours: first36Hours,
           daily_routine: dailyRoutine,
           nutrition,
           service_area: serviceArea,
+          service_type: serviceType,
+          patient_name: patientNameInput,
+          patient_phone: patientPhoneInput,
+          patient_email: patientEmailInput,
         }),
       });
       const data = await res.json();
@@ -469,10 +488,7 @@ export default function AdminCareCasesPage() {
     try {
       const res = await fetch(`${API_URL}/admin/care-cases/${detail.id}/visits/pattern`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.token}`,
-        },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
         body: JSON.stringify({
           mode: patternMode,
           weekdays: selectedWeekdays,
@@ -507,10 +523,7 @@ export default function AdminCareCasesPage() {
     try {
       const res = await fetch(`${API_URL}/admin/care-cases/${detail.id}/visits`, {
         method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.token}`,
-        },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
         body: JSON.stringify({
           visits: draftVisits.map((v) => ({
             visit_date: v.visit_date,
@@ -553,10 +566,7 @@ export default function AdminCareCasesPage() {
     try {
       const res = await fetch(`${API_URL}/admin/care-cases/${detail.id}/price`, {
         method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.token}`,
-        },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
         body: JSON.stringify({ final_total_paise: paise, reason: priceReason.trim() }),
       });
       const data = await res.json();
@@ -637,10 +647,7 @@ export default function AdminCareCasesPage() {
       const baseUrl = typeof window !== "undefined" ? window.location.origin : "";
       const res = await fetch(`${API_URL}/admin/care-cases/${detail.id}/payment-link`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.token}`,
-        },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
         body: JSON.stringify({ base_url: baseUrl, force_new: forceNew }),
       });
       const data = await res.json();
@@ -676,10 +683,7 @@ export default function AdminCareCasesPage() {
     try {
       const res = await fetch(`${API_URL}/admin/care-cases/${detail.id}/mark-paid`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.token}`,
-        },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
         body: JSON.stringify({ reason: markPaidReason.trim() }),
       });
       const data = await res.json();
@@ -712,10 +716,7 @@ export default function AdminCareCasesPage() {
     try {
       const res = await fetch(`${API_URL}/admin/care-cases/${detail.id}/refund`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.token}`,
-        },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
         body: JSON.stringify({ reason: refundReason.trim() }),
       });
       const data = await res.json();
@@ -725,7 +726,6 @@ export default function AdminCareCasesPage() {
       }
       syncDetailState(data);
       setShowRefund(false);
-      setShowReleaseConfirm(false);
       setRefundReason("");
       setPayMsg({ ok: true, text: "Refund processed to original payer." });
       loadList();
@@ -815,6 +815,13 @@ export default function AdminCareCasesPage() {
           eyebrow="MANAGE"
           title="Care cases"
           subtitle="From the uploaded document to the first visit, in one place."
+          action={
+            paymentTestMode ? (
+              <span className="rounded-full bg-[#FFE7A8] px-3 py-1 text-xs font-bold text-[#8A5A00]">
+                Test mode
+              </span>
+            ) : undefined
+          }
         />
 
         {/* Tabs & Search */}
@@ -853,9 +860,12 @@ export default function AdminCareCasesPage() {
         </div>
 
         {/* Split layout: List left, Detail right */}
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Left list */}
-          <div className={`lg:col-span-4 space-y-2.5 ${mobileShowDetail ? "hidden lg:block" : "block"}`}>
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+          <div
+            className={`lg:col-span-4 lg:sticky lg:top-4 lg:max-h-[calc(100vh-9rem)] lg:overflow-y-auto lg:pr-1 space-y-2.5 ${
+              mobileShowDetail ? "hidden lg:block" : "block"
+            }`}
+          >
             {loadingList ? (
               <div className="space-y-2.5">
                 <Skeleton className="h-20 w-full rounded-2xl" />
@@ -905,7 +915,6 @@ export default function AdminCareCasesPage() {
             )}
           </div>
 
-          {/* Right detail */}
           <div className={`lg:col-span-8 space-y-4 ${!mobileShowDetail ? "hidden lg:block" : "block"}`}>
             {mobileShowDetail && (
               <button
@@ -928,7 +937,6 @@ export default function AdminCareCasesPage() {
               </Card>
             ) : (
               <>
-                {/* Case header + Stepper + Documents */}
                 <Card className="p-5 sm:p-6 space-y-5">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div>
@@ -969,7 +977,6 @@ export default function AdminCareCasesPage() {
                     </div>
                   </div>
 
-                  {/* Stepper */}
                   <div className="grid grid-cols-6 gap-1.5 pt-1">
                     {STEPPER_STEPS.map((st, idx) => {
                       const done = idx < activeStep;
@@ -993,7 +1000,6 @@ export default function AdminCareCasesPage() {
                     })}
                   </div>
 
-                  {/* Documents */}
                   <div className="space-y-2 pt-1">
                     <div className="text-xs font-bold uppercase tracking-wide text-[#4B5565]">
                       Uploaded documents ({detail.documents.length})
@@ -1008,9 +1014,7 @@ export default function AdminCareCasesPage() {
                             {doc.mime_type === "application/pdf" ? "PDF" : "IMG"}
                           </span>
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold text-[#1E1636]">
-                              {doc.original_filename}
-                            </div>
+                            <div className="truncate text-xs font-semibold text-[#1E1636]">{doc.original_filename}</div>
                             <div className="text-[11px] text-[#4B5565]">{formatBytes(doc.size_bytes)}</div>
                           </div>
                         </div>
@@ -1037,14 +1041,11 @@ export default function AdminCareCasesPage() {
                   </div>
                 </Card>
 
-                {/* Link sent lock banner */}
                 {isLockedLinkSent && isAdmin && (
                   <Card className="border-[#FFE7A8] bg-[#FFFBEB] p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-center gap-2.5 text-xs text-[#8A5A00]">
                       <Lock className="h-4 w-4 shrink-0" />
-                      <span>
-                        Payment link has been sent. Plan and visits are locked until you cancel the link.
-                      </span>
+                      <span>Payment link has been sent. Plan and visits are locked until you cancel the link.</span>
                     </div>
                     <Button variant="secondary" onClick={handleCancelLink} disabled={savingVisits}>
                       Cancel link and edit
@@ -1052,7 +1053,6 @@ export default function AdminCareCasesPage() {
                   </Card>
                 )}
 
-                {/* Section 1: Care plan from the document */}
                 <Card className="p-5 sm:p-6 space-y-4">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <div>
@@ -1061,27 +1061,63 @@ export default function AdminCareCasesPage() {
                         Copy from the document. The patient sees this only after you confirm.
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
-                      {detail.plan_version > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setShowVersions((v) => !v)}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#EAE4FF] px-3 py-1 text-[11px] font-semibold text-[#4520B8]"
-                        >
-                          <History className="h-3 w-3" />
-                          v{detail.plan_version} ({detail.plan_versions.length})
-                        </button>
-                      )}
-                    </div>
+                    {detail.plan_version > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowVersions((v) => !v)}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#EAE4FF] px-3 py-1 text-[11px] font-semibold text-[#4520B8]"
+                      >
+                        <History className="h-3 w-3" />
+                        v{detail.plan_version} ({detail.plan_versions.length})
+                      </button>
+                    )}
                   </div>
 
-                  {!isAdmin && (
-                    <div className="rounded-xl bg-[#F3F0FF] px-3 py-2 text-xs text-[#4520B8]">
-                      Only Admin can edit the care plan, visits, and pricing.
+                  {detail.for_whom === "family" && (
+                    <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#D8D2EC] bg-[#F3F0FF] p-3 sm:grid-cols-3">
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-wide text-[#4520B8] mb-1">
+                          Patient&apos;s name *
+                        </label>
+                        <input
+                          type="text"
+                          disabled={!canEditPlan}
+                          value={patientNameInput}
+                          onChange={(e) => setPatientNameInput(e.target.value)}
+                          placeholder="Patient's full name"
+                          className="w-full rounded-lg border border-[#D8D2EC] bg-white px-3 py-1.5 text-xs text-[#1E1636]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-wide text-[#4520B8] mb-1">
+                          Patient&apos;s mobile
+                        </label>
+                        <input
+                          type="tel"
+                          disabled={!canEditPlan}
+                          value={patientPhoneInput}
+                          onChange={(e) => setPatientPhoneInput(e.target.value)}
+                          placeholder="10-digit mobile"
+                          className="w-full rounded-lg border border-[#D8D2EC] bg-white px-3 py-1.5 text-xs text-[#1E1636]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-wide text-[#4520B8] mb-1">
+                          Patient&apos;s email
+                        </label>
+                        <input
+                          type="email"
+                          disabled={!canEditPlan}
+                          value={patientEmailInput}
+                          onChange={(e) => setPatientEmailInput(e.target.value)}
+                          placeholder="patient@example.com"
+                          className="w-full rounded-lg border border-[#D8D2EC] bg-white px-3 py-1.5 text-xs text-[#1E1636]"
+                        />
+                      </div>
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div>
                       <label className="block text-[11px] font-bold uppercase tracking-wide text-[#4B5565] mb-1">
                         Doctor and hospital
@@ -1091,8 +1127,8 @@ export default function AdminCareCasesPage() {
                         disabled={!canEditPlan}
                         value={doctorHospital}
                         onChange={(e) => setDoctorHospital(e.target.value)}
-                        placeholder="Dr. [name from document] · [hospital]"
-                        className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60 focus:border-[#6D42E8] focus:outline-none"
+                        placeholder="Dr. [name] · [hospital]"
+                        className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
                       />
                     </div>
                     <div>
@@ -1103,7 +1139,7 @@ export default function AdminCareCasesPage() {
                         disabled={!canEditPlan}
                         value={serviceArea}
                         onChange={(e) => setServiceArea(e.target.value)}
-                        className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60 focus:border-[#6D42E8] focus:outline-none"
+                        className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
                       >
                         <option value="">Any area in {detail.city}</option>
                         {cityAreas.map((a) => (
@@ -1111,6 +1147,20 @@ export default function AdminCareCasesPage() {
                             {a}
                           </option>
                         ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wide text-[#4B5565] mb-1">
+                        Service type
+                      </label>
+                      <select
+                        disabled={!canEditPlan}
+                        value={serviceType}
+                        onChange={(e) => setServiceType(e.target.value as "nursing" | "non_nursing")}
+                        className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
+                      >
+                        <option value="nursing">Nursing</option>
+                        <option value="non_nursing">Non-nursing</option>
                       </select>
                     </div>
                   </div>
@@ -1125,7 +1175,7 @@ export default function AdminCareCasesPage() {
                       value={first36Hours}
                       onChange={(e) => setFirst36Hours(e.target.value)}
                       placeholder="[Care instructions copied from the document]"
-                      className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60 focus:border-[#6D42E8] focus:outline-none"
+                      className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
                     />
                   </div>
 
@@ -1139,7 +1189,7 @@ export default function AdminCareCasesPage() {
                       value={dailyRoutine}
                       onChange={(e) => setDailyRoutine(e.target.value)}
                       placeholder="[Routine from the document]"
-                      className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60 focus:border-[#6D42E8] focus:outline-none"
+                      className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
                     />
                   </div>
 
@@ -1153,7 +1203,7 @@ export default function AdminCareCasesPage() {
                       value={nutrition}
                       onChange={(e) => setNutrition(e.target.value)}
                       placeholder="[Diet from the document]"
-                      className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60 focus:border-[#6D42E8] focus:outline-none"
+                      className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
                     />
                   </div>
 
@@ -1188,11 +1238,9 @@ export default function AdminCareCasesPage() {
                   )}
                 </Card>
 
-                {/* Section 2: Visits & Price */}
                 <Card className="p-5 sm:p-6 space-y-4">
                   <h3 className="text-sm font-bold text-[#1E1636]">2. Visits</h3>
 
-                  {/* Pattern row */}
                   {canEditPlan && (
                     <div className="space-y-3 rounded-2xl border border-[#E6E0F5] bg-[#FAF9FF] p-4">
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-5">
@@ -1217,14 +1265,12 @@ export default function AdminCareCasesPage() {
                           max={90}
                           value={visitCount}
                           onChange={(e) => setVisitCount(Math.max(1, Number(e.target.value) || 1))}
-                          placeholder="7 days"
                           className="rounded-xl border border-[#D8D2EC] bg-white px-3 py-2 text-xs text-[#1E1636]"
                         />
                         <input
                           type="text"
                           value={visitTime}
                           onChange={(e) => setVisitTime(e.target.value)}
-                          placeholder="10:00 AM"
                           className="rounded-xl border border-[#D8D2EC] bg-white px-3 py-2 text-xs text-[#1E1636]"
                         />
                         <select
@@ -1275,7 +1321,6 @@ export default function AdminCareCasesPage() {
                     </div>
                   )}
 
-                  {/* Draft visit list */}
                   {draftVisits.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-[#D8D2EC] p-4 text-center text-xs text-[#4B5565]">
                       No draft visits yet. Use the pattern above to create visits.
@@ -1364,16 +1409,13 @@ export default function AdminCareCasesPage() {
                     </div>
                   )}
 
-                  {/* Price formula & override */}
                   <div className="border-t border-[#E6E0F5] pt-3 space-y-3">
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                       <div className="text-xs text-[#4B5565]">
                         {detail.draft_visits.length} visit{detail.draft_visits.length !== 1 ? "s" : ""} ×{" "}
                         {formatRupees(detail.rate_per_visit_paise)}
                         {detail.price_override_reason ? (
-                          <span className="ml-2 text-[#8A5A00]">
-                            (Override: {detail.price_override_reason})
-                          </span>
+                          <span className="ml-2 text-[#8A5A00]">(Override: {detail.price_override_reason})</span>
                         ) : null}
                       </div>
                       <div className="flex items-center gap-3">
@@ -1431,8 +1473,7 @@ export default function AdminCareCasesPage() {
                   </div>
                 </Card>
 
-                {/* Section 3: Payment and release */}
-                {isAdmin && (
+                {isStaffEditor && (
                   <Card className="p-5 sm:p-6 space-y-4">
                     <h3 className="text-sm font-bold text-[#1E1636]">3. Payment and release</h3>
 
@@ -1461,16 +1502,55 @@ export default function AdminCareCasesPage() {
                               ? `Receipt ${detail.payment.receipt_number} · Paid ${formatIst(detail.payment.paid_at)}`
                               : `Expires ${formatIst(detail.payment.expires_at)}`}
                           </span>
+                          {detail.payment.gateway_status && (
+                            <span className="rounded-full bg-[#F3F0FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#4520B8]">
+                              Razorpay: {detail.payment.gateway_status}
+                            </span>
+                          )}
+                          {detail.payment.is_test_mode && (
+                            <span className="rounded-full border border-[#F59E0B]/40 bg-[#FFF8EB] px-2.5 py-0.5 text-[11px] font-bold text-[#92400E]">
+                              Test mode
+                            </span>
+                          )}
                         </div>
 
+                        {detail.payment.status === "paid" && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {detail.payment.receipt_pdf_url && (
+                              <a
+                                href={`${API_URL}${detail.payment.receipt_pdf_url}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D2EC] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E1636] hover:bg-[#F3F0FF]"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                Download receipt PDF
+                              </a>
+                            )}
+                            {detail.payment.payment_confirmation_whatsapp_url && (
+                              <a
+                                href={detail.payment.payment_confirmation_whatsapp_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#E6F4EC] px-3 py-1.5 text-xs font-semibold text-[#1B6E3C] hover:bg-[#D2ECDD]"
+                              >
+                                <MessageCircle className="h-3.5 w-3.5" />
+                                Send payment confirmation on WhatsApp
+                              </a>
+                            )}
+                          </div>
+                        )}
                         {detail.payment.status === "active" && (
                           <div className="rounded-xl border border-[#E6E0F5] bg-[#FAF9FF] p-3 space-y-2">
                             <div className="text-[11px] font-bold uppercase tracking-wide text-[#4B5565]">
                               Ready WhatsApp message
                             </div>
-                            <div className="text-xs text-[#1E1636] break-all">
-                              {detail.payment.whatsapp_text}
-                            </div>
+                            <div className="text-xs text-[#1E1636] break-all">{detail.payment.whatsapp_text}</div>
+                            {detail.payment.is_local_public_url && (
+                              <div className="rounded-lg border border-[#F59E0B]/40 bg-[#FFF8EB] px-2.5 py-1.5 text-xs font-medium text-[#92400E]">
+                                This link only works on this computer. Use a public tunnel address.
+                              </div>
+                            )}
                             <div className="flex flex-wrap gap-2 pt-1">
                               <Button
                                 variant="secondary"
@@ -1483,15 +1563,27 @@ export default function AdminCareCasesPage() {
                               >
                                 Copy WhatsApp text
                               </Button>
-                              <a
-                                href={detail.payment.whatsapp_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#E6F4EC] px-3.5 py-2 text-xs font-semibold text-[#1B6E3C] hover:bg-[#D2ECDD]"
-                              >
-                                <MessageCircle className="h-3.5 w-3.5" />
-                                Send on WhatsApp
-                              </a>
+                              {detail.payment.is_local_public_url ? (
+                                <button
+                                  type="button"
+                                  disabled
+                                  title="Only works on this computer"
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#E5E7EB] px-3.5 py-2 text-xs font-semibold text-[#6B7280] cursor-not-allowed"
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5" />
+                                  Send on WhatsApp (Only works on this computer)
+                                </button>
+                              ) : (
+                                <a
+                                  href={detail.payment.whatsapp_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#E6F4EC] px-3.5 py-2 text-xs font-semibold text-[#1B6E3C] hover:bg-[#D2ECDD]"
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5" />
+                                  Send on WhatsApp
+                                </a>
+                              )}
                             </div>
                           </div>
                         )}
@@ -1508,23 +1600,33 @@ export default function AdminCareCasesPage() {
                       </div>
                     )}
 
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {(detail.status === "plan_ready" || detail.status === "link_expired") && (
-                        <Button onClick={() => handleSendPaymentLink(false)} disabled={payActionLoading}>
-                          {detail.status === "link_expired" ? "Send new link" : "Send payment link"}
-                        </Button>
+                        <>
+                          <Button
+                            onClick={() => handleSendPaymentLink(false)}
+                            disabled={payActionLoading || Boolean(detail.rate_missing)}
+                          >
+                            {detail.status === "link_expired" ? "Send new link" : "Send payment link"}
+                          </Button>
+                          {detail.rate_missing && (
+                            <span className="text-xs font-semibold text-[#B42332]">Set the rate first</span>
+                          )}
+                        </>
                       )}
                       {detail.status === "link_sent" && (
                         <>
                           <Button variant="secondary" onClick={() => handleSendPaymentLink(true)} disabled={payActionLoading}>
                             Send new link
                           </Button>
-                          <Button variant="secondary" onClick={() => setShowMarkPaid((v) => !v)} disabled={payActionLoading}>
-                            Mark as paid
-                          </Button>
+                          {isAdmin && (
+                            <Button variant="secondary" onClick={() => setShowMarkPaid((v) => !v)} disabled={payActionLoading}>
+                              Mark as paid
+                            </Button>
+                          )}
                         </>
                       )}
-                      {(detail.status === "paid" || detail.status === "released" || detail.status === "active") && (
+                      {isAdmin && (detail.status === "paid" || detail.status === "released" || detail.status === "active") && (
                         <>
                           {detail.status === "paid" && (
                             <Button onClick={() => setShowReleaseConfirm(true)} disabled={payActionLoading}>
@@ -1649,7 +1751,6 @@ export default function AdminCareCasesPage() {
                   </Card>
                 )}
 
-                {/* Notes */}
                 <Card className="p-5 sm:p-6 space-y-3">
                   <div>
                     <h3 className="text-sm font-bold text-[#1E1636]">Coordinator notes</h3>
@@ -1660,7 +1761,7 @@ export default function AdminCareCasesPage() {
                     value={notesDraft}
                     onChange={(e) => setNotesDraft(e.target.value)}
                     placeholder="Record callback outcome, patient preferences, or follow-up notes..."
-                    className="w-full rounded-xl border border-[#D8D2EC] p-3 text-xs text-[#1E1636] placeholder:text-slate-400 focus:border-[#6D42E8] focus:outline-none"
+                    className="w-full rounded-xl border border-[#D8D2EC] p-3 text-xs text-[#1E1636] placeholder:text-slate-400"
                   />
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-medium text-[#1B6E3C]">{notesNotice || ""}</span>

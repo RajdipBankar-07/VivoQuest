@@ -486,8 +486,8 @@ export default function PatientLastVisitScreen({
   const totalWithRange = outOfRangeMetrics.length + inRangeMetrics.length;
 
   const visitLabel =
-    summary?.visit?.visit_number && summary?.visit?.visit_total
-      ? `VISIT ${summary.visit.visit_number} OF ${summary.visit.visit_total}`
+    summary?.visit?.visit_number && summary?.visit?.visits_in_plan
+      ? `VISIT ${summary.visit.visit_number} OF ${summary.visit.visits_in_plan}`
       : summary?.visit
         ? `VISIT #${summary.visit.visit_id}`
         : "";

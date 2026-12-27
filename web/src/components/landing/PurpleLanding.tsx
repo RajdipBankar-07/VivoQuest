@@ -25,7 +25,6 @@ import { useLanguage } from "@/i18n/LanguageContext";
 import { SiteHeader } from "./SiteHeader";
 import { SiteFooter } from "./SiteFooter";
 import { LockedHero } from "./LockedHero";
-import { StoreMarketplaceSection } from "./StoreMarketplaceSection";
 import { ServiceBookingModal } from "./ServiceBookingModal";
 import { ACTIVE_HOMECARE_SERVICES } from "@/lib/servicesCatalog";
 
@@ -201,21 +200,33 @@ export function PurpleLanding() {
                   </div>
                 </div>
 
-                <div className="mt-5 grid grid-cols-2 gap-2.5 p-5 pt-0">
-                  <Link
-                    href={`/services/${svc.slug}`}
-                    className="flex h-10 items-center justify-center rounded-xl bg-[#F3EFFE] text-xs font-semibold text-[#3A1A9C] transition hover:bg-[#EAE4FF] focus:outline-none focus:ring-2 focus:ring-[#4520B8]"
-                  >
-                    {isMr ? "अधिक माहिती" : "Learn more"}
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => openBooking(svc.slug)}
-                    className="flex h-10 items-center justify-center rounded-xl bg-[#4520B8] text-xs font-semibold text-white shadow-xs shadow-[#4520B8]/20 transition hover:bg-[#3A1A9C] focus:outline-none focus:ring-2 focus:ring-[#4520B8]"
-                  >
-                    {isMr ? "बुक करा" : "Book now"}
-                  </button>
-                </div>
+                {svc.slug === "medical-equipment" ? (
+                  <div className="mt-5 p-5 pt-0">
+                    <Link
+                      href="/store"
+                      className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#4520B8] text-xs font-semibold text-white shadow-xs shadow-[#4520B8]/20 transition hover:bg-[#3A1A9C] focus:outline-none focus:ring-2 focus:ring-[#4520B8]"
+                    >
+                      {isMr ? "मेडिकल स्टोअर पहा" : "Go to Store"}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                  </div>
+                ) : (
+                  <div className="mt-5 grid grid-cols-2 gap-2.5 p-5 pt-0">
+                    <Link
+                      href={`/services/${svc.slug}`}
+                      className="flex h-10 items-center justify-center rounded-xl bg-[#F3EFFE] text-xs font-semibold text-[#3A1A9C] transition hover:bg-[#EAE4FF] focus:outline-none focus:ring-2 focus:ring-[#4520B8]"
+                    >
+                      {isMr ? "अधिक माहिती" : "Learn more"}
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => openBooking(svc.slug)}
+                      className="flex h-10 items-center justify-center rounded-xl bg-[#4520B8] text-xs font-semibold text-white shadow-xs shadow-[#4520B8]/20 transition hover:bg-[#3A1A9C] focus:outline-none focus:ring-2 focus:ring-[#4520B8]"
+                    >
+                      {isMr ? "बुक करा" : "Book now"}
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -285,22 +296,22 @@ export function PurpleLanding() {
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
-          {/* Sleep Study Banner */}
+          {/* Counselling Banner */}
           <Link
-            href="/coming-soon?page=sleep-study"
+            href="/services/counselling"
             className="group relative flex min-h-[168px] overflow-hidden rounded-2xl bg-gradient-to-r from-[#0A1F7A] via-[#172B8A] to-[#2B3E9E] text-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg"
           >
             <div className="relative z-10 flex w-full flex-col items-center justify-center px-6 py-7 text-center sm:w-[62%]">
               <div className="text-2xl font-extrabold tracking-tight">15% OFF</div>
               <div className="mt-0.5 text-xs font-medium text-white/85">on</div>
-              <div className="mt-1 text-base font-bold leading-snug">Sleep Study at Home</div>
+              <div className="mt-1 text-base font-bold leading-snug">Counselling at Home</div>
               <span className="mt-3 inline-flex rounded-lg border border-white/50 px-4 py-1.5 text-xs font-semibold text-white transition group-hover:bg-white group-hover:text-[#0A1F7A]">
                 Know More
               </span>
             </div>
             <img
-              src="/landing/photo-2.png"
-              alt="Sleep Study at Home"
+              src="/images/services/counselling.jpg"
+              alt="Counselling at Home"
               className="hidden h-full w-[38%] object-cover object-top opacity-90 sm:block"
             />
           </Link>
@@ -328,9 +339,6 @@ export function PurpleLanding() {
           </Link>
         </div>
       </section>
-
-      {/* VIVOQUEST MEDICAL STORE & MARKETPLACE */}
-      <StoreMarketplaceSection />
 
       {/* THE PLATFORM — Everyone stays in the loop */}
       <section id="platform" className="scroll-mt-32 border-t border-[#ECE8F8] bg-[#F8F6FF] py-16 lg:py-20">

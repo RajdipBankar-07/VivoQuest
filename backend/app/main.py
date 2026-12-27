@@ -17,6 +17,7 @@ from typing import Literal
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import and_, func, or_, text
 from sqlalchemy.exc import IntegrityError
@@ -75,9 +76,11 @@ from app.matching_service import (
 )
 from app.service_leads_router import OPEN_SLA_STATUSES, router as service_leads_router
 from app.care_cases_router import (
+    cleanup_expired_care_case_documents,
     expire_unanswered_nurse_visits,
     handle_care_case_payment_link_webhook,
     handle_care_case_webhook_event,
+    reconcile_unpaid_care_case_links,
     router as care_cases_router,
 )
 from app.payment_gateway import get_payment_gateway
@@ -213,6 +216,7 @@ def _ensure_patient_columns() -> None:
         ("patients", "assigned_nurse_id", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS assigned_nurse_id INTEGER REFERENCES users(id)"),
         ("patients", "price_per_visit", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS price_per_visit INTEGER"),
         ("patients", "total_price", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS total_price INTEGER"),
+        ("patients", "account_status", "ALTER TABLE patients ADD COLUMN IF NOT EXISTS account_status VARCHAR(24) NOT NULL DEFAULT 'active'"),
         ("visits", "care_encounter_id", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS care_encounter_id VARCHAR(64)"),
         ("visits", "completed_at", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ"),
         ("visits", "accepted_by_user_id", "ALTER TABLE visits ADD COLUMN IF NOT EXISTS accepted_by_user_id INTEGER REFERENCES users(id)"),
@@ -671,6 +675,8 @@ def _assert_prod_secrets() -> None:
             bad.append("PAYOUT_ENCRYPTION_KEY")
         if not settings.id_doc_signing_key or settings.id_doc_signing_key.startswith("dev-"):
             bad.append("ID_DOC_SIGNING_KEY")
+    if env_name != "development" and (settings.payment_provider or "mock").strip().lower() == "mock":
+        raise RuntimeError("Refusing to start in non-development with PAYMENT_PROVIDER=mock.")
     if (settings.payment_provider or "").strip().lower() == "razorpay":
         if not settings.razorpay_key_id or settings.razorpay_key_id.startswith("dev-") or "change-me" in settings.razorpay_key_id:
             bad.append("RAZORPAY_KEY_ID")
@@ -680,8 +686,26 @@ def _assert_prod_secrets() -> None:
             bad.append("RAZORPAY_KEY_SECRET")
         if not settings.razorpay_webhook_secret or settings.razorpay_webhook_secret.startswith("dev-") or "change-me" in settings.razorpay_webhook_secret:
             bad.append("RAZORPAY_WEBHOOK_SECRET")
+    if env_name != "development":
+        pub_url = (settings.public_web_url or "").strip().lower()
+        if not pub_url or not pub_url.startswith("https://") or "localhost" in pub_url or "127.0.0.1" in pub_url:
+            raise RuntimeError(
+                f"Refusing to start in env={env_name}: PUBLIC_WEB_URL must be non-empty, use https://, and not contain localhost."
+            )
     if bad:
         raise RuntimeError(f"Missing or dev-default secrets for env={env_name}, payment_provider={settings.payment_provider}: {', '.join(bad)}")
+
+
+def _assert_no_default_admin_outside_dev(db: Session) -> None:
+    """Refuse to start outside development if the seeded default admin password is still active."""
+    env_name = (settings.env or "development").strip().lower()
+    if env_name == "development":
+        return
+    adm = db.query(User).filter(User.email == "admin@vivoquest.com").first()
+    if adm and verify_password("Admin123!", adm.password_hash):
+        raise RuntimeError(
+            f"Refusing to start in env={env_name} with default admin@vivoquest.com password."
+        )
 
 
 @asynccontextmanager
@@ -693,6 +717,7 @@ async def lifespan(_app: FastAPI):
     try:
         _merge_duplicate_nurse_threads(db)
         seed_roles_and_admin(db, hash_password)
+        _assert_no_default_admin_outside_dev(db)
         seed_care_templates(db)
         _seed_extra_test_catalog(db)
         _seed_phase_a_defaults(db)
@@ -712,17 +737,41 @@ async def lifespan(_app: FastAPI):
         db.close()
 
     async def _cleanup_loop():
+        tick = 0
         while True:
             await asyncio.sleep(60)
+            tick += 1
             s = SessionLocal()
             try:
-                run_access_cleanup_engine(s)
-            except Exception:
-                pass
-            try:
-                run_extra_care_matching_sweep(s)
-            except Exception:
-                pass
+                got_lock = True
+                if s.bind and s.bind.dialect.name == "postgresql":
+                    got_lock = bool(s.execute(text("SELECT pg_try_advisory_lock(998877)")).scalar())
+                if got_lock:
+                    try:
+                        run_access_cleanup_engine(s)
+                    except Exception:
+                        pass
+                    try:
+                        run_extra_care_matching_sweep(s)
+                    except Exception:
+                        pass
+                    try:
+                        expire_unanswered_nurse_visits(s)
+                    except Exception:
+                        pass
+                    if tick % 5 == 0:
+                        try:
+                            reconcile_unpaid_care_case_links(s)
+                        except Exception:
+                            pass
+                    if tick % 60 == 0:
+                        try:
+                            cleanup_expired_care_case_documents(s)
+                        except Exception:
+                            pass
+                    if s.bind and s.bind.dialect.name == "postgresql":
+                        s.execute(text("SELECT pg_advisory_unlock(998877)"))
+                        s.commit()
             finally:
                 s.close()
 
@@ -737,9 +786,10 @@ app = FastAPI(title="VivoQuest Backend", version="0.1.0", lifespan=lifespan)
 app.include_router(service_leads_router)
 app.include_router(care_cases_router)
 
+_cors_list = [o.strip() for o in (settings.cors_origins or "").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_list if _cors_list else ["*"],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -867,16 +917,22 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         )
 
     if user.role.name == "family":
-        has_active_consent = (
+        any_consent = (
             db.query(FamilyConsent)
-            .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+            .filter(FamilyConsent.family_user_id == user.id)
             .first()
         )
-        if not has_active_consent:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Your access was ended by the patient",
+        if any_consent:
+            has_active_consent = (
+                db.query(FamilyConsent)
+                .filter(FamilyConsent.family_user_id == user.id, FamilyConsent.is_active.is_(True))
+                .first()
             )
+            if not has_active_consent:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Your access was ended by the patient",
+                )
 
     db.add(LoginAttempt(email=email_key, success=True))
     db.commit()
@@ -2111,7 +2167,7 @@ def _serialize_visit(db: Session, v: Visit, include_pricing: bool = True, includ
         "id": v.id,
         "patient_id": v.patient_id,
         "visit_number": visit_number,
-        "visit_total": visit_total,
+        "visits_in_plan": visit_total,
         "patient_name": patient_name,
         "plan_id": v.plan_id,
         "nurse_id": v.nurse_id,
@@ -2165,7 +2221,7 @@ def _serialize_visit(db: Session, v: Visit, include_pricing: bool = True, includ
         if rep_row:
             v_num, v_tot = ensure_visit_report_numbering(db, v, rep_row)
             out["visit_number"] = v_num
-            out["visit_total"] = v_tot
+            out["visits_in_plan"] = v_tot
     if include_pricing:
         all_extras = (
             db.query(VisitExtraItem)
@@ -4665,7 +4721,7 @@ def get_visit_report(
         {
             **payload,
             "visit_number": v_num,
-            "visit_total": v_tot,
+            "visits_in_plan": v_tot,
             "version": report.version,
             "edited_at": report.edited_at.isoformat() if report.edited_at else None,
             "edit_reason": report.edit_reason,
@@ -9020,6 +9076,8 @@ def mock_pay_store_order(
     db: Session = Depends(get_db),
 ):
     """Complete payment in dev/test mode when payment_provider != 'razorpay'."""
+    if (settings.env or "development").strip().lower() != "development" or not settings.payment_test_mode:
+        raise HTTPException(status_code=404, detail="Not found")
     order = db.query(StoreOrder).filter(StoreOrder.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
@@ -12295,7 +12353,7 @@ def _serialize_checkin(
     db: Session | None = None,
 ) -> dict:
     advice_msg = (
-        "Your nurse has been notified. If this is an emergency, contact your hospital or local emergency services."
+        "Your nurse has been notified. If this is an emergency, contact your hospital or local emergency services. VivoQuest does not diagnose."
         if row.alert_level == "ADVISE_DOCTOR"
         else None
     )
@@ -13621,7 +13679,7 @@ def get_patient_latest_visit_summary(
             "visit_time": visit.visit_time,
             "nurse_name": payload.get("nurse_name", ""),
             "visit_number": v_num,
-            "visit_total": v_tot,
+            "visits_in_plan": v_tot,
             "previous_visit_date": prev_payload["visit_date"] if prev_payload else None,
         },
         "vitals": vitals_out,
@@ -18460,8 +18518,13 @@ def verify_care_request_razorpay_payment(
     return _serialize_payment(updated)
 
 
+@app.post("/payments/webhook", include_in_schema=False)
+def payment_gateway_webhook_redirect():
+    """Redirect legacy webhook path to the single canonical Razorpay webhook route."""
+    return RedirectResponse(url="/api/payments/webhook/razorpay", status_code=307)
+
+
 @app.post("/api/payments/webhook/razorpay")
-@app.post("/payments/webhook")
 async def payment_gateway_webhook(
     request: Request,
     db: Session = Depends(get_db),
@@ -18579,12 +18642,50 @@ async def payment_gateway_webhook(
 
     if event_status not in ("paid", "failed"):
         return {"ok": True, "ignored": True}
+
+    notes = ((pay_entity or {}).get("notes") or (ord_entity or {}).get("notes") or {}) if (isinstance(pay_entity, dict) or isinstance(ord_entity, dict)) else {}
+    case_num = str(notes.get("case_number") or "") if isinstance(notes, dict) else ""
+    cc_pay = None
+    if order_id:
+        cc_pay = db.query(CareCasePayment).filter(CareCasePayment.gateway_order_id == order_id).first()
+    if not cc_pay and case_num:
+        case_row = db.query(CareCase).filter(CareCase.case_number == case_num).first()
+        if case_row:
+            cc_pay = (
+                db.query(CareCasePayment)
+                .filter(CareCasePayment.care_case_id == case_row.id)
+                .order_by(CareCasePayment.id.desc())
+                .first()
+            )
+    if cc_pay:
+        return handle_care_case_webhook_event(
+                    db,
+                    pay=cc_pay,
+                    event_status=event_status,
+                    payment_id=payment_id,
+                    paid_amount_raw=paid_amount_raw,
+                    fail_reason=fail_reason,
+                    ip_address=request.client.host if request.client else "",
+                )
+
     if not order_id:
         raise HTTPException(status_code=400, detail="order_id is required")
 
     p = db.query(ExtraCarePayment).filter(ExtraCarePayment.gateway_order_id == order_id).first()
     if not p:
         cc_pay = db.query(CareCasePayment).filter(CareCasePayment.gateway_order_id == order_id).first()
+        if not cc_pay:
+            notes = ((pay_entity or {}).get("notes") or (ord_entity or {}).get("notes") or {}) if (isinstance(pay_entity, dict) or isinstance(ord_entity, dict)) else {}
+            case_num = str(notes.get("case_number") or "") if isinstance(notes, dict) else ""
+            if case_num:
+                case_row = db.query(CareCase).filter(CareCase.case_number == case_num).first()
+                if case_row:
+                    cc_pay = (
+                        db.query(CareCasePayment)
+                        .filter(CareCasePayment.care_case_id == case_row.id)
+                        .order_by(CareCasePayment.id.desc())
+                        .first()
+                    )
         if cc_pay:
             return handle_care_case_webhook_event(
                 db,
@@ -21497,7 +21598,6 @@ def admin_discharge_visits_summary(
     db: Session = Depends(get_db),
 ):
     """Discharge-summary visits only (excludes extra-care visits), with IST date tabs, city counts, and 7-day chart."""
-    expire_unanswered_nurse_visits(db)
     now_ist = datetime.now(CLINIC_TZ)
     today_d = now_ist.date()
     tom_d = today_d + timedelta(days=1)
@@ -21607,7 +21707,7 @@ def admin_discharge_visits_summary(
                 "care_case_id": case_by_plan_id[v.plan_id].id if v.plan_id in case_by_plan_id else None,
                 "care_case_number": case_by_plan_id[v.plan_id].case_number if v.plan_id in case_by_plan_id else None,
                 "visit_number": getattr(v, "visit_number", None),
-                "visit_total": getattr(v, "visit_total", None),
+                "visits_in_plan": getattr(v, "visit_total", None),
                 "nurse_id": v.nurse_id,
                 "nurse_short_name": n_short,
                 "visit_date": vd,

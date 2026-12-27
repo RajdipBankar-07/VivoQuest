@@ -24,10 +24,10 @@ def _ensure_role(db, name: str) -> Role:
     return r
 
 
-def _ensure_user(db, email: str, role_name: str, full_name: str) -> User:
+def _ensure_user(db, email: str, role_name: str, full_name: str) -> int:
     u = db.query(User).filter(User.email == email).first()
     if u:
-        return u
+        return u.id
     role = _ensure_role(db, role_name)
     u = User(
         email=email,
@@ -39,7 +39,7 @@ def _ensure_user(db, email: str, role_name: str, full_name: str) -> User:
     db.add(u)
     db.commit()
     db.refresh(u)
-    return u
+    return u.id
 
 
 def test_stage4_paywall_lock_release_isolation_and_otp_activation():
@@ -48,12 +48,12 @@ def test_stage4_paywall_lock_release_isolation_and_otp_activation():
         admin = _ensure_user(db, "s4_admin@test.com", "admin", "S4 Admin")
         nurse = _ensure_user(db, "s4_nurse@test.com", "nurse", "Priya S")
         other_pat_u = _ensure_user(db, "s4_other@test.com", "patient", "Other Pat")
-        if not db.query(Patient).filter(Patient.patient_user_id == other_pat_u.id).first():
+        if not db.query(Patient).filter(Patient.patient_user_id == other_pat_u).first():
             db.add(
                 Patient(
                     care_patient_id="s4-other-pat",
-                    created_by=admin.id,
-                    patient_user_id=other_pat_u.id,
+                    created_by=admin,
+                    patient_user_id=other_pat_u,
                     account_status="active",
                 )
             )
@@ -87,7 +87,7 @@ def test_stage4_paywall_lock_release_isolation_and_otp_activation():
                     visit_total=2,
                     visit_date=d_str,
                     visit_time="10:00 AM",
-                    nurse_id=nurse.id,
+                    nurse_id=nurse,
                     service_city="Mumbai",
                     service_area="Bandra West",
                     status="DRAFT",
@@ -100,8 +100,8 @@ def test_stage4_paywall_lock_release_isolation_and_otp_activation():
         db.close()
 
     client = TestClient(app)
-    admin_hdr = {"Authorization": f"Bearer {create_access_token(admin.id, 'admin')}"}
-    other_hdr = {"Authorization": f"Bearer {create_access_token(other_pat_u.id, 'patient')}"}
+    admin_hdr = {"Authorization": f"Bearer {create_access_token(admin, 'admin')}"}
+    other_hdr = {"Authorization": f"Bearer {create_access_token(other_pat_u, 'patient')}"}
 
     # 1. Save as plan_ready -> creates patient account in pending_payment
     pr = client.post(f"/admin/care-cases/{case_id}/save-plan-ready", headers=admin_hdr)

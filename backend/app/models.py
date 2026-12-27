@@ -1341,6 +1341,9 @@ class CareCase(Base):
     city: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     pincode: Mapped[str] = mapped_column(String(12), default="", nullable=False)
     for_whom: Mapped[str] = mapped_column(String(24), default="self", nullable=False)
+    patient_name: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    patient_phone: Mapped[str] = mapped_column(String(20), default="", nullable=False)
+    patient_email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     consent_agreed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     consent_text_version: Mapped[str] = mapped_column(String(32), default="v1-2026-12", nullable=False)
     consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -1348,6 +1351,7 @@ class CareCase(Base):
     status: Mapped[str] = mapped_column(String(32), default="inquiry", nullable=False, index=True)
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     service_area: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    service_type: Mapped[str] = mapped_column(String(24), default="nursing", nullable=False)
     doctor_hospital: Mapped[str] = mapped_column(Text, default="", nullable=False)
     first_36_hours: Mapped[str] = mapped_column(Text, default="", nullable=False)
     daily_routine: Mapped[str] = mapped_column(Text, default="", nullable=False)
@@ -1356,6 +1360,7 @@ class CareCase(Base):
     calculated_total_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     final_total_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     price_override_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    rate_frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     plan_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     patient_id: Mapped[int | None] = mapped_column(ForeignKey("patients.id"), nullable=True, index=True)
     care_plan_id: Mapped[int | None] = mapped_column(ForeignKey("care_plans.id"), nullable=True, index=True)
@@ -1473,5 +1478,21 @@ class CareCasePayment(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     care_case: Mapped["CareCase"] = relationship()
+
+
+class VisitRateCard(Base):
+    """Per-visit rate card by city and service_type with effective start date (paise)."""
+
+    __tablename__ = "visit_rate_cards"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    city: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    service_type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)  # nursing | non_nursing
+    per_visit_rate_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 

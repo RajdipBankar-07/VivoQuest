@@ -45,11 +45,11 @@ def test_hba1c_and_pain_score_two_visits_and_pdf():
     from app.models import CarePlan, Patient, User, Visit
 
     client = TestClient(app)
-    from tests.test_phase23_trends_ranges import _auth_header, _make_completed_visit_with_report
+    from tests.helpers import _auth_header, _make_completed_visit_with_report
 
-    doc_h = _auth_header(client, "doctor@vivoquest.com", "doctor123")
-    nurse_h = _auth_header(client, "nurse@vivoquest.com", "nurse123")
-    pat_h = _auth_header(client, "patient@vivoquest.com", "patient123")
+    doc_h = _auth_header(client, "doctor@vivoquest.com", "Doctor123!")
+    nurse_h = _auth_header(client, "nurse@vivoquest.com", "Nurse123!")
+    pat_h = _auth_header(client, "patient@vivoquest.com", "Patient123!")
 
     db = SessionLocal()
     try:
@@ -73,6 +73,7 @@ def test_hba1c_and_pain_score_two_visits_and_pdf():
         ]
         plan.plan_json = json.dumps(pdata)
         db.commit()
+        pat_id = pat.id
     finally:
         db.close()
 
@@ -82,7 +83,7 @@ def test_hba1c_and_pain_score_two_visits_and_pdf():
         client,
         doc_h,
         nurse_h,
-        pat.id,
+        pat_id,
         visit_date="2026-12-01",
         answers={"bp_systolic": 115, "bp_diastolic": 75, "pulse": 72, "spo2": 98, "temperature": 98.2, "weight": 70, "hba1c": 5.4, "pain_score": 3},
     )
@@ -90,7 +91,7 @@ def test_hba1c_and_pain_score_two_visits_and_pdf():
         client,
         doc_h,
         nurse_h,
-        pat.id,
+        pat_id,
         visit_date="2026-12-06",
         answers={"bp_systolic": 118, "bp_diastolic": 76, "pulse": 74, "spo2": 97, "temperature": 98.4, "weight": 70, "hba1c": 6.8, "pain_score": 6},
     )

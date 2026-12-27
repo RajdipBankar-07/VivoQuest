@@ -55,9 +55,16 @@ class Settings(BaseSettings):
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_username: str = ""
+    smtp_user: str = ""
     smtp_password: str = ""
     smtp_from_email: str = "no-reply@vivoquest.com"
+    smtp_from_name: str = "VivoQuest Care"
     smtp_use_tls: bool = True
+    whatsapp_mode: str = "manual"
+    public_web_url: str = "http://localhost:3000"
+    cors_origins: str = ""
+    care_case_doc_retention_days: int = 365
+    service_lead_retention_days: int = 180
 
 
 settings = Settings()

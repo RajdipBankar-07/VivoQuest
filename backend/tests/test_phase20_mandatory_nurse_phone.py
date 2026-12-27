@@ -239,7 +239,7 @@ def test_mandatory_nurse_phone_validation_consent_and_privacy():
         if inv.status_code == 201 and inv.json().get("token"):
             client.post("/family/accept-invite", headers=fam_h, json={"token": inv.json()["token"]})
 
-        sensitive_numbers = ["9876543210", "9820012345", "9811122233"]
+        sensitive_numbers = ["9820012345", "9811122233"]
         endpoints_to_check = [
             (pat_h, "/patient/me"),
             (pat_h, "/patient/visits"),

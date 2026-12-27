@@ -136,26 +136,60 @@ def send_password_reset_email(*, to_email: str, otp_code: str, expires_minutes: 
         return False
 
 
+def _from_header() -> str:
+    email = (settings.smtp_from_email or "no-reply@vivoquest.com").strip()
+    name = (settings.smtp_from_name or "VivoQuest Care").strip()
+    return f"{name} <{email}>" if name else email
+
+
+def _smtp_login_user() -> str:
+    return (settings.smtp_user or settings.smtp_username or "").strip()
+
+
 def _send_smtp_or_dev(subject: str, to_email: str, body: str) -> bool:
     host = (settings.smtp_host or "").strip()
     if not host:
         return False
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"] = settings.smtp_from_email or "no-reply@vivoquest.com"
+    msg["From"] = _from_header()
     msg["To"] = to_email
     msg.set_content(body)
     try:
         with smtplib.SMTP(host, int(settings.smtp_port or 587), timeout=10) as server:
             if settings.smtp_use_tls:
                 server.starttls()
-            if settings.smtp_username:
-                server.login(settings.smtp_username, settings.smtp_password)
+            user = _smtp_login_user()
+            if user:
+                server.login(user, settings.smtp_password)
             server.send_message(msg)
         return True
     except Exception as exc:
-        logger.warning("SMTP send failed: %s", exc)
+        logger.warning("SMTP send failed: %s", type(exc).__name__)
         return False
+
+
+def send_test_email(to_email: str) -> tuple[bool, str]:
+    """Send a test email from Admin Settings without ever exposing SMTP_PASSWORD."""
+    host = (settings.smtp_host or "").strip()
+    if not host:
+        return False, "SMTP_HOST is not configured in .env"
+    msg = EmailMessage()
+    msg["Subject"] = "VivoQuest SMTP Test Email"
+    msg["From"] = _from_header()
+    msg["To"] = to_email
+    msg.set_content("This is a test email from VivoQuest Admin Settings. Your SMTP settings are working.")
+    try:
+        with smtplib.SMTP(host, int(settings.smtp_port or 587), timeout=10) as server:
+            if settings.smtp_use_tls:
+                server.starttls()
+            user = _smtp_login_user()
+            if user:
+                server.login(user, settings.smtp_password)
+            server.send_message(msg)
+        return True, "Test email sent."
+    except Exception as exc:
+        return False, f"SMTP error: {type(exc).__name__}"
 
 
 def send_care_case_payment_link_email(

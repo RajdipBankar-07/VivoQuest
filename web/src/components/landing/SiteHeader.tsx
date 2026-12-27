@@ -253,14 +253,6 @@ export function SiteHeader() {
             <span>{isMr ? "इमर्जन्सी:" : "Emergency:"} {SITE_CONFIG.EMERGENCY_PHONE}</span>
           </a>
 
-          <a
-            href={`tel:${SITE_CONFIG.HELP_PHONE}`}
-            className="flex items-center gap-1.5 font-medium text-[#17143A] hover:text-[#5B2FD6]"
-          >
-            <Phone className="h-4 w-4 text-[#4A4766]" />
-            <span>{SITE_CONFIG.HELP_PHONE}</span>
-          </a>
-
           <div className="relative">
             <button
               type="button"

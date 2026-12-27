@@ -380,14 +380,14 @@ export default function AdminOverviewPage() {
               <h2 id="needs-action-heading" className="mb-3 text-sm font-extrabold text-[#17143A]">
                 Needs your action today
               </h2>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 xl:grid-cols-6">
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                 {actionCards.map((c) => {
                   const isZero = c.count === 0;
                   return (
                     <Link
                       key={c.label}
                       href={c.href}
-                      className={`rounded-[20px] border p-4 transition-all ${
+                      className={`flex flex-col justify-between rounded-2xl border px-3.5 py-2.5 transition-all ${
                         reduceMotion ? "" : "hover:-translate-y-0.5 hover:shadow-md"
                       } ${
                         isZero
@@ -396,14 +396,16 @@ export default function AdminOverviewPage() {
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold">{c.label}</span>
-                        <span className={`h-2 w-2 rounded-full ${isZero ? "bg-[#18845B]" : "bg-[#D97706]"}`} />
+                        <span className="truncate text-xs font-bold">{c.label}</span>
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${isZero ? "bg-[#18845B]" : "bg-[#D97706]"}`} />
                       </div>
-                      <div className="mt-2 text-2xl font-extrabold text-[#17143A]">
-                        <AnimatedNumber value={c.count} reduceMotion={reduceMotion} />
-                      </div>
-                      <div className="mt-1 text-[11px] font-semibold">
-                        {isZero ? "Clear" : "Needs review"}
+                      <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                        <div className="text-xl font-extrabold leading-none text-[#17143A]">
+                          <AnimatedNumber value={c.count} reduceMotion={reduceMotion} />
+                        </div>
+                        <span className="text-[11px] font-semibold">
+                          {isZero ? "Clear" : "Needs review"}
+                        </span>
                       </div>
                     </Link>
                   );

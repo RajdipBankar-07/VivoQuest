@@ -240,8 +240,10 @@ def _staff_serves_patient_location(
     if pat_loc and profile.home_lat is not None and profile.home_lng is not None:
         dist_km = _haversine_km(pat_loc.home_lat, pat_loc.home_lng, profile.home_lat, profile.home_lng)
 
+    pat_label = pat_loc.label if (pat_loc and isinstance(pat_loc.label, str)) else ""
+    pat_addr_str = pat_address if isinstance(pat_address, str) else ""
     pat_text = " ".join(
-        t for t in [(pat_loc.label if pat_loc else ""), pat_address or ""] if t
+        t for t in [pat_label, pat_addr_str] if t
     ).lower()
 
     # Check Admin-configured service areas if patient has text location
@@ -262,7 +264,8 @@ def _staff_serves_patient_location(
         return dist_km <= 35.0
     if pat_loc and profile.home_lat is not None and profile.home_lng is not None:
         return dist_km <= 35.0
-    return True
+    # Unknown or empty patient location/address must not make nurses from other cities eligible
+    return False
 
 
 def select_eligible_candidates(db: Session, cr: CareRequest) -> list[tuple[User, NurseProfile]]:

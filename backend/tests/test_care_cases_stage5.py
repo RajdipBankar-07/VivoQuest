@@ -30,10 +30,10 @@ def _ensure_role(db, name: str) -> Role:
     return r
 
 
-def _ensure_user(db, email: str, role_name: str, full_name: str) -> User:
+def _ensure_user(db, email: str, role_name: str, full_name: str) -> int:
     u = db.query(User).filter(User.email == email).first()
     if u:
-        return u
+        return u.id
     role = _ensure_role(db, role_name)
     u = User(
         email=email,
@@ -45,7 +45,7 @@ def _ensure_user(db, email: str, role_name: str, full_name: str) -> User:
     db.add(u)
     db.commit()
     db.refresh(u)
-    return u
+    return u.id
 
 
 def test_stage5_nurse_timeout_reschedule_visits_summary_and_overview():
@@ -53,8 +53,8 @@ def test_stage5_nurse_timeout_reschedule_visits_summary_and_overview():
     try:
         admin = _ensure_user(db, "s5_admin@test.com", "admin", "S5 Admin")
         nurse = _ensure_user(db, "s5_nurse@test.com", "nurse", "Priya S")
-        if not db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse.id).first():
-            db.add(NurseProfile(nurse_id=nurse.id, city="Mumbai", service_zones=["Andheri West"], is_active=True))
+        if not db.query(NurseProfile).filter(NurseProfile.nurse_id == nurse).first():
+            db.add(NurseProfile(nurse_id=nurse, city="Mumbai", service_zones=["Andheri West"], is_active=True))
 
         today_ist = datetime.now(CLINIC_TZ).date()
         tom_ist = today_ist + timedelta(days=1)
@@ -86,7 +86,7 @@ def test_stage5_nurse_timeout_reschedule_visits_summary_and_overview():
                     visit_total=3,
                     visit_date=d_obj.isoformat(),
                     visit_time="10:00 AM",
-                    nurse_id=nurse.id,
+                    nurse_id=nurse,
                     service_city="Mumbai",
                     service_area="Andheri West",
                     status="DRAFT",
@@ -136,11 +136,11 @@ def test_stage5_nurse_timeout_reschedule_visits_summary_and_overview():
         db.close()
 
     client = TestClient(app)
-    admin_hdr = {"Authorization": f"Bearer {create_access_token(admin.id, 'admin')}"}
-    nurse_hdr = {"Authorization": f"Bearer {create_access_token(nurse.id, 'nurse')}"}
+    admin_hdr = {"Authorization": f"Bearer {create_access_token(admin, 'admin')}"}
+    nurse_hdr = {"Authorization": f"Bearer {create_access_token(nurse, 'nurse')}"}
 
     # 1. Overview counts: cases_waiting_confirmation >= 2, payment_links_expiring_soon >= 1
-    ov = client.get("/admin/overview", headers=admin_hdr)
+    ov = client.get("/admin/analytics/overview", headers=admin_hdr)
     assert ov.status_code == 200
     na = ov.json()["needs_action"]
     assert na["cases_waiting_confirmation"] >= 2
@@ -163,7 +163,7 @@ def test_stage5_nurse_timeout_reschedule_visits_summary_and_overview():
     assert len(today_items) == 1
     assert today_items[0]["care_case_number"] == "VQ-CC-9950"
     assert today_items[0]["visit_number"] == 1
-    assert today_items[0]["visit_total"] == 3
+    assert today_items[0]["visits_in_plan"] == 3
 
     # 4. Nurse accepts first visit, patient accepts all visits, then patient reschedules visit 2
     v1_id = today_items[0]["id"]
@@ -187,7 +187,7 @@ def test_stage5_nurse_timeout_reschedule_visits_summary_and_overview():
     # Patient proposes reschedule on visit 2
     resc = client.post(
         f"/visits/{v2_id}/propose-time",
-        json={"visit_date": (tom_ist + timedelta(days=1)).isoformat(), "visit_time": "11:30 AM", "change_reason": "Doctor appointment"},
+        json={"visit_date": (tom_ist + timedelta(days=1)).isoformat(), "visit_time": "11:30 AM", "reason": "Doctor appointment"},
         headers=pat_hdr,
     )
     assert resc.status_code == 200

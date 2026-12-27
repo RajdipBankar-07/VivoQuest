@@ -35,8 +35,21 @@ from app.email_service import (
     send_care_case_payment_link_email,
     send_care_case_receipt_email,
     send_password_reset_email,
+    send_test_email,
 )
 from app.payment_gateway import get_payment_gateway, is_payment_test_mode
+from app.pdf_util import generate_care_case_receipt_pdf_bytes
+from app.whatsapp_templates import (
+    app_link_message,
+    build_public_web_url,
+    build_wa_me_url,
+    extract_first_name,
+    is_local_public_web_url,
+    is_manual_whatsapp,
+    payment_confirmation_message,
+    payment_link_message,
+    reminder_message,
+)
 from app.models import (
     CareCase,
     CareCaseDocument,
@@ -44,7 +57,7 @@ from app.models import (
     CareCasePayment,
     CareCasePlanVersion,
     CarePlan,
-    ExtraCareRateCard,
+    FamilyConsent,
     Notification,
     NurseProfile,
     PasswordResetOTP,
@@ -55,6 +68,7 @@ from app.models import (
     Role,
     User,
     Visit,
+    VisitRateCard,
 )
 from app.push_service import send_push_to_user
 from app.sms_provider import get_sms_provider
@@ -207,7 +221,10 @@ def create_care_case_doc_token(case_id: int, doc_id: int, user_id: int, ttl_seco
 
 def verify_care_case_doc_token(token: str, case_id: int, doc_id: int) -> int | None:
     try:
-        decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
+        raw_bytes = base64.urlsafe_b64decode(token.encode("ascii"))
+        if base64.urlsafe_b64encode(raw_bytes).decode("ascii") != token:
+            return None
+        decoded = raw_bytes.decode("utf-8")
         prefix, c_s, d_s, u_s, exp_s, sig = decoded.split(":", 5)
         if prefix != "cc" or int(c_s) != case_id or int(d_s) != doc_id or int(exp_s) < int(time.time()):
             return None
@@ -273,7 +290,7 @@ def _serialize_case_detail(c: CareCase, actor_user_id: int, db: Session | None =
         {
             "id": dv.id,
             "visit_number": dv.visit_number,
-            "visit_total": dv.visit_total,
+            "visits_in_plan": dv.visit_total,
             "visit_date": dv.visit_date,
             "visit_time": dv.visit_time,
             "nurse_id": dv.nurse_id,
@@ -319,12 +336,28 @@ def _serialize_case_detail(c: CareCase, actor_user_id: int, db: Session | None =
                 db.commit()
             secs_left = max(0, (exp_utc - now_utc).total_seconds())
             days_left = int((secs_left + 86399) // 86400) if latest_pay.status == "active" and secs_left > 0 else 0
-            pay_url = f"/pay/{latest_pay.link_token}"
+            pay_url = build_public_web_url(f"/pay/{latest_pay.link_token}")
             rupees_str = f"{latest_pay.amount_paise / 100:,.2f}".rstrip("0").rstrip(".")
-            first_name = (c.full_name or "").strip().split(" ")[0] or "there"
-            wa_text = (
-                f"Hello {first_name}, your VivoQuest care schedule ({len(c.draft_visits)} visits) is ready. "
-                f"Total: Rs {rupees_str}. This link works for 3 days: {pay_url}"
+            payer_first = extract_first_name(c.full_name)
+            patient_first = extract_first_name(getattr(c, "patient_name", None) or c.full_name)
+            payer_phone = c.phone
+            wa_text = payment_link_message(
+                first_name=payer_first,
+                patient_first_name=patient_first,
+                visit_count=len(c.draft_visits),
+                amount_rupees=rupees_str,
+                payment_url=pay_url,
+            )
+            conf_wa_text = (
+                payment_confirmation_message(
+                    first_name=payer_first,
+                    case_number=c.case_number,
+                    amount_rupees=rupees_str,
+                    receipt_number=latest_pay.receipt_number or "",
+                    receipt_url=f"/public/pay/{latest_pay.link_token}/receipt.pdf",
+                )
+                if latest_pay.status == "paid"
+                else ""
             )
             payment_info = {
                 "id": latest_pay.id,
@@ -336,12 +369,23 @@ def _serialize_case_detail(c: CareCase, actor_user_id: int, db: Session | None =
                 "days_left": days_left,
                 "paid_at": _to_ist_iso(latest_pay.paid_at),
                 "receipt_number": latest_pay.receipt_number,
+                "receipt_pdf_url": f"/public/pay/{latest_pay.link_token}/receipt.pdf" if latest_pay.status == "paid" else None,
                 "failure_reason": latest_pay.failure_reason,
                 "refund_amount_paise": latest_pay.refund_amount_paise,
                 "refund_reason": latest_pay.refund_reason,
                 "refunded_at": _to_ist_iso(latest_pay.refunded_at),
                 "whatsapp_text": wa_text,
-                "whatsapp_url": f"https://wa.me/91{c.phone}?text={wa_text.replace(' ', '%20')}",
+                "whatsapp_url": build_wa_me_url(payer_phone, wa_text),
+                "payment_confirmation_whatsapp_text": conf_wa_text,
+                "payment_confirmation_whatsapp_url": build_wa_me_url(payer_phone, conf_wa_text) if conf_wa_text else "",
+                "whatsapp_mode": "manual" if is_manual_whatsapp() else "auto",
+                "is_local_public_url": is_local_public_web_url(),
+                "provider": getattr(latest_pay, "provider", "mock"),
+                "gateway_status": "created" if latest_pay.status == "active" else latest_pay.status,
+                "gateway_short_url": getattr(latest_pay, "gateway_short_url", "") or "",
+                "gateway_order_id": getattr(latest_pay, "gateway_order_id", "") or "",
+                "gateway_payment_id": getattr(latest_pay, "gateway_payment_id", "") or "",
+                "is_test_mode": is_payment_test_mode(),
                 "smtp_configured": bool((settings.smtp_host or "").strip()),
             }
 
@@ -360,12 +404,11 @@ def _serialize_case_detail(c: CareCase, actor_user_id: int, db: Session | None =
             > 0
         )
 
-    app_url = (settings.app_download_url or "https://vivoquest.com/get-app").strip()
-    first_name = (c.full_name or "").strip().split(" ")[0] or "there"
-    app_wa_text = (
-        f"Hello {first_name}, your VivoQuest care plan is confirmed. "
-        f"Install the app here: {app_url} and sign in with your phone or email using OTP."
-    )
+    app_url = build_public_web_url(settings.app_download_url or "/get-app")
+    patient_first = extract_first_name(getattr(c, "patient_name", None) or c.full_name)
+    wa_phone = getattr(c, "patient_phone", None) or c.phone
+    app_wa_text = app_link_message(first_name=patient_first, app_url=app_url)
+    rem_wa_text = reminder_message(first_name=patient_first, case_number=c.case_number)
 
     return {
         "id": c.id,
@@ -376,8 +419,12 @@ def _serialize_case_detail(c: CareCase, actor_user_id: int, db: Session | None =
         "address": c.address,
         "city": c.city,
         "service_area": c.service_area,
+        "service_type": getattr(c, "service_type", "nursing"),
         "pincode": c.pincode,
         "for_whom": c.for_whom,
+        "patient_name": getattr(c, "patient_name", ""),
+        "patient_phone": getattr(c, "patient_phone", ""),
+        "patient_email": getattr(c, "patient_email", ""),
         "consent_agreed": c.consent_agreed,
         "consent_text_version": c.consent_text_version,
         "consent_at": _to_ist_iso(c.consent_at),
@@ -395,13 +442,19 @@ def _serialize_case_detail(c: CareCase, actor_user_id: int, db: Session | None =
         "calculated_total_paise": c.calculated_total_paise,
         "final_total_paise": c.final_total_paise,
         "price_override_reason": c.price_override_reason,
+        "rate_missing": bool(c.rate_per_visit_paise <= 0 and not c.price_override_reason),
+        "rate_frozen_at": _to_ist_iso(getattr(c, "rate_frozen_at", None)),
         "payment": payment_info,
         "patient_id": c.patient_id,
         "care_plan_id": c.care_plan_id,
         "checklist": checklist,
         "app_download_url": app_url,
         "app_link_whatsapp_text": app_wa_text,
-        "app_link_whatsapp_url": f"https://wa.me/91{c.phone}?text={app_wa_text.replace(' ', '%20')}",
+        "app_link_whatsapp_url": build_wa_me_url(wa_phone, app_wa_text),
+        "reminder_whatsapp_text": rem_wa_text,
+        "reminder_whatsapp_url": build_wa_me_url(wa_phone, rem_wa_text),
+        "is_local_public_url": is_local_public_web_url(),
+        "whatsapp_mode": "manual" if is_manual_whatsapp() else "auto",
         "retention_days": c.retention_days,
         "documents": docs,
         "created_at": _to_ist_iso(c.created_at),
@@ -419,6 +472,7 @@ async def create_public_care_case(
     city: str = Form(...),
     pincode: str = Form(""),
     for_whom: str = Form("self"),
+    patient_name: str = Form(""),
     consent_agreed: bool = Form(...),
     source_page: str = Form("/upload-prescription"),
     website_hp: str = Form(""),
@@ -426,6 +480,12 @@ async def create_public_care_case(
     db: Session = Depends(get_db),
 ):
     """Public prescription / discharge summary intake endpoint."""
+    if (settings.env or "development").strip().lower() == "production" and _legal_placeholders_present():
+        raise HTTPException(
+            status_code=503,
+            detail="Service intake is temporarily unavailable until legal notices are finalized.",
+        )
+
     # Honeypot check (bots fill hidden fields)
     if (website_hp or "").strip():
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid submission.")
@@ -521,6 +581,7 @@ async def create_public_care_case(
         city=city_clean,
         pincode=pincode_clean,
         for_whom=for_whom_clean,
+        patient_name=(patient_name or "").strip()[:160],
         consent_agreed=True,
         consent_text_version=CONSENT_TEXT_VERSION,
         consent_at=now,
@@ -681,7 +742,7 @@ def admin_list_care_cases(
 
 @router.get("/admin/care-cases/nurses")
 def admin_list_care_case_nurses(
-    actor: User = Depends(require_roles("admin")),
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
     db: Session = Depends(get_db),
 ):
     """List active nurses with city and service zones for CareCase visit scheduling."""
@@ -768,27 +829,32 @@ def _require_editable_case(case: CareCase | None) -> CareCase:
     return case
 
 
-def _get_nursing_rate_paise(db: Session, visit_time: str = "10:00 AM") -> int:
-    now = datetime.now(timezone.utc)
-    rc = (
-        db.query(ExtraCareRateCard)
+def _get_visit_rate_paise_for_case(
+    db: Session,
+    *,
+    city: str,
+    service_type: str = "nursing",
+    visit_time: str = "10:00 AM",
+    as_of: datetime | None = None,
+) -> int:
+    """Use ONLY VisitRateCard (by city and service_type) active on the plan creation date."""
+    _ = visit_time
+    ref_time = as_of or datetime.now(timezone.utc)
+    if ref_time.tzinfo is None:
+        ref_time = ref_time.replace(tzinfo=timezone.utc)
+
+    vrc = (
+        db.query(VisitRateCard)
         .filter(
-            ExtraCareRateCard.staff_type == "nursing",
-            ExtraCareRateCard.is_active.is_(True),
-            ExtraCareRateCard.effective_from <= now,
+            VisitRateCard.city == city,
+            VisitRateCard.service_type == service_type,
+            VisitRateCard.is_active.is_(True),
+            VisitRateCard.effective_from <= ref_time,
         )
-        .order_by(ExtraCareRateCard.effective_from.desc(), ExtraCareRateCard.id.desc())
+        .order_by(VisitRateCard.effective_from.desc(), VisitRateCard.id.desc())
         .first()
     )
-    if not rc:
-        return 80000  # fallback ₹800 if no rate card seeded
-    try:
-        dt_ist = parse_visit_start_ist("2026-01-01", visit_time)
-        hr = dt_ist.hour
-        is_night = hr >= rc.night_start_hour or hr < rc.night_end_hour
-        return int(rc.night_hourly_rate_paise if is_night else rc.day_hourly_rate_paise)
-    except Exception:
-        return int(rc.day_hourly_rate_paise)
+    return int(vrc.per_visit_rate_paise) if vrc else 0
 
 
 def _validate_area_for_city(city: str, area: str) -> str:
@@ -884,6 +950,10 @@ class CareCasePlanSave(BaseModel):
     daily_routine: str = Field("", max_length=4000)
     nutrition: str = Field("", max_length=4000)
     service_area: str = Field("", max_length=64)
+    service_type: str = Field("nursing", pattern="^(nursing|non_nursing)$")
+    patient_name: str = Field("", max_length=160)
+    patient_phone: str = Field("", max_length=20)
+    patient_email: str = Field("", max_length=255)
 
 
 @router.post("/admin/care-cases/{case_id}/plan")
@@ -891,12 +961,19 @@ def admin_save_care_case_plan(
     case_id: int,
     body: CareCasePlanSave,
     request: Request,
-    actor: User = Depends(require_roles("admin")),
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
     db: Session = Depends(get_db),
 ):
     """Save manual care plan fields from document and record a version history snapshot."""
     case = _require_editable_case(db.query(CareCase).filter(CareCase.id == case_id).first())
     area_clean = _validate_area_for_city(case.city, body.service_area) if body.service_area else case.service_area
+
+    if body.patient_name.strip():
+        case.patient_name = body.patient_name.strip()
+    if body.patient_phone.strip():
+        case.patient_phone = _normalize_indian_phone(body.patient_phone)
+    if body.patient_email.strip():
+        case.patient_email = _validate_email(body.patient_email)
 
     next_ver = int(case.plan_version or 0) + 1
     case.doctor_hospital = (body.doctor_hospital or "").strip()
@@ -904,6 +981,7 @@ def admin_save_care_case_plan(
     case.daily_routine = (body.daily_routine or "").strip()
     case.nutrition = (body.nutrition or "").strip()
     case.service_area = area_clean
+    case.service_type = body.service_type
     case.plan_version = next_ver
     case.updated_at = datetime.now(timezone.utc)
 
@@ -947,7 +1025,7 @@ def admin_generate_care_case_visits_pattern(
     case_id: int,
     body: DraftVisitPatternRequest,
     request: Request,
-    actor: User = Depends(require_roles("admin")),
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
     db: Session = Depends(get_db),
 ):
     """Generate N DRAFT visits from a pattern, checking past dates, city/area, and nurse clashes atomically."""
@@ -998,7 +1076,13 @@ def admin_generate_care_case_visits_pattern(
             )
         )
 
-    rate_paise = _get_nursing_rate_paise(db, body.visit_time)
+    rate_paise = _get_visit_rate_paise_for_case(
+        db,
+        city=case.city,
+        service_type=getattr(case, "service_type", "nursing"),
+        visit_time=body.visit_time,
+        as_of=case.created_at,
+    )
     calc_total = total_n * rate_paise
     case.service_area = area_clean
     case.rate_per_visit_paise = rate_paise
@@ -1037,7 +1121,7 @@ def admin_save_care_case_visits(
     case_id: int,
     body: DraftVisitsBatchSave,
     request: Request,
-    actor: User = Depends(require_roles("admin")),
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
     db: Session = Depends(get_db),
 ):
     """Save edited DRAFT visit rows in one atomic transaction with clash & past-date checks."""
@@ -1078,7 +1162,13 @@ def admin_save_care_case_visits(
             )
         )
 
-    rate_paise = _get_nursing_rate_paise(db, body.visits[0].visit_time)
+    rate_paise = _get_visit_rate_paise_for_case(
+        db,
+        city=case.city,
+        service_type=getattr(case, "service_type", "nursing"),
+        visit_time=body.visits[0].visit_time,
+        as_of=case.created_at,
+    )
     calc_total = total_n * rate_paise
     case.service_area = area_clean
     case.rate_per_visit_paise = rate_paise
@@ -1111,7 +1201,7 @@ def admin_override_care_case_price(
     case_id: int,
     body: CareCasePriceOverride,
     request: Request,
-    actor: User = Depends(require_roles("admin")),
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
     db: Session = Depends(get_db),
 ):
     """Allow admin to override calculated price (in paise) with a mandatory audit-logged reason."""
@@ -1135,16 +1225,19 @@ def admin_override_care_case_price(
 
 
 def _ensure_patient_and_user_for_case(db: Session, case: CareCase, actor_id: int) -> tuple[User, Patient]:
-    """Reuse existing patient/user by email or phone, or create in pending_payment state (no default password)."""
-    if case.patient_id:
-        pat = db.query(Patient).filter(Patient.id == case.patient_id).first()
-        if pat and pat.patient_user_id:
-            usr = db.query(User).filter(User.id == pat.patient_user_id).first()
-            if usr:
-                return usr, pat
+    """Create or reuse Patient & User for the PATIENT (never the sender when for_whom=='family').
+    When for_whom=='family', also link the sender as a FamilyConsent member.
+    """
+    is_family = (case.for_whom or "self").lower() == "family"
+    pat_name = (case.patient_name or "").strip() if is_family else case.full_name
+    pat_phone = (case.patient_phone or "").strip() if is_family else (case.phone or "").strip()
+    pat_email = (case.patient_email or "").strip().lower() if is_family else (case.email or "").strip().lower()
 
-    email_norm = (case.email or "").strip().lower()
-    phone_norm = (case.phone or "").strip()
+    if not pat_name:
+        pat_name = case.full_name
+    if not pat_email:
+        # Placeholder email when only patient phone is known
+        pat_email = f"patient-{case.id}-{secrets.token_hex(3)}@pending.vivoquest.local"
 
     pat_role = db.query(Role).filter(Role.name == "patient").first()
     if not pat_role:
@@ -1152,21 +1245,31 @@ def _ensure_patient_and_user_for_case(db: Session, case: CareCase, actor_id: int
         db.add(pat_role)
         db.flush()
 
-    usr = db.query(User).filter(or_(User.email == email_norm, User.phone == phone_norm)).first()
+    usr = None
+    pat = db.query(Patient).filter(Patient.id == case.patient_id).first() if case.patient_id else None
+    if pat and pat.patient_user_id:
+        usr = db.query(User).filter(User.id == pat.patient_user_id).first()
+
     if not usr:
-        # Unusable password hash: patient sets their own password via OTP on first sign-in
+        filters = [User.email == pat_email]
+        if pat_phone:
+            filters.append(User.phone == pat_phone)
+        usr = db.query(User).filter(or_(*filters)).first()
+
+    if not usr:
         usr = User(
-            email=email_norm,
-            full_name=case.full_name,
+            email=pat_email,
+            full_name=pat_name,
             password_hash="!" + secrets.token_hex(24),
             role_id=pat_role.id,
             is_active=True,
-            phone=phone_norm,
+            phone=pat_phone or None,
         )
         db.add(usr)
         db.flush()
 
-    pat = db.query(Patient).filter(Patient.patient_user_id == usr.id).first()
+    if not pat:
+        pat = db.query(Patient).filter(Patient.patient_user_id == usr.id).first()
     if not pat:
         pat = Patient(
             care_patient_id=f"vq-cc-pat-{case.id}-{secrets.token_hex(4)}",
@@ -1181,6 +1284,47 @@ def _ensure_patient_and_user_for_case(db: Session, case: CareCase, actor_id: int
         db.flush()
 
     case.patient_id = pat.id
+
+    # Link sender as a FamilyConsent member when submitted for a family member
+    if is_family:
+        sender_email = (case.email or "").strip().lower()
+        sender_phone = (case.phone or "").strip()
+        fam_role = db.query(Role).filter(Role.name == "family").first()
+        if not fam_role:
+            fam_role = Role(name="family", description="Family")
+            db.add(fam_role)
+            db.flush()
+        sender_usr = db.query(User).filter(or_(User.email == sender_email, User.phone == sender_phone)).first()
+        if not sender_usr:
+            sender_usr = User(
+                email=sender_email,
+                full_name=case.full_name,
+                password_hash="!" + secrets.token_hex(24),
+                role_id=fam_role.id,
+                is_active=True,
+                phone=sender_phone or None,
+            )
+            db.add(sender_usr)
+            db.flush()
+        existing_fc = (
+            db.query(FamilyConsent)
+            .filter(FamilyConsent.patient_id == pat.id, FamilyConsent.family_user_id == sender_usr.id)
+            .first()
+        )
+        if not existing_fc:
+            db.add(
+                FamilyConsent(
+                    patient_id=pat.id,
+                    family_user_id=sender_usr.id,
+                    relation="Family",
+                    can_view_visits=True,
+                    can_view_charges=True,
+                    can_view_plan=True,
+                    can_tick_reminders=True,
+                    granted_by_user_id=actor_id,
+                )
+            )
+
     return usr, pat
 
 
@@ -1188,11 +1332,19 @@ def _ensure_patient_and_user_for_case(db: Session, case: CareCase, actor_id: int
 def admin_mark_care_case_plan_ready(
     case_id: int,
     request: Request,
-    actor: User = Depends(require_roles("admin")),
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
     db: Session = Depends(get_db),
 ):
     """Mark CareCase as plan_ready once plan & draft visits exist, creating patient account in pending_payment."""
     case = _require_editable_case(db.query(CareCase).filter(CareCase.id == case_id).first())
+    if (case.for_whom or "self").lower() == "family":
+        if not (case.patient_name or "").strip() or (
+            not (case.patient_phone or "").strip() and not (case.patient_email or "").strip()
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="For family member requests, patient's name and patient's own mobile or email are required.",
+            )
     if not case.draft_visits:
         raise HTTPException(status_code=422, detail="Create at least one draft visit before marking plan ready.")
     _ensure_patient_and_user_for_case(db, case, actor.id)
@@ -1216,7 +1368,7 @@ def admin_mark_care_case_plan_ready(
 def admin_cancel_care_case_link(
     case_id: int,
     request: Request,
-    actor: User = Depends(require_roles("admin")),
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
     db: Session = Depends(get_db),
 ):
     """Cancel an active payment link (link_sent -> plan_ready) so the admin can edit the plan."""
@@ -1261,7 +1413,7 @@ def admin_send_care_case_payment_link(
     case_id: int,
     request: Request,
     body: SendPaymentLinkRequest | None = None,
-    actor: User = Depends(require_roles("admin")),
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
     db: Session = Depends(get_db),
 ):
     """Create a 3-day tokenized payment link for a CareCase and optionally email it."""
@@ -1275,8 +1427,12 @@ def admin_send_care_case_payment_link(
             status_code=409,
             detail=f"Cannot send payment link when case is '{case.status}'.",
         )
-    if not case.draft_visits or case.final_total_paise <= 0:
-        raise HTTPException(status_code=422, detail="Save draft visits and a valid total before sending a payment link.")
+    if not case.draft_visits:
+        raise HTTPException(status_code=422, detail="Save draft visits before sending a payment link.")
+    if case.rate_per_visit_paise <= 0 and not case.price_override_reason:
+        raise HTTPException(status_code=422, detail="Set the rate first")
+    if case.final_total_paise <= 0:
+        raise HTTPException(status_code=422, detail="Save a valid total before sending a payment link.")
 
     now = datetime.now(timezone.utc)
     gw = get_payment_gateway()
@@ -1292,19 +1448,30 @@ def admin_send_care_case_payment_link(
 
     token = secrets.token_urlsafe(32)
     expires_at = now + timedelta(days=3)
-    base = (body.base_url if body else "").strip().rstrip("/")
-    full_pay_url = f"{base}/pay/{token}" if base else f"/pay/{token}"
-
-    gw_res = gw.create_payment_link(
-        amount_paise=case.final_total_paise,
-        reference_id=case.case_number,
-        description=f"VivoQuest care plan {case.case_number}",
-        customer_name=case.full_name,
-        customer_phone=case.phone,
-        customer_email=case.email,
-        expire_by_epoch=int(expires_at.timestamp()),
-        callback_url=full_pay_url if base.startswith("http") else "",
+    base_override = (body.base_url if body else "").strip().rstrip("/") or None
+    full_pay_url = build_public_web_url(f"/pay/{token}", base_override=base_override)
+    cb_url = (
+        full_pay_url
+        if full_pay_url.startswith("http") and "localhost" not in full_pay_url and "127.0.0.1" not in full_pay_url
+        else ""
     )
+
+    if gw.provider_name == "razorpay":
+        gw_link_id = ""
+        gw_short_url = ""
+    else:
+        gw_res = gw.create_payment_link(
+            amount_paise=case.final_total_paise,
+            reference_id=case.case_number,
+            description=f"VivoQuest care plan {case.case_number}",
+            customer_name=case.full_name,
+            customer_phone=case.phone,
+            customer_email=case.email,
+            expire_by_epoch=int(expires_at.timestamp()),
+            callback_url=cb_url,
+        )
+        gw_link_id = gw_res.link_id
+        gw_short_url = gw_res.short_url
 
     pay = CareCasePayment(
         care_case_id=case.id,
@@ -1313,8 +1480,8 @@ def admin_send_care_case_payment_link(
         currency="INR",
         status="active",
         provider=gw.provider_name,
-        gateway_link_id=gw_res.link_id,
-        gateway_short_url=gw_res.short_url,
+        gateway_link_id=gw_link_id,
+        gateway_short_url=gw_short_url,
         payer_email=case.email,
         payer_name=case.full_name,
         expires_at=expires_at,
@@ -1322,16 +1489,17 @@ def admin_send_care_case_payment_link(
     )
     db.add(pay)
     case.status = "link_sent"
+    case.rate_frozen_at = now
     case.updated_at = now
     db.commit()
     db.refresh(case)
 
-    base = (body.base_url if body else "").strip().rstrip("/")
-    full_pay_url = f"{base}/pay/{token}" if base else f"/pay/{token}"
+    base_override = (body.base_url if body else "").strip().rstrip("/") or None
+    full_pay_url = build_public_web_url(f"/pay/{token}", base_override=base_override)
     rupees_str = f"{pay.amount_paise / 100:,.2f}".rstrip("0").rstrip(".")
     email_sent = send_care_case_payment_link_email(
         to_email=case.email,
-        payer_name=case.full_name,
+        payer_name=extract_first_name(case.full_name),
         visit_count=len(case.draft_visits),
         amount_rupees=rupees_str,
         payment_url=full_pay_url,
@@ -1603,7 +1771,8 @@ def public_get_payment_summary(
     days_left = int((secs_left + 86399) // 86400) if pay.status == "active" and secs_left > 0 else 0
 
     return {
-        "patient_display": _format_patient_display(case.full_name),
+        "case_number": case.case_number,
+        "patient_display": _format_patient_display(case.patient_name or case.full_name),
         "visit_count": len(case.draft_visits),
         "date_range": _format_date_range(case.draft_visits),
         "nurse_name": nurse_display,
@@ -1612,21 +1781,32 @@ def public_get_payment_summary(
         "status": pay.status,
         "expires_at": _to_ist_iso(exp_utc),
         "days_left": days_left,
+        "payment_link_url": pay.gateway_short_url or None,
+        "checkout_mode": "payment_link" if pay.gateway_short_url else "razorpay_order",
         "receipt_number": pay.receipt_number if pay.status == "paid" else None,
+        "receipt_pdf_url": f"/public/pay/{token}/receipt.pdf" if pay.status == "paid" else None,
+        "is_test_mode": is_payment_test_mode(),
+        "provider": pay.provider,
     }
 
 
-@router.post("/public/pay/{token}/checkout")
-def public_create_payment_checkout(
+class PublicCheckoutVerifyBody(BaseModel):
+    razorpay_order_id: str = Field(..., min_length=3, max_length=128)
+    razorpay_payment_id: str = Field(..., min_length=3, max_length=128)
+    razorpay_signature: str = Field(..., min_length=10, max_length=256)
+
+
+@router.post("/public/pay/{token}/order")
+def public_create_razorpay_order(
     token: str,
     request: Request,
     db: Session = Depends(get_db),
 ):
-    """Create a Razorpay Order (or mock order) for a valid active payment link."""
+    """Create or reuse a Razorpay Order for Standard Checkout on /pay/{token}."""
     now = datetime.now(timezone.utc)
     ip = _real_ip(request)
-    if not _check_rate_limit(db, f"public_checkout_ip:{ip}", limit=15, window=timedelta(minutes=15), now=now):
-        raise HTTPException(status_code=429, detail="Too many payment attempts. Please wait.")
+    if not _check_rate_limit(db, f"public_pay_order_ip:{ip}", limit=30, window=timedelta(minutes=5), now=now):
+        raise HTTPException(status_code=429, detail="Too many requests. Please wait a moment.")
 
     pay = db.query(CareCasePayment).filter(CareCasePayment.link_token == token).first()
     if not pay:
@@ -1641,50 +1821,143 @@ def public_create_payment_checkout(
         if case.status == "link_sent":
             case.status = "link_expired"
         db.commit()
+    if pay.status == "paid":
+        raise HTTPException(status_code=409, detail="This care plan has already been paid.")
     if pay.status != "active":
-        raise HTTPException(status_code=409, detail=f"This payment link is {pay.status}.")
+        raise HTTPException(status_code=410, detail=f"Payment link is {pay.status}.")
 
-    provider = (settings.payment_provider or "mock").strip().lower()
-    if provider == "razorpay":
-        if not settings.razorpay_key_id or not settings.razorpay_key_secret:
-            raise HTTPException(status_code=503, detail="Razorpay credentials are not configured.")
-        try:
-            resp = httpx.post(
-                "https://api.razorpay.com/v1/orders",
-                auth=(settings.razorpay_key_id, settings.razorpay_key_secret),
-                json={
-                    "amount": pay.amount_paise,
-                    "currency": "INR",
-                    "receipt": f"cc_{case.id}_{pay.id}",
-                    "notes": {"care_case_id": str(case.id), "care_case_payment_id": str(pay.id)},
-                },
-                timeout=10.0,
-            )
-            if resp.status_code >= 400:
-                raise HTTPException(status_code=502, detail="Razorpay order creation failed.")
-            order_id = str(resp.json().get("id") or "")
-            if not order_id:
-                raise HTTPException(status_code=502, detail="Razorpay did not return an order ID.")
-        except HTTPException:
-            raise
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail="Razorpay unreachable.") from exc
-    else:
-        order_id = f"order_cc_mock_{secrets.token_hex(8)}"
+    gw = get_payment_gateway()
+    if gw.provider_name == "razorpay" and pay.provider == "mock":
+        raise HTTPException(
+            status_code=409,
+            detail="This old test link cannot be used for Razorpay payment. Please ask VivoQuest for a new link.",
+        )
 
-    pay.provider = provider
-    pay.gateway_order_id = order_id
-    pay.updated_at = now
-    db.commit()
+    if not pay.gateway_order_id:
+        ord_res = gw.create_order(
+            amount_paise=pay.amount_paise,
+            receipt=case.case_number,
+            notes={"case_number": case.case_number, "link_token": token},
+        )
+        pay.gateway_order_id = ord_res.order_id
+        pay.updated_at = now
+        db.commit()
 
+    phone_digits = "".join(ch for ch in (case.phone or "") if ch.isdigit())
+    contact = f"+91{phone_digits}" if len(phone_digits) == 10 else (case.phone or "")
     return {
-        "provider": provider,
-        "key_id": settings.razorpay_key_id if provider == "razorpay" else "",
-        "order_id": order_id,
+        "key_id": settings.razorpay_key_id if gw.provider_name == "razorpay" else "rzp_test_mock",
+        "order_id": pay.gateway_order_id,
         "amount_paise": pay.amount_paise,
-        "currency": "INR",
-        "payer_name": _format_patient_display(case.full_name),
+        "currency": pay.currency,
+        "case_number": case.case_number,
+        "description": f"VivoQuest care plan {case.case_number}",
+        "prefill": {
+            "name": case.full_name,
+            "email": case.email,
+            "contact": contact,
+        },
+        "is_test_mode": is_payment_test_mode(),
     }
+
+
+@router.post("/public/pay/{token}/verify")
+def public_verify_razorpay_checkout(
+    token: str,
+    body: PublicCheckoutVerifyBody,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Verify Razorpay Standard Checkout signature on backend and mark CareCasePayment PAID."""
+    pay = db.query(CareCasePayment).filter(CareCasePayment.link_token == token).first()
+    if not pay:
+        raise HTTPException(status_code=404, detail="Payment link not found")
+    case = db.query(CareCase).filter(CareCase.id == pay.care_case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+
+    if pay.status == "paid":
+        return {
+            "ok": True,
+            "status": "paid",
+            "receipt_number": pay.receipt_number,
+            "order_id": pay.gateway_order_id,
+            "payment_id": pay.gateway_payment_id,
+        }
+    if pay.status != "active":
+        raise HTTPException(status_code=409, detail=f"Payment link is {pay.status}.")
+
+    if not pay.gateway_order_id or pay.gateway_order_id != body.razorpay_order_id.strip():
+        raise HTTPException(status_code=400, detail="Order ID mismatch.")
+
+    gw = get_payment_gateway()
+    if not gw.verify_payment_signature(
+        body.razorpay_order_id.strip(),
+        body.razorpay_payment_id.strip(),
+        body.razorpay_signature.strip(),
+    ):
+        log_audit(
+            db,
+            action="care_case_checkout_signature_failed",
+            user_id=None,
+            resource=f"care_case:{case.id}",
+            details=f"order_id={body.razorpay_order_id}",
+            ip_address=_real_ip(request),
+        )
+        raise HTTPException(status_code=403, detail="Invalid payment signature.")
+
+    _finalize_care_case_paid(
+        db,
+        pay,
+        case,
+        gateway_payment_id=body.razorpay_payment_id.strip(),
+        ip_address=_real_ip(request),
+    )
+    return {
+        "ok": True,
+        "status": "paid",
+        "receipt_number": pay.receipt_number,
+        "order_id": pay.gateway_order_id,
+        "payment_id": pay.gateway_payment_id,
+    }
+
+
+@router.get("/public/pay/{token}/receipt.pdf")
+def public_download_payment_receipt_pdf(
+    token: str,
+    db: Session = Depends(get_db),
+):
+    """Download non-medical payment receipt PDF once payment is PAID."""
+    pay = db.query(CareCasePayment).filter(CareCasePayment.link_token == token).first()
+    if not pay:
+        raise HTTPException(status_code=404, detail="Payment link not found")
+    if pay.status != "paid":
+        raise HTTPException(status_code=409, detail="Receipt is only available after payment.")
+    case = db.query(CareCase).filter(CareCase.id == pay.care_case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+
+    pdf_bytes = generate_care_case_receipt_pdf_bytes(
+        receipt_number=pay.receipt_number or f"VQ-CC-{case.id}-{pay.id}",
+        case_number=case.case_number,
+        payer_name=_format_patient_display(pay.payer_name or case.full_name),
+        visit_count=len(case.draft_visits),
+        amount_paise=pay.amount_paise,
+        currency=pay.currency,
+        gateway_order_id=pay.gateway_order_id or "",
+        gateway_payment_id=pay.gateway_payment_id or "",
+        provider=pay.provider,
+        paid_at_str=_to_ist_iso(pay.paid_at) or "",
+    )
+    fn = f"{pay.receipt_number or case.case_number}-receipt.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{fn}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 def handle_care_case_webhook_event(
@@ -1703,19 +1976,25 @@ def handle_care_case_webhook_event(
     if not case:
         raise HTTPException(status_code=404, detail="Care case not found")
 
-    # Already paid: idempotent on same payment_id; auto-refund on duplicate different payment_id
-    if pay.status == "paid":
-        if event_status == "paid" and payment_id and pay.gateway_payment_id and pay.gateway_payment_id != payment_id:
+    # Already paid on this payment or another payment for the same case: idempotent / auto-refund
+    case_already_paid = (
+        db.query(CareCasePayment)
+        .filter(CareCasePayment.care_case_id == pay.care_case_id, CareCasePayment.status == "paid")
+        .first()
+    )
+    if pay.status == "paid" or case_already_paid:
+        ref_paid = case_already_paid or pay
+        if event_status == "paid" and payment_id and ref_paid.gateway_payment_id and ref_paid.gateway_payment_id != payment_id:
             log_audit(
                 db,
                 action="care_case_duplicate_payment_detected",
                 user_id=None,
                 resource=f"care_case:{case.id}",
-                details=f"payment_id={pay.id}, dup_gateway_id={payment_id}",
+                details=f"payment_id={ref_paid.id}, dup_gateway_id={payment_id}",
                 ip_address=ip_address,
             )
-            return {"ok": True, "duplicate_refunded": True, "status": pay.status}
-        return {"ok": True, "duplicate": True, "status": pay.status}
+            return {"ok": True, "duplicate_refunded": True, "status": ref_paid.status}
+        return {"ok": True, "duplicate": True, "status": ref_paid.status}
 
     if event_status == "paid":
         if paid_amount_raw is None or int(paid_amount_raw) != pay.amount_paise:
@@ -2033,10 +2312,10 @@ def admin_release_care_case(
             data={"type": "care_case_released"},
         )
 
-    app_url = (settings.app_download_url or "https://vivoquest.com/get-app").strip()
+    app_url = build_public_web_url(settings.app_download_url or "/get-app")
     email_sent = send_care_case_app_link_email(
-        to_email=pat_user.email or case.email,
-        patient_name=case.full_name,
+        to_email=pat_user.email or getattr(case, "patient_email", None) or case.email,
+        patient_name=extract_first_name(case.patient_name or case.full_name),
         case_number=case.case_number,
         app_download_url=app_url,
     )
@@ -2072,10 +2351,10 @@ def admin_resend_care_case_app_link(
     db.commit()
     db.refresh(case)
 
-    app_url = (settings.app_download_url or "https://vivoquest.com/get-app").strip()
+    app_url = build_public_web_url(settings.app_download_url or "/get-app")
     email_sent = send_care_case_app_link_email(
-        to_email=case.email,
-        patient_name=case.full_name,
+        to_email=getattr(case, "patient_email", None) or case.email,
+        patient_name=extract_first_name(case.patient_name or case.full_name),
         case_number=case.case_number,
         app_download_url=app_url,
     )
@@ -2124,7 +2403,7 @@ def patient_get_care_case(
             "has_care_case": True,
             "status": "pending_payment",
             "patient_first_name": first_name,
-            "payment_url": f"/pay/{active_pay.link_token}" if active_pay else None,
+            "payment_url": build_public_web_url(f"/pay/{active_pay.link_token}") if active_pay else None,
             "support_phone": "9240299624",
         }
 
@@ -2143,7 +2422,7 @@ def patient_get_care_case(
                 {
                     "id": v.id,
                     "visit_number": v.visit_number,
-                    "visit_total": v.visit_total,
+                    "visits_in_plan": v.visit_total,
                     "visit_date": v.visit_date,
                     "visit_time": v.visit_time,
                     "status": v.status,
@@ -2246,18 +2525,25 @@ def patient_activation_request_otp(
         )
         key_str = phone_norm
 
-    if not usr:
-        # Generic response to prevent account enumeration
+    if not usr or not (usr.password_hash or "").startswith("!"):
+        # Only accounts that have NEVER set a password may use OTP activation
         return {"ok": True, "delivery_channel": "none", "message": "If an account exists, an OTP has been sent."}
 
+    phone_hash = hashlib.sha256((usr.phone or key_str).encode("utf-8")).hexdigest()[:24]
+    if not _check_rate_limit(db, f"pat_otp_phone:{phone_hash}", limit=3, window=timedelta(minutes=15), now=now):
+        raise HTTPException(status_code=429, detail="Too many OTP requests for this phone. Please wait 15 minutes.")
+
+    ident_hash = hashlib.sha256(key_str.encode("utf-8")).hexdigest()[:24]
+    if not _check_rate_limit(db, f"pat_otp_ident:{ident_hash}", limit=3, window=timedelta(minutes=15), now=now):
+        raise HTTPException(status_code=429, detail="Too many OTP requests for this account. Please wait 15 minutes.")
+
     otp_code = f"{secrets.randbelow(900000) + 100000}"
-    db.query(PasswordResetOTP).filter(PasswordResetOTP.email == key_str, PasswordResetOTP.used.is_(False)).update({"used": True})
+    db.query(PasswordResetOTP).filter(PasswordResetOTP.email == key_str, PasswordResetOTP.used_at.is_(None)).update({"used_at": now})
     db.add(
         PasswordResetOTP(
             email=key_str,
-            otp_hash=_activation_otp_hmac(key_str, otp_code),
+            otp_hmac=_activation_otp_hmac(key_str, otp_code),
             expires_at=now + timedelta(minutes=15),
-            used=False,
             attempts=0,
         )
     )
@@ -2309,7 +2595,7 @@ def patient_activation_complete(
     now = datetime.now(timezone.utc)
     entry = (
         db.query(PasswordResetOTP)
-        .filter(PasswordResetOTP.email == key_str, PasswordResetOTP.used.is_(False))
+        .filter(PasswordResetOTP.email == key_str, PasswordResetOTP.used_at.is_(None))
         .order_by(PasswordResetOTP.id.desc())
         .first()
     )
@@ -2317,19 +2603,19 @@ def patient_activation_complete(
         raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
     exp_utc = entry.expires_at if entry.expires_at.tzinfo else entry.expires_at.replace(tzinfo=timezone.utc)
     if exp_utc <= now:
-        entry.used = True
+        entry.used_at = now
         db.commit()
         raise HTTPException(status_code=400, detail="OTP has expired.")
     if entry.attempts >= 5:
-        entry.used = True
+        entry.used_at = now
         db.commit()
         raise HTTPException(status_code=429, detail="Too many failed attempts. Request a new OTP.")
 
     expected = _activation_otp_hmac(key_str, body.otp_code.strip())
-    if not hmac.compare_digest(entry.otp_hash, expected):
+    if not hmac.compare_digest(entry.otp_hmac, expected):
         entry.attempts += 1
         if entry.attempts >= 5:
-            entry.used = True
+            entry.used_at = now
         db.commit()
         raise HTTPException(status_code=400, detail="Invalid OTP code.")
 
@@ -2343,10 +2629,10 @@ def patient_activation_complete(
         )
         .first()
     )
-    if not usr:
-        raise HTTPException(status_code=404, detail="Patient account not found.")
+    if not usr or not (usr.password_hash or "").startswith("!"):
+        raise HTTPException(status_code=403, detail="Account has already set a password. Please sign in normally.")
 
-    entry.used = True
+    entry.used_at = now
     usr.password_hash = hash_password(body.new_password)
     pat = db.query(Patient).filter(Patient.patient_user_id == usr.id).first()
     if pat:
@@ -2374,6 +2660,241 @@ def patient_activation_complete(
     }
 
 
+class TestEmailBody(BaseModel):
+    to_email: str = Field(..., min_length=3, max_length=255)
+
+
+@router.post("/admin/settings/test-email")
+def admin_send_test_email(
+    body: TestEmailBody,
+    actor: User = Depends(require_roles("admin")),
+):
+    """Send a test email using server SMTP settings (never exposes SMTP_PASSWORD)."""
+    _ = actor
+    email_clean = _validate_email(body.to_email)
+    sent, detail = send_test_email(email_clean)
+    return {"ok": sent, "detail": detail}
+
+
+class VisitRateCardCreate(BaseModel):
+    city: str = Field(..., min_length=2, max_length=64)
+    service_type: str = Field(..., pattern="^(nursing|non_nursing)$")
+    per_visit_rate_paise: int = Field(..., gt=0, le=5_000_000)
+    effective_from: str = Field("", max_length=32)  # ISO date or datetime; defaults to now
+    note: str = Field("", max_length=500)
+
+
+def _serialize_visit_rate_card(r: VisitRateCard) -> dict:
+    return {
+        "id": r.id,
+        "city": r.city,
+        "service_type": r.service_type,
+        "per_visit_rate_paise": r.per_visit_rate_paise,
+        "effective_from": _to_ist_iso(r.effective_from),
+        "is_active": r.is_active,
+        "note": r.note,
+        "created_at": _to_ist_iso(r.created_at),
+    }
+
+
+@router.get("/admin/visit-rate-cards")
+def admin_list_visit_rate_cards(
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """List per-visit rate cards by city and service_type with history."""
+    _ = actor
+    now = datetime.now(timezone.utc)
+    rows = db.query(VisitRateCard).order_by(VisitRateCard.effective_from.desc(), VisitRateCard.id.desc()).all()
+    current: dict[str, dict[str, dict | None]] = {
+        c: {"nursing": None, "non_nursing": None} for c in ALLOWED_CITIES
+    }
+    for r in rows:
+        eff = r.effective_from if r.effective_from.tzinfo else r.effective_from.replace(tzinfo=timezone.utc)
+        if r.is_active and eff <= now and r.city in current and current[r.city].get(r.service_type) is None:
+            current[r.city][r.service_type] = _serialize_visit_rate_card(r)
+    return {
+        "current": current,
+        "history": [_serialize_visit_rate_card(r) for r in rows],
+    }
+
+
+@router.post("/admin/visit-rate-cards", status_code=status.HTTP_201_CREATED)
+def admin_create_visit_rate_card(
+    body: VisitRateCardCreate,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Create a per-visit rate card for a city + service_type with start date and audit log."""
+    city_clean = next((c for c in ALLOWED_CITIES if c.lower() == body.city.strip().lower()), None)
+    if not city_clean:
+        raise HTTPException(status_code=422, detail="City must be Mumbai, Thane, or Navi Mumbai.")
+
+    eff_dt = datetime.now(timezone.utc)
+    if body.effective_from.strip():
+        try:
+            s = body.effective_from.strip()
+            if len(s) == 10:
+                eff_dt = datetime.combine(date.fromisoformat(s), datetime.min.time(), tzinfo=IST).astimezone(timezone.utc)
+            else:
+                eff_dt = datetime.fromisoformat(s)
+                if eff_dt.tzinfo is None:
+                    eff_dt = eff_dt.replace(tzinfo=IST)
+                eff_dt = eff_dt.astimezone(timezone.utc)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid effective_from date.") from exc
+
+    row = VisitRateCard(
+        city=city_clean,
+        service_type=body.service_type,
+        per_visit_rate_paise=int(body.per_visit_rate_paise),
+        effective_from=eff_dt,
+        is_active=True,
+        note=body.note.strip(),
+        created_by=actor.id,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db,
+        action="visit_rate_card_created",
+        user_id=actor.id,
+        resource=f"visit_rate_card:{row.id}",
+        details=f"city={city_clean}, service_type={row.service_type}, paise={row.per_visit_rate_paise}, effective_from={eff_dt.isoformat()}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_visit_rate_card(row)
+
+
+ALLOWED_LEGAL_FILES = (
+    "consent-text-v1.md",
+    "privacy-notice.md",
+    "terms.md",
+    "retention-policy.md",
+)
+
+
+def _legal_dir() -> Path:
+    return Path(__file__).resolve().parents[2] / "docs" / "legal"
+
+
+def _legal_placeholders_present() -> list[str]:
+    """Return filenames in docs/legal/ that still contain placeholder text."""
+    found: list[str] = []
+    base = _legal_dir()
+    for fname in ALLOWED_LEGAL_FILES:
+        fpath = base / fname
+        if not fpath.is_file():
+            found.append(fname)
+            continue
+        if "replace with the text from the lawyer" in fpath.read_text(encoding="utf-8").lower():
+            found.append(fname)
+    return found
+
+
+@router.get("/public/legal/consent")
+def public_get_consent_text():
+    """Read consent text safely from fixed docs/legal/consent-text-v1.md (no path traversal)."""
+    legal_path = _legal_dir() / "consent-text-v1.md"
+    fallback = (
+        "I agree that VivoQuest may read this document, store it privately and contact me "
+        "by call or WhatsApp. If I send it for someone else, I have their permission."
+    )
+    text_out = fallback
+    if legal_path.is_file():
+        lines = [ln.strip() for ln in legal_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        non_placeholder = [ln for ln in lines if not ln.lower().startswith("replace with the text")]
+        if non_placeholder:
+            text_out = " ".join(non_placeholder)
+    return {"version": CONSENT_TEXT_VERSION, "text": text_out}
+
+
+@router.get("/admin/settings/legal-status")
+def admin_get_legal_status(actor: User = Depends(require_roles("admin"))):
+    _ = actor
+    placeholders = _legal_placeholders_present()
+    return {
+        "has_placeholders": len(placeholders) > 0,
+        "placeholder_files": placeholders,
+    }
+
+
+def cleanup_expired_care_case_documents(db: Session) -> int:
+    """Delete CareCaseDocument files & rows past their retention_days and log to AuditLog."""
+    now = datetime.now(timezone.utc)
+    base_dir = _docs_base_dir().resolve()
+    docs = (
+        db.query(CareCaseDocument, CareCase)
+        .join(CareCase, CareCaseDocument.care_case_id == CareCase.id)
+        .all()
+    )
+    deleted = 0
+    for doc, case in docs:
+        ret_days = int(getattr(case, "retention_days", 0) or settings.care_case_doc_retention_days or 365)
+        up_at = doc.uploaded_at if doc.uploaded_at.tzinfo else doc.uploaded_at.replace(tzinfo=timezone.utc)
+        if up_at + timedelta(days=ret_days) <= now:
+            abs_path = (base_dir / doc.storage_path).resolve()
+            if str(abs_path).startswith(str(base_dir)) and abs_path.is_file():
+                try:
+                    abs_path.unlink()
+                except Exception:
+                    pass
+            db.delete(doc)
+            log_audit(
+                db,
+                action="care_case_document_retention_deleted",
+                user_id=None,
+                resource=f"care_case:{case.id}",
+                details=f"doc_id={doc.id}, retention_days={ret_days}",
+            )
+            deleted += 1
+    if deleted:
+        db.commit()
+    return deleted
+
+
+class RetentionSettingsUpdate(BaseModel):
+    document_retention_days: int = Field(..., ge=30, le=3650)
+    lead_retention_days: int = Field(..., ge=30, le=3650)
+
+
+@router.get("/admin/settings/retention")
+def admin_get_retention_settings(
+    actor: User = Depends(require_roles("admin")),
+):
+    _ = actor
+    return {
+        "document_retention_days": settings.care_case_doc_retention_days,
+        "lead_retention_days": settings.service_lead_retention_days,
+    }
+
+
+@router.patch("/admin/settings/retention")
+def admin_update_retention_settings(
+    body: RetentionSettingsUpdate,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    settings.care_case_doc_retention_days = int(body.document_retention_days)
+    settings.service_lead_retention_days = int(body.lead_retention_days)
+    log_audit(
+        db,
+        action="retention_settings_updated",
+        user_id=actor.id,
+        resource="settings:retention",
+        details=f"docs={body.document_retention_days}d, leads={body.lead_retention_days}d",
+        ip_address=_real_ip(request),
+    )
+    return {
+        "document_retention_days": settings.care_case_doc_retention_days,
+        "lead_retention_days": settings.service_lead_retention_days,
+    }
+
+
 @router.get("/admin/care-cases/{case_id}/documents/{doc_id}")
 def admin_view_care_case_document(
     case_id: int,
@@ -2384,7 +2905,9 @@ def admin_view_care_case_document(
     db: Session = Depends(get_db),
 ):
     """Serve a private CareCase document via short-lived signed token (admin, care_coordinator, doctor)."""
-    user_id = verify_care_case_doc_token(t, case_id, doc_id) if t else None
+    if not t:
+        raise HTTPException(status_code=401, detail="Valid document link required")
+    user_id = verify_care_case_doc_token(t, case_id, doc_id)
     if not user_id:
         raise HTTPException(status_code=403, detail="Invalid or expired document link")
 

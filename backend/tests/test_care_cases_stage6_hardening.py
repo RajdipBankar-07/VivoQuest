@@ -21,10 +21,10 @@ def _ensure_role(db, name: str) -> Role:
     return r
 
 
-def _ensure_user(db, email: str, role_name: str, full_name: str) -> User:
+def _ensure_user(db, email: str, role_name: str, full_name: str) -> int:
     u = db.query(User).filter(User.email == email).first()
     if u:
-        return u
+        return u.id
     role = _ensure_role(db, role_name)
     u = User(
         email=email,
@@ -36,7 +36,7 @@ def _ensure_user(db, email: str, role_name: str, full_name: str) -> User:
     db.add(u)
     db.commit()
     db.refresh(u)
-    return u
+    return u.id
 
 
 def test_stage6_idor_malicious_uploads_50x_rate_limit_and_2000_case_load():
@@ -91,7 +91,7 @@ def test_stage6_idor_malicious_uploads_50x_rate_limit_and_2000_case_load():
         client = TestClient(app)
 
         # 1. IDOR check: token signed for (case_a, doc_a) cannot read case_b or doc_b
-        tok_a = create_care_case_doc_token(ca_id, da_id, admin.id, ttl_seconds=300)
+        tok_a = create_care_case_doc_token(ca_id, da_id, admin, ttl_seconds=300)
         assert client.get(f"/admin/care-cases/{cb_id}/documents/{da_id}?t={tok_a}").status_code == 403
         assert client.get(f"/admin/care-cases/{ca_id}/documents/{db_id}?t={tok_a}").status_code == 403
         assert client.get(f"/admin/care-cases/{cb_id}/documents/{db_id}?t={tok_a}").status_code == 403
@@ -165,7 +165,7 @@ def test_stage6_idor_malicious_uploads_50x_rate_limit_and_2000_case_load():
             db.commit()
             created_ids = [b.id for b in bulk]
 
-            admin_hdr = {"Authorization": f"Bearer {create_access_token(admin.id, 'admin')}"}
+            admin_hdr = {"Authorization": f"Bearer {create_access_token(admin, 'admin')}"}
             t0 = time.perf_counter()
             res = client.get("/admin/care-cases?tab=all&limit=50", headers=admin_hdr)
             elapsed = time.perf_counter() - t0

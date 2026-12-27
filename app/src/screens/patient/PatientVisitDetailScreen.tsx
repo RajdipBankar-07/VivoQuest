@@ -45,8 +45,8 @@ export default function PatientVisitDetailScreen({
   const isDone = visit.status === "COMPLETED";
   const isLocked = isDone || visit.status === "CANCELLED" || visit.status === "UNASSIGNED";
   const visitTitle =
-    visit.visit_number && visit.visit_total
-      ? `Visit ${visit.visit_number} of ${visit.visit_total}`
+    visit.visit_number && visit.visits_in_plan
+      ? `Visit ${visit.visit_number} of ${visit.visits_in_plan}`
       : `Visit #${visit.id} Details`;
 
   async function handleAccept() {

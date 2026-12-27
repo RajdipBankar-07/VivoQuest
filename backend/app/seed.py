@@ -21,7 +21,7 @@ def seed_roles_and_admin(db: Session, hash_password_fn) -> None:
             db.add(Role(name=name, description=description))
     db.commit()
 
-    if settings.env.lower() == "production":
+    if (settings.env or "development").strip().lower() != "development":
         return
 
     defaults = [

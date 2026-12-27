@@ -22,6 +22,14 @@ class PaymentLinkResult:
 
 
 @dataclass
+class OrderResult:
+    order_id: str
+    amount_paise: int
+    currency: str
+    status: str
+
+
+@dataclass
 class PaymentLinkStatusResult:
     link_id: str
     status: str  # created | paid | expired | cancelled
@@ -64,13 +72,19 @@ class PaymentGateway(Protocol):
     def verify_webhook(self, raw_body: bytes, signature_header: str) -> bool:
         ...
 
+    def create_order(self, *, amount_paise: int, receipt: str, notes: dict[str, str] | None = None) -> OrderResult:
+        ...
+
+    def verify_payment_signature(self, order_id: str, payment_id: str, signature: str) -> bool:
+        ...
+
 
 class RazorpayGateway:
     provider_name = "razorpay"
 
     def _auth(self) -> tuple[str, str]:
         if not settings.razorpay_key_id or not settings.razorpay_key_secret:
-            raise HTTPException(status_code=503, detail="Razorpay credentials are not configured.")
+            raise HTTPException(status_code=503, detail="Razorpay is not configured")
         return settings.razorpay_key_id, settings.razorpay_key_secret
 
     def create_payment_link(
@@ -184,6 +198,45 @@ class RazorpayGateway:
         expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
         return hmac.compare_digest(signature_header, expected)
 
+    def create_order(self, *, amount_paise: int, receipt: str, notes: dict[str, str] | None = None) -> OrderResult:
+        payload = {
+            "amount": int(amount_paise),
+            "currency": "INR",
+            "receipt": receipt[:40],
+            "notes": notes or {},
+        }
+        try:
+            resp = httpx.post(
+                "https://api.razorpay.com/v1/orders",
+                auth=self._auth(),
+                json=payload,
+                timeout=10.0,
+            )
+            if resp.status_code >= 400:
+                raise HTTPException(status_code=502, detail=f"Razorpay order creation failed ({resp.status_code}).")
+            data = resp.json()
+            return OrderResult(
+                order_id=str(data.get("id") or ""),
+                amount_paise=int(data.get("amount") or amount_paise),
+                currency=str(data.get("currency") or "INR"),
+                status=str(data.get("status") or "created"),
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail="Razorpay unreachable for order creation.") from exc
+
+    def verify_payment_signature(self, order_id: str, payment_id: str, signature: str) -> bool:
+        secret = (settings.razorpay_key_secret or "").strip()
+        if not secret or not order_id or not payment_id or not signature:
+            return False
+        expected = hmac.new(
+            secret.encode("utf-8"),
+            f"{order_id}|{payment_id}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        return hmac.compare_digest(signature, expected)
+
 
 class MockGateway:
     provider_name = "mock"
@@ -224,9 +277,23 @@ class MockGateway:
         expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
         return hmac.compare_digest(signature_header, expected)
 
+    def create_order(self, *, amount_paise: int, receipt: str, notes: dict[str, str] | None = None) -> OrderResult:
+        _ = (receipt, notes)
+        return OrderResult(
+            order_id=f"order_mock_{secrets.token_hex(6)}",
+            amount_paise=int(amount_paise),
+            currency="INR",
+            status="created",
+        )
+
+    def verify_payment_signature(self, order_id: str, payment_id: str, signature: str) -> bool:
+        return bool(order_id and payment_id and signature)
+
 
 def get_payment_gateway() -> PaymentGateway:
     if (settings.payment_provider or "mock").strip().lower() == "razorpay":
+        if not (settings.razorpay_key_id or "").strip() or not (settings.razorpay_key_secret or "").strip():
+            raise HTTPException(status_code=503, detail="Razorpay is not configured")
         return RazorpayGateway()
     return MockGateway()
 

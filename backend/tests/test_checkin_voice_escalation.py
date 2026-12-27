@@ -17,11 +17,11 @@ def test_checkin_upsert_escalation_and_daily_reminder():
     from app.database import SessionLocal
     from app.main import CLINIC_TZ, sync_daily_checkin_reminder
     from app.models import Notification, Patient, PatientCheckin, User
-    from tests.test_phase23_trends_ranges import _auth_header
+    from tests.helpers import _auth_header
 
     client = TestClient(app)
-    pat_h = _auth_header(client, "patient@vivoquest.com", "patient123")
-    nurse_h = _auth_header(client, "nurse@vivoquest.com", "nurse123")
+    pat_h = _auth_header(client, "patient@vivoquest.com", "Patient123!")
+    nurse_h = _auth_header(client, "nurse@vivoquest.com", "Nurse123!")
     today_str = datetime.now(CLINIC_TZ).date().isoformat()
 
     # 1. Quick check-in "OKAY"

@@ -181,8 +181,8 @@ def test_pdf_same_for_all_roles_and_visit_numbering_persists_on_cancel():
 
             rep1 = client.get(f"/visits/{v1_id}/report", headers=pat_h).json()
             rep2 = client.get(f"/visits/{v2_id}/report", headers=pat_h).json()
-            assert rep1["visit_number"] == 1 and rep1["visit_total"] == 6
-            assert rep2["visit_number"] == 2 and rep2["visit_total"] == 6
+            assert rep1["visit_number"] == 1 and rep1["visits_in_plan"] == 6
+            assert rep2["visit_number"] == 2 and rep2["visits_in_plan"] == 6
 
             # All 4 roles download identical PDF structure
             pdfs = [
@@ -199,5 +199,5 @@ def test_pdf_same_for_all_roles_and_visit_numbering_persists_on_cancel():
             if cancel_res.status_code in (200, 204):
                 rep1_after = client.get(f"/visits/{v1_id}/report", headers=pat_h).json()
                 rep2_after = client.get(f"/visits/{v2_id}/report", headers=pat_h).json()
-                assert rep1_after["visit_number"] == 1 and rep1_after["visit_total"] == 6
-                assert rep2_after["visit_number"] == 2 and rep2_after["visit_total"] == 6
+                assert rep1_after["visit_number"] == 1 and rep1_after["visits_in_plan"] == 6
+                assert rep2_after["visit_number"] == 2 and rep2_after["visits_in_plan"] == 6

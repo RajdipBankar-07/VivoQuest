@@ -22,10 +22,10 @@ def _ensure_role(db, name: str) -> Role:
     return r
 
 
-def _ensure_user(db, email: str, role_name: str, full_name: str = "Test User") -> User:
+def _ensure_user(db, email: str, role_name: str, full_name: str = "Test User") -> int:
     u = db.query(User).filter(User.email == email).first()
     if u:
-        return u
+        return u.id
     role = _ensure_role(db, role_name)
     u = User(
         email=email,
@@ -37,7 +37,7 @@ def _ensure_user(db, email: str, role_name: str, full_name: str = "Test User") -
     db.add(u)
     db.commit()
     db.refresh(u)
-    return u
+    return u.id
 
 
 def _make_jpeg_with_gps() -> bytes:
@@ -141,36 +141,36 @@ def test_stage1_upload_exif_strip_bell_rbac_and_signed_doc():
             with Image.open(io.BytesIO(stored_jpg)) as im:
                 assert len(im.getexif()) == 0
 
-            bell = db.query(Notification).filter(Notification.user_id == admin.id).order_by(Notification.id.desc()).first()
+            bell = db.query(Notification).filter(Notification.user_id == admin).order_by(Notification.id.desc()).first()
             assert bell is not None
             assert case.case_number in bell.text
             assert "9876543210" not in bell.text
+            case_id = case.id
         finally:
             db.close()
 
         # 4. RBAC: unauthenticated & non-admin/coordinator roles rejected
         assert client.get("/admin/care-cases").status_code == 401
-        for u, rname in [(doc_user, "doctor"), (nurse, "nurse"), (patient, "patient"), (family, "family")]:
-            tok = create_access_token(u.id, rname)
+        for uid, rname in [(doc_user, "doctor"), (nurse, "nurse"), (patient, "patient"), (family, "family")]:
+            tok = create_access_token(uid, rname)
             r = client.get("/admin/care-cases", headers={"Authorization": f"Bearer {tok}"})
             assert r.status_code == 403, f"Expected 403 for {rname}, got {r.status_code}"
 
         # 5. Admin and care_coordinator can list, view, update notes, and open/download via signed URL
-        coord_tok = create_access_token(coord.id, "care_coordinator")
+        coord_tok = create_access_token(coord, "care_coordinator")
         list_res = client.get("/admin/care-cases?tab=new", headers={"Authorization": f"Bearer {coord_tok}"})
         assert list_res.status_code == 200
         assert list_res.json()["counts"]["new"] >= 1
 
-        det_res = client.get(f"/admin/care-cases/{case.id}", headers={"Authorization": f"Bearer {coord_tok}"})
+        det_res = client.get(f"/admin/care-cases/{case_id}", headers={"Authorization": f"Bearer {coord_tok}"})
         assert det_res.status_code == 200
         det = det_res.json()
         assert len(det["documents"]) == 2
 
         note_res = client.patch(
-            f"/admin/care-cases/{case.id}/notes",
+            f"/admin/care-cases/{case_id}/notes",
             json={"notes": "Called family, confirmed address."},
-            headers={"Authorization": f"Bearer {coord_tok}"},
-        )
+            headers={"Authorization": f"Bearer {coord_tok}"})
         assert note_res.status_code == 200
         assert note_res.json()["notes"] == "Called family, confirmed address."
 
@@ -187,7 +187,7 @@ def test_stage1_upload_exif_strip_bell_rbac_and_signed_doc():
         try:
             audit = (
                 db.query(AuditLog)
-                .filter(AuditLog.action == "care_case_doc_viewed", AuditLog.user_id == coord.id)
+                .filter(AuditLog.action == "care_case_doc_viewed", AuditLog.user_id == coord)
                 .first()
             )
             assert audit is not None

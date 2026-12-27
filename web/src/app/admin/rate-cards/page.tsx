@@ -44,6 +44,22 @@ export default function AdminRateCardsPage() {
   const [note, setNote] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
 
+  // Per-visit Care Case rates by city & service type
+  const [visitCity, setVisitCity] = useState("Mumbai");
+  const [visitServiceType, setVisitServiceType] = useState<"nursing" | "non_nursing">("nursing");
+  const [visitRateRs, setVisitRateRs] = useState("");
+  const [visitEffDate, setVisitEffDate] = useState("");
+  const [visitNote, setVisitNote] = useState("");
+  const [visitHistory, setVisitHistory] = useState<Array<{
+    id: number;
+    city: string;
+    service_type: string;
+    per_visit_rate_paise: number;
+    effective_from: string | null;
+    note: string;
+  }>>([]);
+  const [confirmVisitRateOpen, setConfirmVisitRateOpen] = useState(false);
+
   const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
     open: false,
     msg: "",
@@ -64,6 +80,13 @@ export default function AdminRateCardsPage() {
         const d = await res.json();
         setCurrent(d.current || { nursing: null, non_nursing: null });
         setHistory(d.history || []);
+      }
+      const vrRes = await fetch(`${API_URL}/admin/visit-rate-cards`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (vrRes.ok) {
+        const vrd = await vrRes.json();
+        setVisitHistory(vrd.history || []);
       }
     } finally {
       setLoading(false);
@@ -240,7 +263,121 @@ export default function AdminRateCardsPage() {
         <Card title="Rate Card History">
           {loading ? <Skeleton className="h-24 w-full" /> : <Table columns={cols} rows={history} rowKey={(r) => r.id} />}
         </Card>
+
+        <Card
+          title="Per-Visit Care Case Rates (by City & Service Type)"
+          subtitle="Used when building Care Cases; frozen when the payment link is sent"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const err = validateRupeeAmount(visitRateRs);
+              if (err) {
+                setToast({ open: true, msg: err, tone: "error" });
+                return;
+              }
+              setConfirmVisitRateOpen(true);
+            }}
+            className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end mb-4"
+          >
+            <Select
+              label="City"
+              value={visitCity}
+              onChange={(e) => setVisitCity(e.target.value)}
+              options={[
+                { value: "Mumbai", label: "Mumbai" },
+                { value: "Thane", label: "Thane" },
+                { value: "Navi Mumbai", label: "Navi Mumbai" },
+              ]}
+            />
+            <Select
+              label="Service Type"
+              value={visitServiceType}
+              onChange={(e) => setVisitServiceType(e.target.value as "nursing" | "non_nursing")}
+              options={[
+                { value: "nursing", label: "Nursing" },
+                { value: "non_nursing", label: "Non-nursing" },
+              ]}
+            />
+            <Input
+              label="Per-Visit Rate (Rs)"
+              type="number"
+              value={visitRateRs}
+              onChange={(e) => setVisitRateRs(e.target.value)}
+              required
+            />
+            <Input
+              label="Start Date"
+              type="date"
+              value={visitEffDate}
+              onChange={(e) => setVisitEffDate(e.target.value)}
+            />
+            <Input
+              label="Note"
+              value={visitNote}
+              onChange={(e) => setVisitNote(e.target.value)}
+              placeholder="Reason / note"
+            />
+            <div className="md:col-span-5 flex justify-end">
+              <Button type="submit" variant="primary" loading={saving}>
+                <Plus className="h-4 w-4" /> Save Per-Visit Rate
+              </Button>
+            </div>
+          </form>
+
+          {visitHistory.length > 0 && (
+            <div className="space-y-1.5 text-xs">
+              {visitHistory.slice(0, 10).map((vr) => (
+                <div key={vr.id} className="flex flex-wrap justify-between rounded-xl border border-[#E8E3F7] bg-[#FAF9FE] px-3 py-2">
+                  <span className="font-semibold text-[#17143A]">
+                    {vr.city} · {vr.service_type}
+                  </span>
+                  <span className="font-bold text-[#4520B8]">{formatInrFromPaise(vr.per_visit_rate_paise)}</span>
+                  <span className="text-[#667085]">
+                    Effective: {vr.effective_from ? new Date(vr.effective_from).toLocaleDateString("en-IN") : "Now"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
       </div>
+      <ConfirmDialog
+        open={confirmVisitRateOpen}
+        title="Save per-visit rate?"
+        message={`Set ${visitCity} (${visitServiceType}) per-visit rate to ₹${visitRateRs}? Recorded in audit log.`}
+        confirmLabel="Confirm & Save"
+        loading={saving}
+        onCancel={() => setConfirmVisitRateOpen(false)}
+        onConfirm={async () => {
+          setConfirmVisitRateOpen(false);
+          const sess = getAdminSession();
+          if (!sess) return;
+          setSaving(true);
+          try {
+            const res = await fetch(`${API_URL}/admin/visit-rate-cards`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                city: visitCity,
+                service_type: visitServiceType,
+                per_visit_rate_paise: Math.round(Number(visitRateRs) * 100),
+                effective_from: visitEffDate,
+                note: visitNote,
+              }),
+            });
+            if (!res.ok) throw new Error();
+            setToast({ open: true, msg: "Per-visit rate saved.", tone: "success" });
+            setVisitRateRs("");
+            setVisitNote("");
+            load(sess.token);
+          } catch {
+            setToast({ open: true, msg: "Failed to save per-visit rate.", tone: "error" });
+          } finally {
+            setSaving(false);
+          }
+        }}
+      />
       <ConfirmDialog
         open={confirmOpen}
         title="Save new rate card?"

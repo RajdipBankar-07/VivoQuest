@@ -168,7 +168,9 @@ def test_discharge_plans_rbac_location_clashes_double_submit_and_two_cities():
         summary = client.get("/admin/visits/summary?day_tab=today", headers=admin_h).json()
         assert summary["city_counts"].get("Mumbai", 0) >= 1
         assert summary["city_counts"].get("Thane", 0) >= 1
-        assert summary["items"][0]["display_status"] == "Pending patient acceptance"
+        plan1_items = [it for it in summary["items"] if it.get("plan_id") == plan1_id]
+        assert len(plan1_items) >= 1
+        assert plan1_items[0]["display_status"] == "Pending patient acceptance"
 
         # Patient accepts all N visits
         acc_all = client.post(f"/patient/care-plans/{plan1_id}/accept-all-visits", headers=p1_h)

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { Upload, FileText, X, CheckCircle2, AlertTriangle, ArrowLeft } from "lucide-react";
 import { SiteHeader } from "@/components/landing/SiteHeader";
@@ -41,6 +41,8 @@ const COPY = {
     forLabel: "I am sending this for",
     forSelf: "Myself",
     forFamily: "A family member",
+    patientNameOpt: "Patient's name (optional)",
+    patientNameOptPh: "Patient's full name",
     dropTitle: "Drop files here or",
     browse: "browse",
     dropSub: "PDF or photo. Up to 5 files, 10 MB each.",
@@ -92,6 +94,8 @@ const COPY = {
     forLabel: "मी हे कोणासाठी पाठवत आहे",
     forSelf: "स्वतःसाठी",
     forFamily: "कुटुंबातील सदस्यासाठी",
+    patientNameOpt: "रुग्णाचे नाव (ऐच्छिक)",
+    patientNameOptPh: "रुग्णाचे पूर्ण नाव",
     dropTitle: "फायली येथे ड्रॉप करा किंवा",
     browse: "निवडा",
     dropSub: "PDF किंवा फोटो. कमाल ५ फायली, प्रत्येकी १० MB पर्यंत.",
@@ -129,7 +133,9 @@ export default function UploadPrescriptionPage() {
   const [city, setCity] = useState("Mumbai");
   const [pincode, setPincode] = useState("");
   const [forWhom, setForWhom] = useState<"self" | "family">("self");
+  const [patientName, setPatientName] = useState("");
   const [consent, setConsent] = useState(false);
+  const [consentText, setConsentText] = useState(c.consent);
   const [websiteHp, setWebsiteHp] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [dragOver, setDragOver] = useState(false);
@@ -138,6 +144,19 @@ export default function UploadPrescriptionPage() {
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState<{ caseNumber: string; sla: string } | null>(null);
+
+  useEffect(() => {
+    if (lang !== "en") {
+      setConsentText(c.consent);
+      return;
+    }
+    fetch(`${API_URL}/public/legal/consent`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.text) setConsentText(d.text);
+      })
+      .catch(() => {});
+  }, [lang, c.consent]);
 
   const addFiles = (incoming: FileList | File[]) => {
     setError(null);
@@ -196,6 +215,9 @@ export default function UploadPrescriptionPage() {
     formData.append("city", city);
     formData.append("pincode", pincode.trim());
     formData.append("for_whom", forWhom);
+    if (forWhom === "family" && patientName.trim()) {
+      formData.append("patient_name", patientName.trim());
+    }
     formData.append("consent_agreed", "true");
     formData.append("source_page", "/upload-prescription");
     formData.append("website_hp", websiteHp);
@@ -445,6 +467,18 @@ export default function UploadPrescriptionPage() {
                         );
                       })}
                     </div>
+                    {forWhom === "family" && (
+                      <div className="mt-2.5">
+                        <label className="block text-xs font-semibold text-[#1E1636] mb-1">{c.patientNameOpt}</label>
+                        <input
+                          type="text"
+                          value={patientName}
+                          onChange={(e) => setPatientName(e.target.value)}
+                          placeholder={c.patientNameOptPh}
+                          className="w-full rounded-xl border border-[#D8D2EC] px-3.5 py-2.5 text-sm text-[#1E1636] placeholder:text-[#9CA3AF] focus:border-[#6D42E8] focus:outline-none"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Drag and drop upload zone */}
@@ -536,7 +570,7 @@ export default function UploadPrescriptionPage() {
                       onChange={(e) => setConsent(e.target.checked)}
                       className="mt-0.5 h-4 w-4 rounded border-[#D8D2EC] text-[#4520B8] focus:ring-[#6D42E8]"
                     />
-                    <span>{c.consent}</span>
+                    <span>{consentText}</span>
                   </label>
 
                   {error && (

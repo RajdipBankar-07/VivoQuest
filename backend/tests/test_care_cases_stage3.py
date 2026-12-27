@@ -6,6 +6,7 @@ import json
 from fastapi.testclient import TestClient
 
 from app.auth import create_access_token, hash_password
+from app.config import settings
 from app.database import SessionLocal
 from app.main import app
 from app.models import (
@@ -29,10 +30,10 @@ def _ensure_role(db, name: str) -> Role:
     return r
 
 
-def _ensure_user(db, email: str, role_name: str, full_name: str) -> User:
+def _ensure_user(db, email: str, role_name: str, full_name: str) -> int:
     u = db.query(User).filter(User.email == email).first()
     if u:
-        return u
+        return u.id
     role = _ensure_role(db, role_name)
     u = User(
         email=email,
@@ -44,10 +45,11 @@ def _ensure_user(db, email: str, role_name: str, full_name: str) -> User:
     db.add(u)
     db.commit()
     db.refresh(u)
-    return u
+    return u.id
 
 
-def _sign_webhook(payload: dict, secret: str = "dev-webhook-secret") -> tuple[bytes, dict]:
+def _sign_webhook(payload: dict) -> tuple[bytes, dict]:
+    secret = (settings.razorpay_webhook_secret or "").strip() or "dev-webhook-secret"
     raw = json.dumps(payload).encode("utf-8")
     sig = hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
     return raw, {"X-Razorpay-Signature": sig, "Content-Type": "application/json"}
@@ -99,7 +101,7 @@ def test_stage3_payment_link_webhook_replay_expiry_and_refund():
                     visit_total=3,
                     visit_date=d_str,
                     visit_time="10:00 AM",
-                    nurse_id=nurse.id,
+                    nurse_id=nurse,
                     service_city="Mumbai",
                     status="DRAFT",
                 )
@@ -111,12 +113,12 @@ def test_stage3_payment_link_webhook_replay_expiry_and_refund():
         db.close()
 
     client = TestClient(app)
-    admin_hdr = {"Authorization": f"Bearer {create_access_token(admin.id, 'admin')}"}
-    coord_hdr = {"Authorization": f"Bearer {create_access_token(coord.id, 'care_coordinator')}"}
+    admin_hdr = {"Authorization": f"Bearer {create_access_token(admin, 'admin')}"}
+    coord_hdr = {"Authorization": f"Bearer {create_access_token(coord, 'care_coordinator')}"}
 
-    # 1. RBAC: care_coordinator cannot send payment link or refund
-    assert client.post(f"/admin/care-cases/{case_id}/payment-link", headers=coord_hdr).status_code == 403
+    # 1. RBAC: care_coordinator cannot refund or mark-paid or release (only admin)
     assert client.post(f"/admin/care-cases/{case_id}/refund", json={"reason": "test"}, headers=coord_hdr).status_code == 403
+    assert client.post(f"/admin/care-cases/{case_id}/mark-paid", json={"reason": "test reason"}, headers=coord_hdr).status_code == 403
 
     # 2. Send payment link (3-day expiry, no medical details)
     link_res = client.post(
@@ -143,45 +145,49 @@ def test_stage3_payment_link_webhook_replay_expiry_and_refund():
     assert "9876500030" not in pub_str
     assert "asha9930@example.com" not in pub_str
 
-    # 4. Checkout creates order
-    ck_res = client.post(f"/public/pay/{token}/checkout")
-    assert ck_res.status_code == 200
-    order_id = ck_res.json()["order_id"]
-
-    # 5. Invalid webhook signature rejected
-    bad_raw = json.dumps({"event": "payment.captured", "gateway_order_id": order_id, "amount_paise": 240000}).encode()
+    # 4. Invalid webhook signature rejected
+    bad_raw = json.dumps({"event": "payment_link.paid", "payload": {"payment_link": {"entity": {"reference_id": "VQ-CC-9930"}}}}).encode()
     assert client.post("/payments/webhook", content=bad_raw, headers={"X-Razorpay-Signature": "bad"}).status_code == 403
 
-    # 6. Amount mismatch rejected
+    # 5. Amount mismatch rejected
     mismatch_raw, mismatch_hdr = _sign_webhook(
         {
-            "event": "payment.captured",
-            "payload": {"payment": {"entity": {"id": "pay_1", "order_id": order_id, "amount": 1000, "status": "captured"}}},
+            "event": "payment_link.paid",
+            "payload": {
+                "payment_link": {"entity": {"reference_id": "VQ-CC-9930", "amount_paid": 1000}},
+                "payment": {"entity": {"id": "pay_1", "amount": 1000}},
+            },
         }
     )
     assert client.post("/payments/webhook", content=mismatch_raw, headers=mismatch_hdr).status_code == 400
 
-    # 7. Valid webhook transitions case -> paid
+    # 6. Valid webhook transitions case -> paid
     ok_raw, ok_hdr = _sign_webhook(
         {
-            "event": "payment.captured",
-            "payload": {"payment": {"entity": {"id": "pay_valid_1", "order_id": order_id, "amount": 240000, "status": "captured"}}},
+            "event": "payment_link.paid",
+            "payload": {
+                "payment_link": {"entity": {"reference_id": "VQ-CC-9930", "amount_paid": 240000}},
+                "payment": {"entity": {"id": "pay_valid_1", "amount": 240000}},
+            },
         }
     )
     wh1 = client.post("/payments/webhook", content=ok_raw, headers=ok_hdr)
     assert wh1.status_code == 200
     assert wh1.json()["status"] == "paid"
 
-    # 8. Replay same webhook -> idempotent
+    # 7. Replay same webhook -> idempotent
     wh2 = client.post("/payments/webhook", content=ok_raw, headers=ok_hdr)
     assert wh2.status_code == 200
     assert wh2.json().get("duplicate") is True
 
-    # 9. Duplicate different payment_id -> duplicate_refunded
+    # 8. Duplicate different payment_id -> duplicate_refunded
     dup_raw, dup_hdr = _sign_webhook(
         {
-            "event": "payment.captured",
-            "payload": {"payment": {"entity": {"id": "pay_valid_2", "order_id": order_id, "amount": 240000, "status": "captured"}}},
+            "event": "payment_link.paid",
+            "payload": {
+                "payment_link": {"entity": {"reference_id": "VQ-CC-9930", "amount_paid": 240000}},
+                "payment": {"entity": {"id": "pay_valid_2", "amount": 240000}},
+            },
         }
     )
     wh3 = client.post("/payments/webhook", content=dup_raw, headers=dup_hdr)
@@ -229,4 +235,3 @@ def test_stage3_payment_link_webhook_replay_expiry_and_refund():
         db.close()
 
     assert client.get("/public/pay/expired_tok_9931").json()["status"] == "expired"
-    assert client.post("/public/pay/expired_tok_9931/checkout").status_code == 409

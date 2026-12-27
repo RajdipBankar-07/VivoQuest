@@ -37,7 +37,7 @@ export default function AdminReportsPage() {
   const router = useRouter();
   const [userName, setUserName] = useState("VivoQuest Admin");
   const [data, setData] = useState<ReportsData | null>(null);
-  const [completedVisits, setCompletedVisits] = useState<{ id: number; patient_name: string; nurse_name: string; visit_date: string; visit_time: string; visit_total?: number }[]>([]);
+  const [completedVisits, setCompletedVisits] = useState<{ id: number; patient_name: string; nurse_name: string; visit_date: string; visit_time: string; visits_in_plan?: number }[]>([]);
   const [extraTests, setExtraTests] = useState<{ visit_id: number | null }[]>([]);
   const [extraItems, setExtraItems] = useState<{ visit_id: number; status: string }[]>([]);
   const [searchPatient, setSearchPatient] = useState("");

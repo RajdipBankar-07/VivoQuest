@@ -6,6 +6,7 @@ _base_db_url = os.environ.get(
     "postgresql+psycopg2://vivoquest:vivoquest_dev@localhost:5434/vivoquest",
 )
 os.environ["DATABASE_URL"] = _base_db_url.rsplit("/", 1)[0] + "/vivoquest_test"
+os.environ["PAYMENT_PROVIDER"] = "mock"
 
 import pytest
 from app.database import Base, engine
@@ -27,4 +28,16 @@ def setup_test_database():
     assert_test_database_url(os.environ.get("DATABASE_URL", ""))
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
-    yield
+    if os.environ.get("VIVOQUEST_TEST_11PM") == "1":
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+
+        fixed_11pm_ist = datetime(2026, 12, 26, 17, 30, 0, tzinfo=timezone.utc)
+        with patch("app.main.datetime") as mock_dt:
+            mock_dt.now.return_value = fixed_11pm_ist
+            mock_dt.side_effect = lambda *a, **kw: datetime(*a, **kw)
+            mock_dt.strptime = datetime.strptime
+            mock_dt.fromisoformat = datetime.fromisoformat
+            yield
+    else:
+        yield

@@ -21,6 +21,9 @@ export default function AdminSettingsPage() {
     { kind: "fee"; nextVal: boolean } | { kind: "retention"; days: number } | null
   >(null);
   const [showReplaceNote, setShowReplaceNote] = useState(false);
+  const [testEmailTo, setTestEmailTo] = useState("");
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [legalPlaceholders, setLegalPlaceholders] = useState<string[]>([]);
   const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
     open: false,
     msg: "",
@@ -48,6 +51,14 @@ export default function AdminSettingsPage() {
         setRetentionDays(String(data.concern_retention_days ?? 365));
         setPaymentProvider(String(data.payment_provider || "mock"));
         setRazorpayLast4(String(data.razorpay_key_last4 || ""));
+        fetch(`${API_URL}/admin/settings/legal-status`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((ld) => {
+            if (ld?.placeholder_files) setLegalPlaceholders(ld.placeholder_files);
+          })
+          .catch(() => {});
       } catch {
         setError("Could not connect to backend.");
       } finally {
@@ -99,6 +110,13 @@ export default function AdminSettingsPage() {
         title="Settings"
         subtitle="Billing visibility, concern retention, and masked gateway status"
       />
+
+      {legalPlaceholders.length > 0 && (
+        <div className="mb-6 rounded-2xl border border-[#F5C2C7] bg-[#FBE9EA] px-4 py-3 text-xs font-semibold text-[#B42332]">
+          Legal placeholder warning: Replace lawyer placeholder text in{" "}
+          <span className="font-bold">docs/legal/</span> ({legalPlaceholders.join(", ")}) before going live in production.
+        </div>
+      )}
 
       {error && (
         <div className="mb-6">
@@ -178,8 +196,13 @@ export default function AdminSettingsPage() {
                 <div className="flex items-center gap-3">
                   <KeyRound className="h-5 w-5 text-[#4520B8]" />
                   <div>
-                    <div className="text-sm font-bold text-[#17143A]">
-                      Active Provider: <span className="uppercase">{paymentProvider}</span>
+                    <div className="flex items-center gap-2 text-sm font-bold text-[#17143A]">
+                      <span>Active Provider: <span className="uppercase">{paymentProvider}</span></span>
+                      {(paymentProvider === "mock" || !razorpayLast4) && (
+                        <span className="rounded-full bg-[#FFE7A8] px-2.5 py-0.5 text-[11px] font-semibold text-[#8A5A00]">
+                          Test mode
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-[#667085]">
                       Key ID: {razorpayLast4 ? `****${razorpayLast4}` : "Not configured (mock mode)"}
@@ -199,6 +222,48 @@ export default function AdminSettingsPage() {
               )}
             </div>
           )}
+        </Card>
+        <Card title="Email (SMTP)" subtitle="SMTP_PASSWORD is never sent to or shown in the browser">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="flex-1">
+              <Input
+                label="Recipient email"
+                type="email"
+                placeholder="you@example.com"
+                value={testEmailTo}
+                onChange={(e) => setTestEmailTo(e.target.value)}
+              />
+            </div>
+            <Button
+              variant="secondary"
+              loading={sendingTestEmail}
+              onClick={async () => {
+                if (!testEmailTo.trim()) return;
+                const sess = getAdminSession();
+                if (!sess) return;
+                setSendingTestEmail(true);
+                try {
+                  const res = await fetch(`${API_URL}/admin/settings/test-email`, {
+                    method: "POST",
+                    headers: { Authorization: `Bearer ${sess.token}`, "Content-Type": "application/json" },
+                    body: JSON.stringify({ to_email: testEmailTo.trim() }),
+                  });
+                  const d = await res.json();
+                  setToast({
+                    open: true,
+                    msg: d.detail || (d.ok ? "Test email sent." : "SMTP not configured."),
+                    tone: d.ok ? "success" : "error",
+                  });
+                } catch {
+                  setToast({ open: true, msg: "Failed to send test email.", tone: "error" });
+                } finally {
+                  setSendingTestEmail(false);
+                }
+              }}
+            >
+              Send test email
+            </Button>
+          </div>
         </Card>
       </div>
 

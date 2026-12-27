@@ -1,6 +1,8 @@
 from fastapi.testclient import TestClient
 
+from app.database import SessionLocal
 from app.main import app
+from app.models import PlatformFeeConfig
 
 
 def _login_headers(client: TestClient, email: str, password: str) -> dict[str, str]:
@@ -36,6 +38,16 @@ def test_group_c_validation_limits_and_audit_logs():
             json={"staff_type": "nursing", "fee_percent": 12, "note": "valid fee"},
         )
         assert ok_fee.status_code == 201
+        created_fee_id = ok_fee.json()["id"]
+        try:
+            _ = created_fee_id
+        finally:
+            db = SessionLocal()
+            try:
+                db.query(PlatformFeeConfig).filter(PlatformFeeConfig.id == created_fee_id).delete()
+                db.commit()
+            finally:
+                db.close()
 
         # 2. Refund policy percent 0..100 and negative deduction rejected
         assert (

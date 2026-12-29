@@ -180,11 +180,11 @@ def test_parallel_double_booking_race():
         pid2, _, _ = _create_patient_with_plan_and_visit(client, admin_h, doctor_h, pat2_uid, "Race B", "2026-12-25", fake_b)
 
         def _assign(pid: int):
-            with patch("app.main.care_client.get_patient", return_value=fake_a):
-                return client.post(f"/admin/patients/{pid}/assign-nurse", headers=admin_h, json={"nurse_id": nurse_id}).status_code
+            return client.post(f"/admin/patients/{pid}/assign-nurse", headers=admin_h, json={"nurse_id": nurse_id}).status_code
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            statuses = list(pool.map(_assign, [pid1, pid2]))
+        with patch("app.main.care_client.get_patient", return_value=fake_a):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                statuses = list(pool.map(_assign, [pid1, pid2]))
 
         assert sorted(statuses) == [200, 409]
 

@@ -421,10 +421,10 @@ export default function OverviewCharts({
             <Link href="/admin/visits" className="rounded-xl bg-[#F3EFFE] px-2.5 py-1.5 text-[11px] font-bold text-[#4520B8] hover:bg-[#EAE4FF]">
               Assign a visit
             </Link>
-            <Link href="/admin/nurses" className="rounded-xl bg-[#F3EFFE] px-2.5 py-1.5 text-[11px] font-bold text-[#4520B8] hover:bg-[#EAE4FF]">
+            <Link href="/admin/accounts" className="rounded-xl bg-[#F3EFFE] px-2.5 py-1.5 text-[11px] font-bold text-[#4520B8] hover:bg-[#EAE4FF]">
               Add a nurse
             </Link>
-            <Link href="/admin/patients" className="rounded-xl bg-[#F3EFFE] px-2.5 py-1.5 text-[11px] font-bold text-[#4520B8] hover:bg-[#EAE4FF]">
+            <Link href="/admin/visits?day_tab=to_schedule" className="rounded-xl bg-[#F3EFFE] px-2.5 py-1.5 text-[11px] font-bold text-[#4520B8] hover:bg-[#EAE4FF]">
               Approve plans
             </Link>
           </div>

@@ -20,6 +20,7 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [otpCode, setOtpCode] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
   const [error, setError] = useState("");
   const [appOnlyNotice, setAppOnlyNotice] = useState(false);
   const [info, setInfo] = useState("");
@@ -112,6 +113,10 @@ export default function LoginPage() {
     if (loading) return;
     setError("");
     setInfo("");
+    if (newPassword !== confirmNewPassword) {
+      setError(isMr ? "दोन्ही पासवर्ड एकसारखे नाहीत" : "Both passwords must match");
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch(`${API_URL}/auth/reset-password`, {
@@ -128,6 +133,7 @@ export default function LoginPage() {
       setPassword("");
       setOtpCode("");
       setNewPassword("");
+      setConfirmNewPassword("");
       setMode("login");
     } catch {
       setError("Could not connect to server");
@@ -452,8 +458,23 @@ export default function LoginPage() {
                     id="reset-pass"
                     type="password"
                     required
+                    minLength={8}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
+                    className="mt-1.5 h-[48px] w-full rounded-[12px] border border-[#D9D2EE] bg-white px-4 text-[15px] text-[#17143A]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="reset-pass-confirm" className="block text-[13.5px] font-bold text-[#17143A]">
+                    {isMr ? "नवीन पासवर्ड पुन्हा टाका" : "Confirm new password"}
+                  </label>
+                  <input
+                    id="reset-pass-confirm"
+                    type="password"
+                    required
+                    minLength={8}
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
                     className="mt-1.5 h-[48px] w-full rounded-[12px] border border-[#D9D2EE] bg-white px-4 text-[15px] text-[#17143A]"
                   />
                 </div>

@@ -1079,7 +1079,7 @@ export function upsertPatientCheckin(
   });
 }
 
-export type CareRequestType = "CHECKUP_VISIT" | "FEW_HOURS" | "FULL_DAY" | "BED_CARE" | "OTHER";
+export type CareRequestType = "CHECKUP_VISIT" | "FEW_HOURS" | "FULL_DAY" | "NIGHT_SHIFT" | "BED_CARE" | "OTHER";
 export type ExtraCareStaffType = "nursing" | "non_nursing" | "not_sure";
 export type CareRequestStatus =
   | "sent"
@@ -1112,7 +1112,7 @@ export interface CareRequestItem {
   start_time?: string;
   duration_text: string;
   duration_value?: number;
-  duration_unit?: "hours" | "days" | "24h";
+  duration_unit?: "hours" | "days" | "24h" | "night";
   hours_per_day?: number | null;
   note: string;
   original_text?: string;
@@ -1180,7 +1180,7 @@ export function createPatientCareRequest(
     start_time?: string;
     duration_text?: string;
     duration_value?: number;
-    duration_unit?: "hours" | "days" | "24h";
+    duration_unit?: "hours" | "days" | "24h" | "night";
     hours_per_day?: number | null;
     note: string;
     original_text?: string;
@@ -1218,6 +1218,29 @@ export interface ExtraCareQuote {
   terms_version: number;
 }
 
+export interface RefundPolicyTierItem {
+  id: number;
+  min_hours_before_start: number;
+  refund_percent: number;
+  deduction_paise: number;
+  label: string;
+}
+
+export interface ActiveRefundPolicy {
+  scope?: string;
+  enabled?: boolean;
+  version: number;
+  terms_text: string;
+  tiers: RefundPolicyTierItem[];
+}
+
+export function fetchRefundPolicy(
+  token: string,
+  scope: "extra_care" | "care_cases" | "store" = "extra_care"
+): Promise<ActiveRefundPolicy> {
+  return apiFetch(`/refund-policy?scope=${encodeURIComponent(scope)}`, token);
+}
+
 export interface ExtraCarePaymentInfo {
   id: number;
   care_request_id: number;
@@ -1245,6 +1268,26 @@ export function fetchExtraCareAvailability(token: string): Promise<ExtraCareAvai
   return apiFetch("/extra-care/availability", token);
 }
 
+export interface ExtraCareRateCard {
+  id: number;
+  staff_type: "nursing" | "non_nursing";
+  day_hourly_rate_paise: number;
+  night_hourly_rate_paise: number;
+  night_start_hour: number;
+  night_end_hour: number;
+  minimum_hours: number;
+  full_day_rate_paise: number | null;
+  flat_24h_rate_paise: number | null;
+  night_shift_rate_paise: number | null;
+  currency: string;
+}
+
+export function fetchExtraCareRateCards(
+  token: string
+): Promise<{ nursing: ExtraCareRateCard | null; non_nursing: ExtraCareRateCard | null }> {
+  return apiFetch("/extra-care/rate-cards", token);
+}
+
 export function fetchExtraCareQuote(
   token: string,
   payload: {
@@ -1253,7 +1296,7 @@ export function fetchExtraCareQuote(
     start_date: string;
     start_time: string;
     duration_value: number;
-    duration_unit: "hours" | "days" | "24h";
+    duration_unit: "hours" | "days" | "24h" | "night";
     hours_per_day?: number | null;
   }
 ): Promise<ExtraCareQuote> {
@@ -2050,6 +2093,18 @@ export function createCoverRequest(
   });
 }
 
+export function escalateVisitCoverToAdmin(
+  token: string,
+  visitId: number,
+  reason: string = "",
+  area: string = ""
+): Promise<{ ok: boolean; visit_id: number; cover_needed: boolean; area: string }> {
+  return apiFetch(`/nurse/visits/${visitId}/cover-escalate`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason, area }),
+  });
+}
+
 export function fetchIncomingCoverRequests(token: string): Promise<CoverRequestItem[]> {
   return apiFetch("/nurse/cover-requests/incoming", token);
 }
@@ -2802,6 +2857,36 @@ export function addVisitExtraItem(
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export interface ExtraChargesPaymentLinkResponse {
+  ok: boolean;
+  visit_id: number;
+  amount_paise: number;
+  amount_rupees: number;
+  payment_link_id: string;
+  payment_url: string;
+  provider: string;
+}
+
+export function createNurseExtraChargesPaymentLink(
+  token: string,
+  visitId: number,
+  amountRupees?: number
+): Promise<ExtraChargesPaymentLinkResponse> {
+  return apiFetch(`/nurse/visits/${visitId}/extra-charges/payment-link`, token, {
+    method: "POST",
+    body: amountRupees && amountRupees > 0 ? JSON.stringify({ amount_rupees: amountRupees }) : undefined,
+  });
+}
+
+export function getNurseExtraChargesPaymentStatus(
+  token: string,
+  visitId: number,
+  linkId?: string | null
+): Promise<{ ok: boolean; visit_id: number; settled: boolean; charges_status: string }> {
+  const qs = linkId ? `?link_id=${encodeURIComponent(linkId)}` : "";
+  return apiFetch(`/nurse/visits/${visitId}/extra-charges/payment-status${qs}`, token);
 }
 
 export interface WoundPhotoItem {

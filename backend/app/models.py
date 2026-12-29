@@ -1096,7 +1096,9 @@ class ExtraCareRateCard(Base):
     night_start_hour: Mapped[int] = mapped_column(Integer, default=22, nullable=False)
     night_end_hour: Mapped[int] = mapped_column(Integer, default=6, nullable=False)
     minimum_hours: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    full_day_rate_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
     flat_24h_rate_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    night_shift_rate_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
     currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -1111,6 +1113,8 @@ class RefundPolicyTier(Base):
     __tablename__ = "refund_policy_tiers"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    scope: Mapped[str] = mapped_column(String(32), default="extra_care", nullable=False, index=True)
+    scope_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     min_hours_before_start: Mapped[int] = mapped_column(Integer, nullable=False)
     refund_percent: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
     deduction_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

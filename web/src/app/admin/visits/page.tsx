@@ -4,10 +4,21 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Calendar, ChevronDown, ChevronUp, Download, FileText, Search, UserCheck } from "lucide-react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import AppShell from "@/components/AppShell";
 import {
   Button,
   Card,
+  ChartCard,
   ConfirmDialog,
   EmptyState,
   ErrorState,
@@ -30,6 +41,9 @@ interface DischargeVisitRow {
   visits_in_plan: number | null;
   nurse_id: number | null;
   nurse_short_name: string | null;
+  staff_type?: string;
+  doctor_id?: number | null;
+  doctor_name?: string | null;
   visit_date: string;
   visit_time: string;
   service_state: string;
@@ -59,14 +73,18 @@ interface DischargePlanItem {
 interface VisitsSummaryPayload {
   today_ist: string;
   tab_counts: {
+    yesterday?: number;
     today: number;
     tomorrow: number;
     day_after: number;
     this_week: number;
+    this_month?: number;
     later: number;
+    past?: number;
     completed: number;
     needs_attention: number;
     to_schedule: number;
+    all?: number;
   };
   day_summary: {
     total: number;
@@ -75,8 +93,30 @@ interface VisitsSummaryPayload {
     remaining: number;
     needs_nurse: number;
   };
+  yesterday_summary?: {
+    total: number;
+    completed: number;
+    ongoing: number;
+    remaining: number;
+    needs_nurse: number;
+    problems: number;
+  };
+  state_counts?: Record<string, number>;
   city_counts: Record<string, number>;
   coming_days: Array<{ date: string; label: string; count: number }>;
+  chart_days?: Array<{
+    date: string;
+    label: string;
+    completed: number;
+    ongoing: number;
+    remaining: number;
+    needs_nurse: number;
+    problems: number;
+    total: number;
+  }>;
+  doctors?: Array<{ id: number; full_name: string }>;
+  patients?: Array<{ id: number; name: string }>;
+  upcoming_dates?: Array<{ date: string; count: number }>;
   totals: {
     today: number;
     tomorrow: number;
@@ -96,14 +136,18 @@ interface NurseOption {
 }
 
 type DayTabKey =
+  | "yesterday"
   | "today"
   | "tomorrow"
   | "day_after"
   | "this_week"
+  | "this_month"
   | "later"
+  | "past"
   | "completed"
   | "needs_attention"
-  | "to_schedule";
+  | "to_schedule"
+  | "all";
 
 function fmtChipDate(dateStr: string): string {
   const d = new Date(`${dateStr}T00:00:00+05:30`);
@@ -120,10 +164,15 @@ export default function AdminVisitsPage() {
   const router = useRouter();
   const [userName, setUserName] = useState("VivoQuest Admin");
   const [dayTab, setDayTab] = useState<DayTabKey>("today");
+  const [dateStr, setDateStr] = useState("");
+  const [stateFilter, setStateFilter] = useState("all");
   const [cityFilter, setCityFilter] = useState("all");
   const [areaFilter, setAreaFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [staffTypeFilter, setStaffTypeFilter] = useState("all");
   const [nurseFilter, setNurseFilter] = useState("all");
+  const [doctorFilter, setDoctorFilter] = useState("all");
+  const [patientFilter, setPatientFilter] = useState("all");
   const [planFilter, setPlanFilter] = useState("all");
   const [searchText, setSearchText] = useState("");
   const [page, setPage] = useState(1);
@@ -155,6 +204,20 @@ export default function AdminVisitsPage() {
   const [cancelVisitReason, setCancelVisitReason] = useState("");
   const [busyVisitAction, setBusyVisitAction] = useState(false);
 
+  const [reportOpen, setReportOpen] = useState(false);
+  const [repFormat, setRepFormat] = useState<"pdf" | "csv">("pdf");
+  const [repPeriod, setRepPeriod] = useState("today");
+  const [repDate, setRepDate] = useState("");
+  const [repState, setRepState] = useState("all");
+  const [repCity, setRepCity] = useState("all");
+  const [repArea, setRepArea] = useState("all");
+  const [repStaffType, setRepStaffType] = useState("all");
+  const [repStatus, setRepStatus] = useState("all");
+  const [repNurse, setRepNurse] = useState("all");
+  const [repDoctor, setRepDoctor] = useState("all");
+  const [repPatient, setRepPatient] = useState("all");
+  const [repBusy, setRepBusy] = useState(false);
+
   const loadAll = useCallback(
     async (token: string, silent = false) => {
       if (!silent) setLoading(true);
@@ -162,10 +225,15 @@ export default function AdminVisitsPage() {
       try {
         const p = new URLSearchParams();
         p.set("day_tab", dayTab === "to_schedule" ? "today" : dayTab);
+        if (dateStr) p.set("date_str", dateStr);
+        p.set("state", stateFilter);
         p.set("city", cityFilter);
         p.set("area", areaFilter);
         p.set("status_filter", statusFilter);
+        p.set("staff_type", staffTypeFilter);
         if (nurseFilter !== "all") p.set("nurse_id", nurseFilter);
+        if (doctorFilter !== "all") p.set("doctor_id", doctorFilter);
+        if (patientFilter !== "all") p.set("patient_id", patientFilter);
         if (planFilter !== "all") p.set("plan_id", planFilter);
         if (searchText.trim()) p.set("q", searchText.trim());
         p.set("page", String(page));
@@ -217,7 +285,22 @@ export default function AdminVisitsPage() {
         if (!silent) setLoading(false);
       }
     },
-    [areaFilter, cityFilter, dayTab, nurseFilter, page, planFilter, router, searchText, statusFilter],
+    [
+      areaFilter,
+      cityFilter,
+      dateStr,
+      dayTab,
+      doctorFilter,
+      nurseFilter,
+      page,
+      patientFilter,
+      planFilter,
+      router,
+      searchText,
+      staffTypeFilter,
+      stateFilter,
+      statusFilter,
+    ],
   );
 
   useEffect(() => {
@@ -390,34 +473,105 @@ export default function AdminVisitsPage() {
     }
   }
 
-  function handleExportCsv() {
-    const rows = summary?.items || [];
-    const header = ["Visit ID", "Time", "Date", "Patient", "City", "Area", "Nurse", "Status", "Plan"];
-    const lines = [header.map(csvSafeCell).join(",")];
-    for (const r of rows) {
-      lines.push(
-        [
-          `#${r.id}`,
-          r.visit_time,
-          r.visit_date,
-          r.patient_short_name,
-          r.service_city,
-          r.service_area,
-          r.nurse_short_name || "Not assigned",
-          r.display_status,
-          r.plan_id ? `Plan #${r.plan_id} (${r.visit_number ?? ""}/${r.visits_in_plan ?? ""})` : "—",
-        ]
-          .map(csvSafeCell)
-          .join(","),
-      );
+  function openReportModal() {
+    setRepFormat("pdf");
+    setRepPeriod(dayTab === "to_schedule" ? "today" : dayTab);
+    setRepDate(dateStr);
+    setRepState(stateFilter);
+    setRepCity(cityFilter);
+    setRepArea(areaFilter);
+    setRepStaffType(staffTypeFilter);
+    setRepStatus(statusFilter);
+    setRepNurse(nurseFilter);
+    setRepDoctor(doctorFilter);
+    setRepPatient(patientFilter);
+    setReportOpen(true);
+  }
+
+  async function handleDownloadReport() {
+    const sess = getAdminSession();
+    if (!sess || repBusy) return;
+    setRepBusy(true);
+    try {
+      const p = new URLSearchParams();
+      p.set("day_tab", repPeriod);
+      if (repDate) p.set("date_str", repDate);
+      p.set("state", repState);
+      p.set("city", repCity);
+      p.set("area", repArea);
+      p.set("status_filter", repStatus);
+      p.set("staff_type", repStaffType);
+      if (repNurse !== "all") p.set("nurse_id", repNurse);
+      if (repDoctor !== "all") p.set("doctor_id", repDoctor);
+      if (repPatient !== "all") p.set("patient_id", repPatient);
+
+      const tagParts = [
+        repDate || repPeriod,
+        repCity !== "all" ? repCity : repState !== "all" ? repState : null,
+        repStaffType !== "all" ? repStaffType : null,
+      ].filter(Boolean);
+
+      if (repFormat === "pdf") {
+        const res = await fetch(`${API_URL}/admin/visits/export-pdf?${p.toString()}`, {
+          headers: { Authorization: `Bearer ${sess.token}` },
+        });
+        if (!res.ok) {
+          setError("Could not generate PDF report.");
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `vivoquest-visits-${tagParts.join("-")}.pdf`;
+        a.click();
+        URL.revokeObjectURL(url);
+      } else {
+        p.set("page", "1");
+        p.set("limit", "500");
+        const res = await fetch(`${API_URL}/admin/visits/summary?${p.toString()}`, {
+          headers: { Authorization: `Bearer ${sess.token}` },
+        });
+        if (!res.ok) {
+          setError("Could not export CSV report.");
+          return;
+        }
+        const d: VisitsSummaryPayload = await res.json();
+        const rows = d.items || [];
+        const header = ["Visit ID", "Time", "Date", "Patient", "State", "City", "Area", "Staff Type", "Nurse", "Doctor", "Status", "Plan"];
+        const lines = [header.map(csvSafeCell).join(",")];
+        for (const r of rows) {
+          lines.push(
+            [
+              `#${r.id}`,
+              r.visit_time,
+              r.visit_date,
+              r.patient_short_name,
+              r.service_state,
+              r.service_city,
+              r.service_area,
+              r.staff_type === "non_nursing" ? "Non-Nursing" : "Nursing",
+              r.nurse_short_name || "Not assigned",
+              r.doctor_name || "—",
+              r.display_status,
+              r.plan_id ? `Plan #${r.plan_id} (${r.visit_number ?? ""}/${r.visits_in_plan ?? ""})` : "—",
+            ]
+              .map(csvSafeCell)
+              .join(","),
+          );
+        }
+        const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `vivoquest-visits-${tagParts.join("-")}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+      setReportOpen(false);
+    } finally {
+      setRepBusy(false);
     }
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `visits-${dayTab}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
   }
 
   const tc = summary?.tab_counts;
@@ -426,6 +580,8 @@ export default function AdminVisitsPage() {
   const pctCompleted = totalDay ? Math.round(((ds?.completed || 0) / totalDay) * 100) : 0;
   const pctOngoing = totalDay ? Math.round(((ds?.ongoing || 0) / totalDay) * 100) : 0;
   const pctRemaining = totalDay ? Math.round(((ds?.remaining || 0) / totalDay) * 100) : 0;
+  const chartDays = summary?.chart_days || [];
+  const maxChartTotal = Math.max(1, ...chartDays.map((c) => c.total));
   const maxComing = Math.max(1, ...(summary?.coming_days || []).map((c) => c.count));
 
   return (
@@ -440,18 +596,24 @@ export default function AdminVisitsPage() {
         title="Visits"
         subtitle="Visits from discharge summary plans, by day and by city."
         action={
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="secondary"
-              onClick={handleExportCsv}
-              disabled={!summary || summary.items.length === 0}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openReportModal}
+              disabled={!summary}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#DDD6F3] bg-white px-4 py-2 text-xs font-bold text-[#4520B8] shadow-xs transition hover:bg-[#FAF8FF] disabled:opacity-40 cursor-pointer"
             >
-              <Download className="h-4 w-4" />
-              Export CSV
-            </Button>
-            <Button variant="primary" onClick={() => setDayTab("needs_attention")}>
-              Assign visits
-            </Button>
+              <Download className="h-4 w-4 shrink-0" />
+              <span>Download Report</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDayTab("needs_attention")}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#4520B8] px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:opacity-95 cursor-pointer"
+            >
+              <UserCheck className="h-4 w-4 shrink-0" />
+              <span>Assign visits</span>
+            </button>
           </div>
         }
       />
@@ -462,21 +624,21 @@ export default function AdminVisitsPage() {
         </div>
       )}
 
-      {/* Date & Queue Tabs */}
-      <div className="mb-5 flex flex-wrap gap-2" role="tablist" aria-label="Visits schedule tabs">
+      {/* Clean Date & Queue Tabs */}
+      <div className="mb-3 flex flex-wrap items-center gap-2" role="tablist" aria-label="Visits schedule tabs">
         {(
           [
             { key: "today", label: "Today", count: tc?.today ?? 0 },
             { key: "tomorrow", label: "Tomorrow", count: tc?.tomorrow ?? 0 },
-            { key: "day_after", label: "Day after", count: tc?.day_after ?? 0 },
             { key: "this_week", label: "This week", count: tc?.this_week ?? 0 },
-            { key: "later", label: "Later", count: tc?.later ?? 0 },
-            { key: "completed", label: "Completed", count: tc?.completed ?? 0 },
+            { key: "this_month", label: "This month", count: tc?.this_month ?? 0 },
+            { key: "past", label: "Past", count: tc?.past ?? 0 },
             { key: "needs_attention", label: "Needs attention", count: tc?.needs_attention ?? 0 },
             { key: "to_schedule", label: "To schedule", count: tc?.to_schedule ?? plans.length },
+            { key: "all", label: "All", count: tc?.all ?? 0 },
           ] as Array<{ key: DayTabKey; label: string; count: number }>
         ).map((t) => {
-          const active = dayTab === t.key;
+          const active = !dateStr && dayTab === t.key;
           const isSched = t.key === "to_schedule";
           return (
             <button
@@ -485,6 +647,7 @@ export default function AdminVisitsPage() {
               role="tab"
               aria-selected={active}
               onClick={() => {
+                setDateStr("");
                 setDayTab(t.key);
                 setPage(1);
               }}
@@ -500,7 +663,56 @@ export default function AdminVisitsPage() {
             </button>
           );
         })}
+
+        <div className="ml-auto flex items-center gap-2">
+          <input
+            type="date"
+            aria-label="Pick exact date"
+            value={dateStr}
+            onChange={(e) => {
+              setDateStr(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-xl border border-[#E4DFF5] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#17143A]"
+          />
+          {dateStr ? (
+            <button
+              type="button"
+              onClick={() => setDateStr("")}
+              className="rounded-full bg-[#F4F0FF] px-2.5 py-1 text-[11px] font-bold text-[#4520B8] hover:bg-[#EAE4FF]"
+            >
+              Clear date
+            </button>
+          ) : null}
+        </div>
       </div>
+
+      {/* Upcoming Dates Quick-Jump Bar */}
+      {(summary?.upcoming_dates || []).length > 0 && dayTab !== "to_schedule" && (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-bold text-[#667085] mr-1">Upcoming dates with visits:</span>
+          {(summary?.upcoming_dates || []).map((ud) => {
+            const active = dateStr === ud.date;
+            return (
+              <button
+                key={ud.date}
+                type="button"
+                onClick={() => {
+                  setDateStr(active ? "" : ud.date);
+                  setPage(1);
+                }}
+                className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                  active
+                    ? "bg-[#4520B8] text-white"
+                    : "border border-[#E4DFF5] bg-white text-[#4520B8] hover:bg-[#F3EFFE]"
+                }`}
+              >
+                {fmtChipDate(ud.date)} ({ud.count})
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Pending Plans to Schedule (shown at top on Today or To schedule tab) */}
       {(dayTab === "to_schedule" || dayTab === "today") && plans.length > 0 && (
@@ -668,14 +880,30 @@ export default function AdminVisitsPage() {
       )}
 
       {/* Day Summary Card */}
-      {dayTab !== "to_schedule" && summary && (
+      {dayTab !== "to_schedule" && summary && (() => {
+        const isFutureDate = Boolean(dateStr && dateStr > summary.today_ist);
+        const isPastDate = Boolean(dateStr && dateStr < summary.today_ist);
+        const whereList = Object.entries(summary.city_counts || {})
+          .map(([c, n]) => `${c} (${n})`)
+          .join(" · ");
+        return (
         <Card className="mb-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-extrabold text-[#17143A]">
-              {dayTab === "today" ? `Today, ${fmtChipDate(summary.today_ist)}` : "Selected view summary"}
+              {isFutureDate
+                ? `Scheduled for ${fmtChipDate(dateStr)}`
+                : isPastDate
+                  ? `Past Date · ${fmtChipDate(dateStr)}`
+                  : dateStr
+                    ? `Today · ${fmtChipDate(dateStr)}`
+                    : dayTab === "today"
+                      ? `Today, ${fmtChipDate(summary.today_ist)}`
+                      : "Selected view summary"}
             </h2>
             <span className="text-xs font-semibold text-[#667085]">
-              {ds?.completed ?? 0} of {totalDay} visits completed
+              {isFutureDate
+                ? `${totalDay} scheduled${whereList ? ` · Where: ${whereList}` : ""}`
+                : `${ds?.completed ?? 0} of ${totalDay} visits completed`}
             </span>
           </div>
 
@@ -685,83 +913,263 @@ export default function AdminVisitsPage() {
             <div style={{ width: `${pctRemaining}%` }} className="bg-[#F59E0B]" />
           </div>
 
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <div className="rounded-2xl bg-[#FAF8FF] p-3.5">
-              <div className="text-xs font-semibold text-[#667085]">Total</div>
-              <div className="mt-1 text-2xl font-extrabold text-[#17143A]">{ds?.total ?? 0}</div>
+          {isFutureDate ? (
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-2xl bg-[#FAF8FF] p-3.5">
+                <div className="text-xs font-semibold text-[#667085]">Total Scheduled</div>
+                <div className="mt-1 text-2xl font-extrabold text-[#17143A]">{ds?.total ?? 0}</div>
+              </div>
+              <div className="rounded-2xl bg-[#ECFDF5] p-3.5">
+                <div className="text-xs font-semibold text-[#18845B]">Assigned / Planned</div>
+                <div className="mt-1 text-2xl font-extrabold text-[#18845B]">{ds?.remaining ?? 0}</div>
+              </div>
+              <div className="rounded-2xl bg-[#FEF2F2] p-3.5">
+                <div className="text-xs font-semibold text-[#B42318]">Needs Nurse</div>
+                <div className="mt-1 text-2xl font-extrabold text-[#B42318]">{ds?.needs_nurse ?? 0}</div>
+              </div>
+              <div className="rounded-2xl bg-[#F3EFFE] p-3.5">
+                <div className="text-xs font-semibold text-[#4520B8]">Where Visits Are</div>
+                <div className="mt-1 text-sm font-extrabold text-[#4520B8]">{whereList || "No visits scheduled"}</div>
+              </div>
             </div>
-            <div className="rounded-2xl bg-[#ECFDF5] p-3.5">
-              <div className="text-xs font-semibold text-[#18845B]">Completed</div>
-              <div className="mt-1 text-2xl font-extrabold text-[#18845B]">{ds?.completed ?? 0}</div>
+          ) : (
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="rounded-2xl bg-[#FAF8FF] p-3.5">
+                <div className="text-xs font-semibold text-[#667085]">Total</div>
+                <div className="mt-1 text-2xl font-extrabold text-[#17143A]">{ds?.total ?? 0}</div>
+              </div>
+              <div className="rounded-2xl bg-[#ECFDF5] p-3.5">
+                <div className="text-xs font-semibold text-[#18845B]">Completed</div>
+                <div className="mt-1 text-2xl font-extrabold text-[#18845B]">{ds?.completed ?? 0}</div>
+              </div>
+              <div className="rounded-2xl bg-[#F3EFFE] p-3.5">
+                <div className="text-xs font-semibold text-[#4520B8]">Ongoing now</div>
+                <div className="mt-1 text-2xl font-extrabold text-[#4520B8]">{ds?.ongoing ?? 0}</div>
+              </div>
+              <div className="rounded-2xl bg-[#FFFBEB] p-3.5">
+                <div className="text-xs font-semibold text-[#8A4B00]">Remaining</div>
+                <div className="mt-1 text-2xl font-extrabold text-[#8A4B00]">{ds?.remaining ?? 0}</div>
+              </div>
+              <div className="rounded-2xl bg-[#FEF2F2] p-3.5">
+                <div className="text-xs font-semibold text-[#B42318]">Needs nurse</div>
+                <div className="mt-1 text-2xl font-extrabold text-[#B42318]">{ds?.needs_nurse ?? 0}</div>
+              </div>
             </div>
-            <div className="rounded-2xl bg-[#F3EFFE] p-3.5">
-              <div className="text-xs font-semibold text-[#4520B8]">Ongoing now</div>
-              <div className="mt-1 text-2xl font-extrabold text-[#4520B8]">{ds?.ongoing ?? 0}</div>
+          )}
+          {/* Balanced 12-col Analytics Row: Recharts 14-Day Chart (8 cols) + Yesterday & Totals (4 cols) */}
+          <div className="mt-5 grid gap-5 lg:grid-cols-12">
+            <div className="lg:col-span-8">
+              <ChartCard
+                title={dateStr ? `14-Day Visits Trend around ${fmtChipDate(dateStr)}` : "14-Day Visits Trend (Past 7 Days → Next 7 Days)"}
+                subtitle={dateStr ? `Centered on ${dateStr} — click any bar or Clear date to reset` : "Click any day bar to view visits for that exact date"}
+              >
+                <div className="h-[230px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={chartDays}
+                      onClick={(state: any) => {
+                        const clickedDate = state?.activePayload?.[0]?.payload?.date;
+                        if (clickedDate) {
+                          setDateStr((prev) => (prev === clickedDate ? "" : clickedDate));
+                          setPage(1);
+                        }
+                      }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E4DFF5" vertical={false} />
+                      <XAxis dataKey="label" tick={{ fontSize: 10, fill: "#667085" }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#667085" }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <Bar dataKey="completed" name="Completed" stackId="v" fill="#18845B" />
+                      <Bar dataKey="ongoing" name="Ongoing" stackId="v" fill="#4520B8" />
+                      <Bar dataKey="remaining" name="Remaining" stackId="v" fill="#F59E0B" />
+                      <Bar dataKey="problems" name="Problems / Needs Nurse" stackId="v" fill="#EF4444" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </ChartCard>
             </div>
-            <div className="rounded-2xl bg-[#FFFBEB] p-3.5">
-              <div className="text-xs font-semibold text-[#8A4B00]">Remaining</div>
-              <div className="mt-1 text-2xl font-extrabold text-[#8A4B00]">{ds?.remaining ?? 0}</div>
-            </div>
-            <div className="rounded-2xl bg-[#FEF2F2] p-3.5">
-              <div className="text-xs font-semibold text-[#B42318]">Needs nurse</div>
-              <div className="mt-1 text-2xl font-extrabold text-[#B42318]">{ds?.needs_nurse ?? 0}</div>
+
+            <div className="space-y-4 lg:col-span-4">
+              {summary?.yesterday_summary && (
+                <Card title="Yesterday's Snapshot" subtitle="Completed vs remaining & problems">
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-xl bg-[#ECFDF5] p-2.5">
+                      <div className="text-lg font-extrabold text-[#18845B]">{summary.yesterday_summary.completed}</div>
+                      <div className="text-[11px] font-semibold text-[#18845B]">Completed</div>
+                    </div>
+                    <div className="rounded-xl bg-[#FFFBEB] p-2.5">
+                      <div className="text-lg font-extrabold text-[#8A4B00]">{summary.yesterday_summary.remaining}</div>
+                      <div className="text-[11px] font-semibold text-[#8A4B00]">Remaining</div>
+                    </div>
+                    <div className="rounded-xl bg-[#FEF2F2] p-2.5">
+                      <div className="text-lg font-extrabold text-[#B42318]">{summary.yesterday_summary.problems}</div>
+                      <div className="text-[11px] font-semibold text-[#B42318]">Problems</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDateStr("");
+                      setDayTab("yesterday");
+                      setPage(1);
+                    }}
+                    className="mt-3 w-full rounded-xl border border-[#E4DFF5] bg-[#FAF8FF] py-1.5 text-xs font-bold text-[#4520B8] hover:bg-[#F0EBFF]"
+                  >
+                    View Yesterday&apos;s Visits ({summary.yesterday_summary.total})
+                  </button>
+                </Card>
+              )}
+
+              <Card title="Quick Totals">
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <dt className="text-[#667085]">Today</dt>
+                    <dd className="font-extrabold text-[#17143A]">{summary?.totals.today ?? 0}</dd>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <dt className="text-[#667085]">Tomorrow</dt>
+                    <dd className="font-extrabold text-[#17143A]">{summary?.totals.tomorrow ?? 0}</dd>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <dt className="text-[#667085]">Month Done</dt>
+                    <dd className="font-extrabold text-[#18845B]">{summary?.totals.completed_month ?? 0}</dd>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <dt className="text-[#667085]">Unassigned</dt>
+                    <dd className="font-extrabold text-[#B42318]">{summary?.totals.not_assigned_all ?? 0}</dd>
+                  </div>
+                </dl>
+              </Card>
             </div>
           </div>
         </Card>
-      )}
+        );
+      })()}
 
-      {/* City Tabs + Filters */}
+      {/* Unified Filter Card */}
       {dayTab !== "to_schedule" && summary && (
-        <>
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <span className="text-xs font-bold text-[#667085]">Maharashtra · cities with visits</span>
-            <button
-              type="button"
-              onClick={() => setCityFilter("all")}
-              className={`rounded-full px-3 py-1 text-xs font-bold cursor-pointer ${
-                cityFilter === "all"
-                  ? "bg-[#4520B8] text-white"
-                  : "border border-[#E4DFF5] bg-white text-[#17143A]"
-              }`}
-            >
-              All {ds?.total ?? 0}
-            </button>
-            {Object.entries(summary.city_counts).map(([cName, cCount]) => (
+        <Card className="mb-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-[#667085]">Region / City:</span>
               <button
-                key={cName}
                 type="button"
-                onClick={() => setCityFilter(cName)}
+                onClick={() => {
+                  setStateFilter("all");
+                  setCityFilter("all");
+                }}
                 className={`rounded-full px-3 py-1 text-xs font-bold cursor-pointer ${
-                  cityFilter === cName
+                  stateFilter === "all" && cityFilter === "all"
                     ? "bg-[#4520B8] text-white"
                     : "border border-[#E4DFF5] bg-white text-[#17143A]"
                 }`}
               >
-                {cName} {cCount}
+                All {ds?.total ?? 0}
               </button>
-            ))}
+              {Object.entries(summary.state_counts || {}).map(([sName, sCount]) => (
+                <button
+                  key={sName}
+                  type="button"
+                  onClick={() => setStateFilter(stateFilter === sName ? "all" : sName)}
+                  className={`rounded-full px-3 py-1 text-xs font-bold cursor-pointer ${
+                    stateFilter === sName
+                      ? "bg-[#4520B8] text-white"
+                      : "border border-[#E4DFF5] bg-white text-[#17143A]"
+                  }`}
+                >
+                  {sName} {sCount}
+                </button>
+              ))}
+              {Object.entries(summary.city_counts).map(([cName, cCount]) => (
+                <button
+                  key={cName}
+                  type="button"
+                  onClick={() => setCityFilter(cityFilter === cName ? "all" : cName)}
+                  className={`rounded-full px-3 py-1 text-xs font-bold cursor-pointer ${
+                    cityFilter === cName
+                      ? "bg-[#4520B8] text-white"
+                      : "border border-[#E4DFF5] bg-white text-[#17143A]"
+                  }`}
+                >
+                  {cName} {cCount}
+                </button>
+              ))}
+            </div>
+
+            {(stateFilter !== "all" ||
+              cityFilter !== "all" ||
+              areaFilter !== "all" ||
+              staffTypeFilter !== "all" ||
+              statusFilter !== "all" ||
+              nurseFilter !== "all" ||
+              doctorFilter !== "all" ||
+              patientFilter !== "all" ||
+              planFilter !== "all" ||
+              searchText.trim() !== "") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStateFilter("all");
+                  setCityFilter("all");
+                  setAreaFilter("all");
+                  setStaffTypeFilter("all");
+                  setStatusFilter("all");
+                  setNurseFilter("all");
+                  setDoctorFilter("all");
+                  setPatientFilter("all");
+                  setPlanFilter("all");
+                  setSearchText("");
+                  setPage(1);
+                }}
+                className="rounded-full bg-[#F4F0FF] px-3 py-1 text-[11px] font-bold text-[#4520B8] hover:bg-[#EAE4FF]"
+              >
+                Clear filters
+              </button>
+            )}
           </div>
 
-          <div className="mb-5 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#667085]" />
+              <input
+                type="search"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="Search patient, nurse, visit #..."
+                aria-label="Search by patient or visit number"
+                className="w-full rounded-xl border border-[#E4DFF5] bg-white py-2 pl-9 pr-3 text-xs focus:border-[#4520B8] focus:outline-none"
+              />
+            </div>
+
             <select
               aria-label="Filter by area"
               value={areaFilter}
               onChange={(e) => setAreaFilter(e.target.value)}
-              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold lg:col-span-2"
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
             >
               <option value="all">Area: All</option>
               {allAreas.map((a) => (
-                <option key={a} value={a}>
-                  {a}
-                </option>
+                <option key={a} value={a}>{a}</option>
               ))}
+            </select>
+
+            <select
+              aria-label="Filter by staff type"
+              value={staffTypeFilter}
+              onChange={(e) => setStaffTypeFilter(e.target.value)}
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+            >
+              <option value="all">Role: All Staff</option>
+              <option value="nursing">Nursing</option>
+              <option value="non_nursing">Non-Nursing</option>
             </select>
 
             <select
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold lg:col-span-2"
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
             >
               <option value="all">Status: All</option>
               <option value="Confirmed">Confirmed</option>
@@ -770,6 +1178,7 @@ export default function AdminVisitsPage() {
               <option value="Visit done / report pending">Visit done / report pending</option>
               <option value="Completed">Completed</option>
               <option value="Needs nurse">Needs nurse</option>
+              <option value="Not completed">Not completed</option>
               <option value="Cancelled">Cancelled</option>
             </select>
 
@@ -777,13 +1186,35 @@ export default function AdminVisitsPage() {
               aria-label="Filter by nurse"
               value={nurseFilter}
               onChange={(e) => setNurseFilter(e.target.value)}
-              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold lg:col-span-2"
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
             >
               <option value="all">Nurse: All</option>
               {nurses.map((n) => (
-                <option key={n.id} value={String(n.id)}>
-                  {n.full_name}
-                </option>
+                <option key={n.id} value={String(n.id)}>{n.full_name}</option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by doctor"
+              value={doctorFilter}
+              onChange={(e) => setDoctorFilter(e.target.value)}
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+            >
+              <option value="all">Doctor: All</option>
+              {(summary.doctors || []).map((d) => (
+                <option key={d.id} value={String(d.id)}>{d.full_name}</option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by patient"
+              value={patientFilter}
+              onChange={(e) => setPatientFilter(e.target.value)}
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+            >
+              <option value="all">Patient: All</option>
+              {(summary.patients || []).map((pt) => (
+                <option key={pt.id} value={String(pt.id)}>{pt.name}</option>
               ))}
             </select>
 
@@ -791,31 +1222,17 @@ export default function AdminVisitsPage() {
               aria-label="Filter by plan"
               value={planFilter}
               onChange={(e) => setPlanFilter(e.target.value)}
-              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold lg:col-span-2"
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
             >
               <option value="all">Plan: All</option>
               {Array.from(
                 new Set((summary.items || []).map((v) => v.plan_id).filter(Boolean)),
               ).map((pid) => (
-                <option key={pid} value={String(pid)}>
-                  Plan #{pid}
-                </option>
+                <option key={pid} value={String(pid)}>Plan #{pid}</option>
               ))}
             </select>
-
-            <div className="relative sm:col-span-2 lg:col-span-4">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#667085]" />
-              <input
-                type="search"
-                value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
-                placeholder="Search by patient or visit number"
-                aria-label="Search by patient or visit number"
-                className="w-full rounded-xl border border-[#E4DFF5] bg-white py-2 pl-9 pr-3 text-xs focus:border-[#4520B8] focus:outline-none"
-              />
-            </div>
           </div>
-        </>
+        </Card>
       )}
 
       {error && (
@@ -843,9 +1260,9 @@ export default function AdminVisitsPage() {
         </div>
       ) : (
         dayTab !== "to_schedule" && (
-          <div className="grid gap-6 lg:grid-cols-12">
-            {/* Left Collapsible City Groups */}
-            <div className="space-y-4 lg:col-span-8">
+          <div className="space-y-4">
+            {/* Full-Width Collapsible City Groups */}
+            <div className="space-y-4">
               {groupedByCity.length === 0 ? (
                 <Card>
                   <EmptyState
@@ -970,68 +1387,6 @@ export default function AdminVisitsPage() {
                   </div>
                 </div>
               )}
-            </div>
-
-            {/* Right Column: Coming days + Totals + Info box */}
-            <div className="space-y-4 lg:col-span-4">
-              <Card title="Coming days" subtitle="Visits planned in the next 7 days">
-                <div className="mt-2 flex h-36 items-end justify-between gap-2">
-                  {(summary?.coming_days || []).map((d, idx) => {
-                    const hPct = Math.max(8, Math.round((d.count / maxComing) * 100));
-                    return (
-                      <div key={d.date} className="flex flex-1 flex-col items-center gap-1">
-                        <span className="text-[11px] font-bold text-[#17143A]">{d.count}</span>
-                        <div className="flex h-24 w-full items-end justify-center">
-                          <div
-                            style={{ height: `${hPct}%` }}
-                            className={`w-6 rounded-t-lg transition-all ${
-                              idx === 0 ? "bg-[#4520B8]" : "bg-[#B7A1F7]"
-                            }`}
-                          />
-                        </div>
-                        <span className="text-[10px] font-medium text-[#667085]">{d.label}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </Card>
-
-              <Card title="Totals">
-                <dl className="space-y-2.5 text-sm">
-                  <div className="flex items-center justify-between">
-                    <dt className="text-[#667085]">Today</dt>
-                    <dd className="font-extrabold text-[#17143A]">{summary?.totals.today ?? 0}</dd>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <dt className="text-[#667085]">Tomorrow</dt>
-                    <dd className="font-extrabold text-[#17143A]">{summary?.totals.tomorrow ?? 0}</dd>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <dt className="text-[#667085]">Later</dt>
-                    <dd className="font-extrabold text-[#17143A]">{summary?.totals.later ?? 0}</dd>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <dt className="text-[#667085]">Completed this month</dt>
-                    <dd className="font-extrabold text-[#18845B]">
-                      {summary?.totals.completed_month ?? 0}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <dt className="text-[#667085]">Not assigned (all days)</dt>
-                    <dd className="font-extrabold text-[#B42318]">
-                      {summary?.totals.not_assigned_all ?? 0}
-                    </dd>
-                  </div>
-                </dl>
-              </Card>
-
-              <div className="rounded-[20px] bg-[#F3EFFE] p-4 text-xs leading-relaxed text-[#3A1A9C]">
-                <div className="font-extrabold text-[#17143A]">Where visits come from</div>
-                <p className="mt-1">
-                  When a patient scans a discharge summary, it waits under <strong>To schedule</strong>.
-                  Pick a nurse and the visits from the doctor&apos;s plan are created here.
-                </p>
-              </div>
             </div>
           </div>
         )
@@ -1174,6 +1529,196 @@ export default function AdminVisitsPage() {
           >
             {busyCancelPlan ? "Cancelling..." : "Confirm Cancel Plan"}
           </Button>
+        </div>
+      </Modal>
+
+      {/* Unified Download Report Modal (PDF / CSV + Full Filters) */}
+      <Modal
+        open={reportOpen}
+        onClose={() => !repBusy && setReportOpen(false)}
+        title="Download Visits Report"
+      >
+        <div className="space-y-4">
+          {/* Step 1: Choose Format */}
+          <div>
+            <div className="mb-1.5 text-xs font-bold text-[#17143A]">1. Choose Format</div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setRepFormat("pdf")}
+                className={`flex items-center justify-center gap-2 rounded-xl border p-3 text-xs font-bold transition cursor-pointer ${
+                  repFormat === "pdf"
+                    ? "border-[#4520B8] bg-[#F4F0FF] text-[#4520B8] ring-2 ring-[#4520B8]/20"
+                    : "border-[#E4DFF5] bg-white text-[#4A4668] hover:bg-[#FAF8FF]"
+                }`}
+              >
+                <FileText className="h-4 w-4" />
+                Branded PDF Report
+              </button>
+              <button
+                type="button"
+                onClick={() => setRepFormat("csv")}
+                className={`flex items-center justify-center gap-2 rounded-xl border p-3 text-xs font-bold transition cursor-pointer ${
+                  repFormat === "csv"
+                    ? "border-[#4520B8] bg-[#F4F0FF] text-[#4520B8] ring-2 ring-[#4520B8]/20"
+                    : "border-[#E4DFF5] bg-white text-[#4A4668] hover:bg-[#FAF8FF]"
+                }`}
+              >
+                <Download className="h-4 w-4" />
+                CSV (Excel)
+              </button>
+            </div>
+          </div>
+
+          {/* Step 2: Apply Filters */}
+          <div>
+            <div className="mb-1.5 text-xs font-bold text-[#17143A]">2. Filter Report Scope</div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#667085]">Period</label>
+                <select
+                  value={repPeriod}
+                  onChange={(e) => {
+                    setRepPeriod(e.target.value);
+                    setRepDate("");
+                  }}
+                  className="w-full rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="today">Today</option>
+                  <option value="tomorrow">Tomorrow</option>
+                  <option value="this_week">Weekly (This week)</option>
+                  <option value="this_month">Monthly (This month)</option>
+                  <option value="past">Past visits</option>
+                  <option value="needs_attention">Needs attention</option>
+                  <option value="all">All dates</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#667085]">Exact Date (optional)</label>
+                <input
+                  type="date"
+                  value={repDate}
+                  onChange={(e) => setRepDate(e.target.value)}
+                  className="w-full rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#667085]">Staff Role</label>
+                <select
+                  value={repStaffType}
+                  onChange={(e) => setRepStaffType(e.target.value)}
+                  className="w-full rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="all">All Staff (Nursing + Non-Nursing)</option>
+                  <option value="nursing">Nursing Only</option>
+                  <option value="non_nursing">Non-Nursing Only</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#667085]">Status</label>
+                <select
+                  value={repStatus}
+                  onChange={(e) => setRepStatus(e.target.value)}
+                  className="w-full rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="Completed">Completed</option>
+                  <option value="Ongoing">Ongoing</option>
+                  <option value="Confirmed">Confirmed</option>
+                  <option value="Needs nurse">Needs nurse</option>
+                  <option value="Not completed">Not completed</option>
+                  <option value="Cancelled">Cancelled</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#667085]">State / Region</label>
+                <select
+                  value={repState}
+                  onChange={(e) => setRepState(e.target.value)}
+                  className="w-full rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="all">All States</option>
+                  {Object.keys(summary?.state_counts || {}).map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#667085]">City / Location</label>
+                <select
+                  value={repCity}
+                  onChange={(e) => setRepCity(e.target.value)}
+                  className="w-full rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="all">All Cities</option>
+                  {Object.keys(summary?.city_counts || {}).map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#667085]">Area</label>
+                <select
+                  value={repArea}
+                  onChange={(e) => setRepArea(e.target.value)}
+                  className="w-full rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="all">All Areas</option>
+                  {allAreas.map((a) => (
+                    <option key={a} value={a}>{a}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#667085]">Nurse</label>
+                <select
+                  value={repNurse}
+                  onChange={(e) => setRepNurse(e.target.value)}
+                  className="w-full rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="all">All Nurses</option>
+                  {nurses.map((n) => (
+                    <option key={n.id} value={String(n.id)}>{n.full_name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#667085]">Doctor</label>
+                <select
+                  value={repDoctor}
+                  onChange={(e) => setRepDoctor(e.target.value)}
+                  className="w-full rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="all">All Doctors</option>
+                  {(summary?.doctors || []).map((d) => (
+                    <option key={d.id} value={String(d.id)}>{d.full_name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#667085]">Patient</label>
+                <select
+                  value={repPatient}
+                  onChange={(e) => setRepPatient(e.target.value)}
+                  className="w-full rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="all">All Patients</option>
+                  {(summary?.patients || []).map((pt) => (
+                    <option key={pt.id} value={String(pt.id)}>{pt.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" disabled={repBusy} onClick={() => setReportOpen(false)}>
+              Cancel
+            </Button>
+            <Button disabled={repBusy} onClick={handleDownloadReport}>
+              {repBusy ? "Preparing..." : repFormat === "pdf" ? "Download PDF Report" : "Download CSV Report"}
+            </Button>
+          </div>
         </div>
       </Modal>
     </AppShell>

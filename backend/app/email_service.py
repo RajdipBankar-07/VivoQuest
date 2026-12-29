@@ -85,6 +85,64 @@ def send_family_invite_email(
         return False
 
 
+def send_account_created_email(
+    *,
+    to_email: str,
+    full_name: str,
+    role_label: str,
+    is_doctor: bool,
+    portal_url: str,
+    app_download_url: str,
+) -> bool:
+    """Send welcome email when Admin creates a Nurse, Non-Nursing Staff, or Doctor account."""
+    subject = "Your VivoQuest Account Created Successfully"
+    access_line = (
+        f"Access the VivoQuest Doctor Portal here:\n   {portal_url}"
+        if is_doctor
+        else f"Download and open the VivoQuest App here:\n   {app_download_url}\n(Web portal: {portal_url})"
+    )
+    body = (
+        f"Hello {full_name},\n\n"
+        f"Your VivoQuest {role_label} account has been created successfully. You can go and access now.\n\n"
+        f"{access_line}\n\n"
+        f"First-time login steps:\n"
+        f"1. Open VivoQuest and enter your registered email ({to_email}).\n"
+        f"2. Tap 'Forgot Password' to receive a 6-digit OTP on this email.\n"
+        f"3. Verify the OTP, set your new password (twice), and sign in to complete your profile.\n\n"
+        f"— VivoQuest Care Team\n"
+    )
+    host = (settings.smtp_host or "").strip()
+    is_prod = (settings.env or "development").strip().lower() == "production"
+    if not host:
+        if not is_prod:
+            print(
+                "\n================ VIVOQUEST DEV ACCOUNT CREATED EMAIL ================\n"
+                f"To: {to_email} ({full_name} · {role_label})\n"
+                f"Message: Your account created successfully. You can go and access now.\n"
+                f"Access: {portal_url if is_doctor else app_download_url}\n"
+                "=====================================================================\n",
+                flush=True,
+            )
+        return False
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = settings.smtp_from_email or "no-reply@vivoquest.com"
+    msg["To"] = to_email
+    msg.set_content(body)
+    try:
+        with smtplib.SMTP(host, int(settings.smtp_port or 587), timeout=10) as server:
+            if settings.smtp_use_tls:
+                server.starttls()
+            if settings.smtp_username:
+                server.login(settings.smtp_username, settings.smtp_password)
+            server.send_message(msg)
+        return True
+    except Exception as exc:
+        logger.warning("SMTP account created email failed for %s: %s", to_email, exc)
+        return False
+
+
 def send_password_reset_email(*, to_email: str, otp_code: str, expires_minutes: int = 15) -> bool:
     """Send password reset OTP via SMTP if configured; print to console only in non-production."""
     subject = "VivoQuest Password Reset Code"
@@ -190,6 +248,49 @@ def send_test_email(to_email: str) -> tuple[bool, str]:
         return True, "Test email sent."
     except Exception as exc:
         return False, f"SMTP error: {type(exc).__name__}"
+
+
+def send_admin_extra_care_payment_alert(
+    admin_emails: list[str],
+    *,
+    care_request_id: int,
+    patient_name: str,
+    area: str,
+    staff_type: str,
+    amount_rupees: float,
+    receipt_number: str,
+    gateway_payment_id: str,
+) -> None:
+    """Send Email + WhatsApp payment confirmation alert to Admins when an Extra Care booking is paid."""
+    subject = f"[RED ALERT] Extra Care #{care_request_id} Paid (Rs {amount_rupees:.0f})"
+    body = (
+        f"Extra Care Payment Confirmed!\n\n"
+        f"Request ID: #{care_request_id}\n"
+        f"Patient: {patient_name}\n"
+        f"Area: {area}\n"
+        f"Staff Type: {staff_type}\n"
+        f"Amount Paid: Rs {amount_rupees:.2f}\n"
+        f"Receipt: {receipt_number}\n"
+        f"Razorpay Payment ID: {gateway_payment_id or 'N/A'}\n\n"
+        "Please check /admin/care-requests to confirm or monitor staff assignment."
+    )
+    for email in admin_emails:
+        if not email:
+            continue
+        sent = _send_smtp_or_dev(subject, email, body)
+        if not sent:
+            print(
+                "\n================ VIVOQUEST ADMIN PAYMENT EMAIL (DEV) ================\n"
+                f"To: {email}\nSubject: {subject}\n{body}\n"
+                "=====================================================================\n",
+                flush=True,
+            )
+    print(
+        "\n================ VIVOQUEST ADMIN WHATSAPP ALERT (DEV) ================\n"
+        f"Message: [RED ALERT] Extra Care #{care_request_id} PAID (Rs {amount_rupees:.0f}) by {patient_name} ({area}). Receipt: {receipt_number}.\n"
+        "======================================================================\n",
+        flush=True,
+    )
 
 
 def send_care_case_payment_link_email(

@@ -16,7 +16,9 @@ interface RateCardRow {
   night_start_hour: number;
   night_end_hour: number;
   minimum_hours: number;
+  full_day_rate_paise: number | null;
   flat_24h_rate_paise: number | null;
+  night_shift_rate_paise: number | null;
   currency: string;
   is_active: boolean;
   effective_from: string | null;
@@ -40,7 +42,9 @@ export default function AdminRateCardsPage() {
   const [nightStart, setNightStart] = useState("22");
   const [nightEnd, setNightEnd] = useState("6");
   const [minHours, setMinHours] = useState("2");
+  const [fullDayRs, setFullDayRs] = useState("");
   const [flat24hRs, setFlat24hRs] = useState("");
+  const [nightShiftRs, setNightShiftRs] = useState("");
   const [note, setNote] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
 
@@ -107,9 +111,11 @@ export default function AdminRateCardsPage() {
     e.preventDefault();
     const dErr = validateRupeeAmount(dayRs);
     const nErr = validateRupeeAmount(nightRs);
+    const fdErr = fullDayRs.trim() ? validateRupeeAmount(fullDayRs) : null;
     const fErr = flat24hRs.trim() ? validateRupeeAmount(flat24hRs) : null;
-    if (dErr || nErr || fErr) {
-      setToast({ open: true, msg: dErr || nErr || fErr || "Invalid amount.", tone: "error" });
+    const nsErr = nightShiftRs.trim() ? validateRupeeAmount(nightShiftRs) : null;
+    if (dErr || nErr || fdErr || fErr || nsErr) {
+      setToast({ open: true, msg: dErr || nErr || fdErr || fErr || nsErr || "Invalid amount.", tone: "error" });
       return;
     }
     setConfirmOpen(true);
@@ -120,7 +126,9 @@ export default function AdminRateCardsPage() {
     if (!sess || saving) return;
     const dayPaise = Math.round(Number(dayRs) * 100);
     const nightPaise = Math.round(Number(nightRs) * 100);
+    const fullDayPaise = fullDayRs.trim() ? Math.round(Number(fullDayRs) * 100) : null;
     const flatPaise = flat24hRs.trim() ? Math.round(Number(flat24hRs) * 100) : null;
+    const nightShiftPaise = nightShiftRs.trim() ? Math.round(Number(nightShiftRs) * 100) : null;
     setSaving(true);
     try {
       const res = await fetch(`${API_URL}/admin/extra-care/rate-cards`, {
@@ -133,7 +141,9 @@ export default function AdminRateCardsPage() {
           night_start_hour: Number(nightStart) || 22,
           night_end_hour: Number(nightEnd) || 6,
           minimum_hours: Math.max(1, Number(minHours) || 2),
+          full_day_rate_paise: fullDayPaise,
           flat_24h_rate_paise: flatPaise,
+          night_shift_rate_paise: nightShiftPaise,
           note: note.trim(),
         }),
       });
@@ -144,7 +154,9 @@ export default function AdminRateCardsPage() {
       }
       setDayRs("");
       setNightRs("");
+      setFullDayRs("");
       setFlat24hRs("");
+      setNightShiftRs("");
       setNote("");
       setToast({ open: true, msg: `Saved ${staffType} rate card.`, tone: "success" });
       await load(sess.token);
@@ -174,7 +186,9 @@ export default function AdminRateCardsPage() {
       render: (r) => (
         <span className="text-xs text-slate-700">
           {r.night_start_hour}:00–{r.night_end_hour}:00 · Min {r.minimum_hours}h
+          {r.full_day_rate_paise ? ` · Full Day ₹${(r.full_day_rate_paise / 100).toFixed(0)}` : ""}
           {r.flat_24h_rate_paise ? ` · 24h ₹${(r.flat_24h_rate_paise / 100).toFixed(0)}` : ""}
+          {r.night_shift_rate_paise ? ` · Night ₹${(r.night_shift_rate_paise / 100).toFixed(0)}` : ""}
         </span>
       ),
     },
@@ -211,22 +225,30 @@ export default function AdminRateCardsPage() {
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <Card title="Nursing Rate Card" subtitle="Active hourly & 24h rates">
+          <Card title="Nursing Rate Card" subtitle="4 shift rates: Hourly, Full Day, 24h & Night">
             {current.nursing ? (
               <div className="text-sm space-y-1">
-                <div>Day: <strong>{formatInrFromPaise(current.nursing.day_hourly_rate_paise)}/hr</strong> · Night: <strong>{formatInrFromPaise(current.nursing.night_hourly_rate_paise)}/hr</strong></div>
-                <div className="text-xs text-[#667085]">Min {current.nursing.minimum_hours}h · 24h flat: {current.nursing.flat_24h_rate_paise ? formatInrFromPaise(current.nursing.flat_24h_rate_paise) : "Hourly sum"}</div>
+                <div>Hourly: <strong>{formatInrFromPaise(current.nursing.day_hourly_rate_paise)}/hr</strong> (Night {formatInrFromPaise(current.nursing.night_hourly_rate_paise)}/hr)</div>
+                <div className="text-xs text-[#667085]">
+                  Full Day: <strong>{current.nursing.full_day_rate_paise ? formatInrFromPaise(current.nursing.full_day_rate_paise) : "Hourly sum"}</strong> ·
+                  24h: <strong>{current.nursing.flat_24h_rate_paise ? formatInrFromPaise(current.nursing.flat_24h_rate_paise) : "Hourly sum"}</strong> ·
+                  Night Shift: <strong>{current.nursing.night_shift_rate_paise ? formatInrFromPaise(current.nursing.night_shift_rate_paise) : "8h night"}</strong>
+                </div>
               </div>
             ) : (
               <Badge tone="warning">Not configured</Badge>
             )}
           </Card>
 
-          <Card title="Non-nursing Rate Card" subtitle="Active hourly & 24h rates">
+          <Card title="Non-nursing Rate Card" subtitle="4 shift rates: Hourly, Full Day, 24h & Night">
             {current.non_nursing ? (
               <div className="text-sm space-y-1">
-                <div>Day: <strong>{formatInrFromPaise(current.non_nursing.day_hourly_rate_paise)}/hr</strong> · Night: <strong>{formatInrFromPaise(current.non_nursing.night_hourly_rate_paise)}/hr</strong></div>
-                <div className="text-xs text-[#667085]">Min {current.non_nursing.minimum_hours}h · 24h flat: {current.non_nursing.flat_24h_rate_paise ? formatInrFromPaise(current.non_nursing.flat_24h_rate_paise) : "Hourly sum"}</div>
+                <div>Hourly: <strong>{formatInrFromPaise(current.non_nursing.day_hourly_rate_paise)}/hr</strong> (Night {formatInrFromPaise(current.non_nursing.night_hourly_rate_paise)}/hr)</div>
+                <div className="text-xs text-[#667085]">
+                  Full Day: <strong>{current.non_nursing.full_day_rate_paise ? formatInrFromPaise(current.non_nursing.full_day_rate_paise) : "Hourly sum"}</strong> ·
+                  24h: <strong>{current.non_nursing.flat_24h_rate_paise ? formatInrFromPaise(current.non_nursing.flat_24h_rate_paise) : "Hourly sum"}</strong> ·
+                  Night Shift: <strong>{current.non_nursing.night_shift_rate_paise ? formatInrFromPaise(current.non_nursing.night_shift_rate_paise) : "8h night"}</strong>
+                </div>
               </div>
             ) : (
               <Badge tone="warning">Not configured</Badge>
@@ -245,9 +267,11 @@ export default function AdminRateCardsPage() {
                 { value: "nursing", label: "Nursing" },
               ]}
             />
-            <Input label="Day Rate (Rs/hr)" type="number" value={dayRs} onChange={(e) => setDayRs(e.target.value)} required />
-            <Input label="Night Rate (Rs/hr)" type="number" value={nightRs} onChange={(e) => setNightRs(e.target.value)} required />
-            <Input label="Flat 24h Rate (Rs, optional)" type="number" value={flat24hRs} onChange={(e) => setFlat24hRs(e.target.value)} />
+            <Input label="Day Hourly Rate (Rs/hr)" type="number" value={dayRs} onChange={(e) => setDayRs(e.target.value)} required />
+            <Input label="Night Hourly Rate (Rs/hr)" type="number" value={nightRs} onChange={(e) => setNightRs(e.target.value)} required />
+            <Input label="Whole Day Rate (Rs)" type="number" value={fullDayRs} onChange={(e) => setFullDayRs(e.target.value)} placeholder="e.g. 1500" />
+            <Input label="24-Hour Shift Rate (Rs)" type="number" value={flat24hRs} onChange={(e) => setFlat24hRs(e.target.value)} placeholder="e.g. 2400" />
+            <Input label="Night Shift Rate (Rs)" type="number" value={nightShiftRs} onChange={(e) => setNightShiftRs(e.target.value)} placeholder="e.g. 1200" />
             <Input label="Night Start Hour (0-23)" type="number" value={nightStart} onChange={(e) => setNightStart(e.target.value)} />
             <Input label="Night End Hour (0-23)" type="number" value={nightEnd} onChange={(e) => setNightEnd(e.target.value)} />
             <Input label="Minimum Hours" type="number" value={minHours} onChange={(e) => setMinHours(e.target.value)} />

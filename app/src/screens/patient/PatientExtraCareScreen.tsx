@@ -30,6 +30,7 @@ import {
   UserCheck,
 } from "lucide-react-native";
 import {
+  ActiveRefundPolicy,
   agreePatientCareRequest,
   cancelPatientCareRequest,
   careRequestReceiptUrl,
@@ -41,11 +42,14 @@ import {
   ExtraCareAvailability,
   ExtraCarePaymentInfo,
   ExtraCareQuote,
+  ExtraCareRateCard,
   ExtraCareStaffType,
   fetchCareRequestPaymentStatus,
   fetchExtraCareAvailability,
   fetchExtraCareQuote,
+  fetchExtraCareRateCards,
   fetchPatientCareRequests,
+  fetchRefundPolicy,
   getLocalIsoDate,
   initiateCareRequestPayment,
   mockPayCareRequest,
@@ -235,7 +239,7 @@ export default function PatientExtraCareScreen({
   const [genderPref, setGenderPref] = useState<"any" | "female" | "male">("any");
   const [startDate, setStartDate] = useState(tomorrowIso);
   const [startTime, setStartTime] = useState("10:00 AM");
-  const [durationUnit, setDurationUnit] = useState<"hours" | "days" | "24h">("hours");
+  const [durationUnit, setDurationUnit] = useState<"hours" | "days" | "24h" | "night">("hours");
   const [durationValue, setDurationValue] = useState(2);
   const [hoursPerDay, setHoursPerDay] = useState<number>(8);
   const [note, setNote] = useState("");
@@ -246,6 +250,11 @@ export default function PatientExtraCareScreen({
   const [quoteLoading, setQuoteLoading] = useState(false);
   const [quoteError, setQuoteError] = useState("");
   const [termsAccepted, setTermsAccepted] = useState(false);
+  const [refundPolicy, setRefundPolicy] = useState<ActiveRefundPolicy | null>(null);
+  const [rateCards, setRateCards] = useState<{ nursing: ExtraCareRateCard | null; non_nursing: ExtraCareRateCard | null }>({
+    nursing: null,
+    non_nursing: null,
+  });
   const [diffModalType, setDiffModalType] = useState<"nursing" | "non_nursing" | null>(null);
 
   const [payModalReq, setPayModalReq] = useState<CareRequestItem | null>(null);
@@ -300,10 +309,14 @@ export default function PatientExtraCareScreen({
       else setLoading(true);
       setListError("");
       try {
-        const [list, avail] = await Promise.all([
+        const [list, avail, pol, rcs] = await Promise.all([
           fetchPatientCareRequests(token),
           fetchExtraCareAvailability(token).catch(() => null),
+          fetchRefundPolicy(token, "extra_care").catch(() => null),
+          fetchExtraCareRateCards(token).catch(() => null),
         ]);
+        if (pol) setRefundPolicy(pol);
+        if (rcs) setRateCards(rcs);
         setRequests(Array.isArray(list) ? list : []);
         if (avail) {
           setAvailability(avail);
@@ -453,13 +466,18 @@ export default function PatientExtraCareScreen({
       setSubmitError("Start date and time must be at least 24 hours from now.");
       return;
     }
+    const payNow = isFixedRate && !!quote;
+    if (payNow && !termsAccepted) {
+      setSubmitError("Please accept the cancellation & refund policy before paying.");
+      return;
+    }
     setSubmitting(true);
     setSubmitError("");
     setSuccess("");
     try {
       const detected = inputMethod === "VOICE" ? originalLang : detectLanguageCode(cleanNote);
       const created = await createPatientCareRequest(token, {
-        care_type: careType,
+        care_type: durationUnit === "night" ? "NIGHT_SHIFT" : careType,
         staff_type: staffType,
         gender_preference: careType === "CHECKUP_VISIT" ? "" : genderPref,
         start_date: startDate,
@@ -471,15 +489,20 @@ export default function PatientExtraCareScreen({
         original_text: cleanNote,
         original_lang: detected,
         input_method: inputMethod,
-        terms_accepted: false,
-        request_only: true,
+        terms_accepted: payNow,
+        request_only: !payNow,
       });
       setRequests((prev) => [created, ...prev]);
       setNote("");
       setInputMethod("TYPED");
       setTermsAccepted(false);
-      setSuccess("Request sent. VivoQuest will message you on WhatsApp with the rate and payment details.");
-      setViewMode("requests");
+      if (payNow) {
+        setViewMode("requests");
+        await openPayForRequest(created);
+      } else {
+        setSuccess("Request sent. VivoQuest will message you on WhatsApp with the rate and payment details.");
+        setViewMode("requests");
+      }
     } catch (e: unknown) {
       console.warn("[ExtraCare] Failed to submit request:", e);
       setSubmitError(e instanceof Error ? e.message : "We could not send your request right now.");
@@ -1135,8 +1158,9 @@ export default function PatientExtraCareScreen({
                   {(
                     [
                       { unit: "hours", label: "Hours" },
-                      { unit: "days", label: "Days" },
-                      { unit: "24h", label: "24-hour care" },
+                      { unit: "days", label: "Full Day" },
+                      { unit: "24h", label: "24-Hour" },
+                      { unit: "night", label: "Night" },
                     ] as const
                   ).map((opt) => {
                     const active = durationUnit === opt.unit;
@@ -1332,22 +1356,139 @@ export default function PatientExtraCareScreen({
                 ) : null}
               </View>
 
-              <View
-                style={{
-                  backgroundColor: "#F3EFFE",
-                  borderRadius: 16,
-                  padding: 14,
-                }}
-              >
-                <Text style={{ fontSize: 13.5, fontWeight: "600", color: "#3A1A9C", lineHeight: 19 }}>
-                  After you send this request, VivoQuest will message you on WhatsApp with the rate and
-                  payment scanner. Once payment is confirmed, we will assign your care provider.
-                </Text>
-              </View>
+              {isFixedRate && (staffType === "nursing" ? rateCards.nursing : rateCards.non_nursing) ? (() => {
+                const rc = (staffType === "nursing" ? rateCards.nursing : rateCards.non_nursing)!;
+                const hourlyInr = Math.round(rc.day_hourly_rate_paise / 100);
+                const fullDayInr = rc.full_day_rate_paise
+                  ? Math.round(rc.full_day_rate_paise / 100)
+                  : Math.round((rc.day_hourly_rate_paise * 12) / 100);
+                const h24Inr = rc.flat_24h_rate_paise
+                  ? Math.round(rc.flat_24h_rate_paise / 100)
+                  : Math.round((rc.day_hourly_rate_paise * 12 + rc.night_hourly_rate_paise * 12) / 100);
+                const nightInr = rc.night_shift_rate_paise
+                  ? Math.round(rc.night_shift_rate_paise / 100)
+                  : Math.round((rc.night_hourly_rate_paise * 8) / 100);
+                return (
+                  <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 10 }}>
+                    <Text style={{ fontSize: 14, fontWeight: "800", color: "#1E1540" }}>
+                      {staffType === "nursing" ? "Nursing" : "Non-Nursing"} Rate Card
+                    </Text>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                      {[
+                        { label: "Hourly", val: `₹${hourlyInr}/hr`, active: durationUnit === "hours" },
+                        { label: "Full Day", val: `₹${fullDayInr}`, active: durationUnit === "days" },
+                        { label: "24-Hour", val: `₹${h24Inr}`, active: durationUnit === "24h" },
+                        { label: "Night Shift", val: `₹${nightInr}`, active: durationUnit === "night" },
+                      ].map((c) => (
+                        <View
+                          key={c.label}
+                          style={{
+                            flexBasis: "48%",
+                            flexGrow: 1,
+                            borderRadius: 12,
+                            borderWidth: 1.5,
+                            borderColor: c.active ? "#5B33D6" : "#E8E3F7",
+                            backgroundColor: c.active ? "#F5F2FC" : "#FAF9FE",
+                            padding: 10,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: "700", color: "#5B5478" }}>{c.label}</Text>
+                          <Text style={{ fontSize: 16, fontWeight: "800", color: "#3F1FA8", marginTop: 2 }}>{c.val}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  </View>
+                );
+              })() : null}
+
+              {isFixedRate && quote ? (
+                <View
+                  style={{
+                    backgroundColor: "#F5F2FC",
+                    borderRadius: 16,
+                    borderWidth: 1.5,
+                    borderColor: "#5B33D6",
+                    padding: 14,
+                    gap: 8,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                    <Text style={{ fontSize: 14, fontWeight: "800", color: "#1E1540" }}>
+                      Total Care Fee ({quote.total_hours} hrs)
+                    </Text>
+                    <Text style={{ fontSize: 22, fontWeight: "800", color: "#3F1FA8" }}>
+                      {formatInr(quote.total_paise / 100)}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => setTermsAccepted((v) => !v)}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 4 }}
+                  >
+                    <View
+                      style={{
+                        width: 20,
+                        height: 20,
+                        borderRadius: 6,
+                        borderWidth: 1.5,
+                        borderColor: "#5B33D6",
+                        backgroundColor: termsAccepted ? "#5B33D6" : "#FFFFFF",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      {termsAccepted ? <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "800" }}>✓</Text> : null}
+                    </View>
+                    <Text style={{ flex: 1, fontSize: 12.5, fontWeight: "600", color: "#1E1540" }}>
+                      I accept the cancellation &amp; refund policy and want to pay via Razorpay.
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <View
+                  style={{
+                    backgroundColor: "#F3EFFE",
+                    borderRadius: 16,
+                    padding: 14,
+                  }}
+                >
+                  <Text style={{ fontSize: 13.5, fontWeight: "600", color: "#3A1A9C", lineHeight: 19 }}>
+                    After you send this request, VivoQuest will message you on WhatsApp with the rate and
+                    payment scanner. Once payment is confirmed, we will assign your care provider.
+                  </Text>
+                </View>
+              )}
+
+              {(refundPolicy?.enabled !== false && (quote?.terms_text || (refundPolicy && refundPolicy.tiers.length > 0))) ? (
+                <View
+                  style={{
+                    backgroundColor: "#FFFBEB",
+                    borderRadius: 14,
+                    borderWidth: 1,
+                    borderColor: "#FDE68A",
+                    padding: 13,
+                    gap: 6,
+                  }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: "800", color: "#92400E" }}>
+                    CANCELLATION & REFUND POLICY {refundPolicy ? `(v${refundPolicy.version})` : ""}
+                  </Text>
+                  {refundPolicy && refundPolicy.tiers.length > 0 ? (
+                    refundPolicy.tiers.map((t) => (
+                      <Text key={t.id} style={{ fontSize: 12.5, color: "#78350F", lineHeight: 18 }}>
+                        • {t.label}
+                      </Text>
+                    ))
+                  ) : (
+                    <Text style={{ fontSize: 12.5, color: "#78350F", lineHeight: 18 }}>
+                      {quote?.terms_text}
+                    </Text>
+                  )}
+                </View>
+              ) : null}
 
               <TouchableOpacity
                 accessibilityLabel="Send request"
-                disabled={submitting || !isFormValid}
+                disabled={submitting || !isFormValid || (isFixedRate && !!quote && !termsAccepted)}
                 onPress={handleSubmit}
                 style={{
                   minHeight: 52,
@@ -1355,14 +1496,16 @@ export default function PatientExtraCareScreen({
                   backgroundColor: "#5B33D6",
                   alignItems: "center",
                   justifyContent: "center",
-                  opacity: submitting || !isFormValid ? 0.5 : 1,
+                  opacity: submitting || !isFormValid || (isFixedRate && !!quote && !termsAccepted) ? 0.5 : 1,
                 }}
               >
                 {submitting ? (
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
                   <Text style={{ fontSize: 16, fontWeight: "700", color: "#FFFFFF" }}>
-                    Send request
+                    {isFixedRate && quote
+                      ? `Book & Pay ${formatInr(quote.total_paise / 100)} (Razorpay)`
+                      : "Send request"}
                   </Text>
                 )}
               </TouchableOpacity>
@@ -1969,6 +2112,27 @@ export default function PatientExtraCareScreen({
                         </View>
                       ) : (
                         <>
+                          {refundPolicy?.enabled !== false && refundPolicy && refundPolicy.tiers.length > 0 ? (
+                            <View
+                              style={{
+                                backgroundColor: "#FFFBEB",
+                                borderRadius: 12,
+                                borderWidth: 1,
+                                borderColor: "#FDE68A",
+                                padding: 11,
+                                gap: 4,
+                              }}
+                            >
+                              <Text style={{ fontSize: 12, fontWeight: "800", color: "#92400E" }}>
+                                Cancellation & Refund Policy (v{refundPolicy.version})
+                              </Text>
+                              {refundPolicy.tiers.map((t) => (
+                                <Text key={t.id} style={{ fontSize: 12, color: "#78350F", lineHeight: 17 }}>
+                                  • {t.label}
+                                </Text>
+                              ))}
+                            </View>
+                          ) : null}
                           {paymentInfo.provider === "razorpay" ? (
                             <>
                               <TouchableOpacity

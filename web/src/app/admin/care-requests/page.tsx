@@ -560,7 +560,7 @@ export default function AdminExtraCareRequestsPage() {
       <PageHeader
         eyebrow="MONITOR"
         title="Extra care requests"
-        subtitle="Requests come from the Patient & Family app. Message on WhatsApp with the rate, confirm payment, then assign a nurse."
+        subtitle="Patient & family see 4-tier Rate Cards, pay via Razorpay, trigger a Red Alert, and matching staff confirm in their app."
         action={
           <div className="flex flex-wrap items-center gap-2.5">
             <Button variant="secondary" onClick={openSettingsModal} className="!flex-row whitespace-nowrap">
@@ -580,24 +580,40 @@ export default function AdminExtraCareRequestsPage() {
         }
       />
 
+      {(counts.paid || 0) > 0 && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#FCA5A5] bg-[#FEF2F2] px-4 py-3 text-sm text-[#991B1B]">
+          <div className="flex items-center gap-2 font-bold">
+            <span className="inline-flex h-2.5 w-2.5 rounded-full bg-[#DC2626]" />
+            <span>RED ALERT: {counts.paid} paid extra care request{counts.paid === 1 ? "" : "s"} awaiting staff confirmation / assignment.</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab("paid")}
+            className="rounded-xl bg-[#DC2626] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#B91C1C] cursor-pointer"
+          >
+            View Paid Requests
+          </button>
+        </div>
+      )}
+
       {/* Simple 4-step Admin Guide */}
       <div className="mb-5 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
         {[
           {
-            step: "1. Request arrives",
-            desc: "Patient or family sends hours/days from the mobile app (no price shown yet).",
+            step: "1. Rate Card & Razorpay",
+            desc: "Patient/family picks Hourly, Full Day, 24h, or Night Shift, sees total fee, and pays via Razorpay (UPI / QR / Card).",
           },
           {
-            step: "2. Message on WhatsApp",
-            desc: "Click Message on WhatsApp to send the VivoQuest rate & payment scanner.",
+            step: "2. Red Alert & Email/WhatsApp",
+            desc: "On payment success, Admin gets a Red Alert + Email & WhatsApp confirmation automatically.",
           },
           {
-            step: "3. Confirm payment",
-            desc: "Once they pay, click Confirm payment received to move it to Paid, assign.",
+            step: "3. Location Match & Broadcast",
+            desc: `Eligible nursing or non-nursing staff in the patient's area receive the offer (${timeoutMins}m window) or Admin assigns.`,
           },
           {
-            step: "4. Assign staff",
-            desc: `Pick nearest matching staff. They get a push & have ${timeoutMins} mins to accept.`,
+            step: "4. Staff Confirms & Details",
+            desc: "Staff confirms directly in their app and sees full patient address, phone, date, and care tasks.",
           },
         ].map((g) => (
           <div

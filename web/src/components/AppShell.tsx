@@ -105,7 +105,6 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
           badgeKey: "extra_care_requests",
           icon: <ClipboardList className="h-4 w-4 shrink-0" />,
         },
-        { label: "Auto-Matching", href: "/admin/extra-care-requests", icon: <RefreshCw className="h-4 w-4 shrink-0" /> },
         {
           label: "Cover Requests",
           href: "/admin/covers",
@@ -118,9 +117,8 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
       group: "MANAGE",
       items: [
         { label: "Care cases", href: "/admin/care-cases", icon: <FileText className="h-4 w-4 shrink-0" /> },
-        { label: "Patients", href: "/admin/patients", icon: <Users className="h-4 w-4 shrink-0" /> },
         { label: "Visits & Assignment", href: "/admin/visits", icon: <CalendarCheck className="h-4 w-4 shrink-0" /> },
-        { label: "Nurses", href: "/admin/nurses", icon: <UserCheck className="h-4 w-4 shrink-0" /> },
+        { label: "Accounts & Profiles", href: "/admin/accounts", icon: <Users className="h-4 w-4 shrink-0" /> },
       ],
     },
     {
@@ -128,9 +126,7 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
       items: [
         { label: "Store", href: "/admin/store", icon: <ShoppingBag className="h-4 w-4 shrink-0" /> },
         { label: "Payments", href: "/admin/payments", icon: <FileText className="h-4 w-4 shrink-0" /> },
-        { label: "Catalogs", href: "/admin/catalogs", icon: <ClipboardList className="h-4 w-4 shrink-0" /> },
-        { label: "Extra Charges", href: "/admin/extra-charges", icon: <FileText className="h-4 w-4 shrink-0" /> },
-        { label: "Platform Fees", href: "/admin/platform-fees", icon: <Percent className="h-4 w-4 shrink-0" /> },
+        { label: "Extra Charges & Catalogs", href: "/admin/extra-charges", icon: <FileText className="h-4 w-4 shrink-0" /> },
         { label: "Rate Cards", href: "/admin/rate-cards", icon: <ClipboardList className="h-4 w-4 shrink-0" /> },
         { label: "Refund Policy", href: "/admin/refund-policy", icon: <FileText className="h-4 w-4 shrink-0" /> },
       ],
@@ -261,7 +257,27 @@ export default function AppShell({
   const [autoRefreshBadges, setAutoRefreshBadges] = useState(true);
   const [showActionBadges, setShowActionBadges] = useState(true);
   const headerRef = useRef<HTMLElement | null>(null);
+  const desktopNavScrollRef = useRef<HTMLDivElement | null>(null);
   const groups = navGroups || ROLE_NAV_CONFIG[role.toLowerCase()] || [];
+
+  useEffect(() => {
+    const el = desktopNavScrollRef.current;
+    if (!el) return;
+    try {
+      const saved = sessionStorage.getItem("vq_sidebar_scroll");
+      if (saved !== null) {
+        const y = Number(saved);
+        if (!Number.isNaN(y) && y >= 0) el.scrollTop = y;
+      }
+    } catch {}
+    const activeEl = el.querySelector<HTMLElement>('[data-sidebar-active="true"]');
+    if (activeEl) {
+      activeEl.scrollIntoView({ block: "nearest", behavior: "auto" });
+      try {
+        sessionStorage.setItem("vq_sidebar_scroll", String(el.scrollTop));
+      } catch {}
+    }
+  }, [pathname]);
 
   const allNavItems = useMemo(() => groups.flatMap((g) => g.items), [groups]);
   const searchMatches = useMemo(() => {
@@ -307,6 +323,34 @@ export default function AppShell({
     if (!sess) return;
 
     let cancelled = false;
+    try {
+      const cached = sessionStorage.getItem("vq_sidebar_badges_cache");
+      if (cached) {
+        const parsed = JSON.parse(cached) as { ts: number; data: SidebarBadges };
+        if (parsed && parsed.data) {
+          setBadges(parsed.data);
+          if (Date.now() - parsed.ts < 30_000) {
+            // Fresh cache: skip immediate network hit on every route click
+            const timer = autoRefreshBadges ? window.setInterval(() => {
+              fetch(`${API_URL}/admin/sidebar-badges`, { headers: { Authorization: `Bearer ${sess.token}` } })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((data) => {
+                  if (!cancelled && data && typeof data === "object") {
+                    setBadges(data);
+                    try { sessionStorage.setItem("vq_sidebar_badges_cache", JSON.stringify({ ts: Date.now(), data })); } catch {}
+                  }
+                })
+                .catch(() => {});
+            }, 60_000) : undefined;
+            return () => {
+              cancelled = true;
+              if (timer) window.clearInterval(timer);
+            };
+          }
+        }
+      }
+    } catch {}
+
     const fetchBadges = () => {
       fetch(`${API_URL}/admin/sidebar-badges`, {
         headers: { Authorization: `Bearer ${sess.token}` },
@@ -315,6 +359,9 @@ export default function AppShell({
         .then((data) => {
           if (!cancelled && data && typeof data === "object") {
             setBadges(data);
+            try {
+              sessionStorage.setItem("vq_sidebar_badges_cache", JSON.stringify({ ts: Date.now(), data }));
+            } catch {}
           }
         })
         .catch(() => {});
@@ -391,7 +438,19 @@ export default function AppShell({
 
   const sidebarContent = (isMobile = false) => (
     <div className="flex h-full flex-col justify-between bg-[#2B1587] px-3.5 py-5 text-white">
-      <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+      <div
+        ref={isMobile ? undefined : desktopNavScrollRef}
+        onScroll={
+          isMobile
+            ? undefined
+            : (e) => {
+                try {
+                  sessionStorage.setItem("vq_sidebar_scroll", String(e.currentTarget.scrollTop));
+                } catch {}
+              }
+        }
+        className="vq-sidebar-scroll min-h-0 flex-1 overflow-y-auto pr-1"
+      >
         <div className="mb-6 flex items-center justify-between gap-2 px-1.5">
           {(!collapsed || isMobile) && (
             <VivoQuestLogo
@@ -436,8 +495,17 @@ export default function AppShell({
                     <li key={item.href}>
                       <Link
                         href={item.href}
+                        prefetch
+                        data-sidebar-active={active ? "true" : undefined}
                         title={collapsed && !isMobile ? item.label : undefined}
-                        onClick={() => setDrawerOpen(false)}
+                        onClick={() => {
+                          if (!isMobile && desktopNavScrollRef.current) {
+                            try {
+                              sessionStorage.setItem("vq_sidebar_scroll", String(desktopNavScrollRef.current.scrollTop));
+                            } catch {}
+                          }
+                          setDrawerOpen(false);
+                        }}
                         className={`flex items-center gap-3 rounded-xl px-3 py-2 text-[13.5px] transition-colors ${
                           active
                             ? "bg-white font-bold text-[#2B1587] shadow-sm"
@@ -619,7 +687,7 @@ export default function AppShell({
                   <div className="mt-1 space-y-1">
                     {[
                       { label: "Support queue", count: badges.support_queue || 0, href: "/admin/support-requests" },
-                      { label: "Extra care requests", count: badges.extra_care_requests || 0, href: "/admin/extra-care-requests" },
+                      { label: "Extra care requests", count: badges.extra_care_requests || 0, href: "/admin/care-requests" },
                       { label: "Cover requests", count: badges.cover_requests || 0, href: "/admin/covers" },
                       { label: "Patient support", count: badges.patient_support || 0, href: "/admin/support" },
                       { label: "Open concerns", count: badges.concerns || 0, href: "/admin/concerns" },
@@ -713,7 +781,6 @@ export default function AppShell({
                         { label: "Platform settings", href: "/admin/settings", icon: Settings },
                         { label: "Activity log", href: "/admin/activity-log", icon: Activity },
                         { label: "Team workload", href: "/admin/team-workload", icon: Users },
-                        { label: "Rates & fees", href: "/admin/platform-fees", icon: SlidersHorizontal },
                       ].map((item) => {
                         const Icon = item.icon;
                         return (

@@ -13,8 +13,10 @@ import {
 } from "react-native";
 import { AlertTriangle, Minus, Package, Plus, ShoppingBag, ShoppingCart, Trash2 } from "lucide-react-native";
 import {
+  ActiveRefundPolicy,
   checkStoreOrderDuplicates,
   createStoreOrder,
+  fetchRefundPolicy,
   fetchStoreDefaultAddress,
   fetchStoreOrders,
   fetchStoreProducts,
@@ -78,6 +80,7 @@ export default function PatientStoreScreen({
   } | null>(null);
   const [rzpOpen, setRzpOpen] = useState(false);
   const [mockPayOpen, setMockPayOpen] = useState(false);
+  const [storePolicy, setStorePolicy] = useState<ActiveRefundPolicy | null>(null);
 
   const load = useCallback(
     async (cat: string, isRefresh = false) => {
@@ -85,13 +88,15 @@ export default function PatientStoreScreen({
       else setLoading(true);
       setError("");
       try {
-        const [prods, ords, addrRes] = await Promise.all([
+        const [prods, ords, addrRes, polRes] = await Promise.all([
           fetchStoreProducts(token, cat),
           fetchStoreOrders(token).catch(() => []),
           fetchStoreDefaultAddress(token).catch(() => ({ delivery_address: "" })),
+          fetchRefundPolicy(token, "store").catch(() => null),
         ]);
         setProducts(prods);
         setOrders(ords);
+        if (polRes) setStorePolicy(polRes);
         if (addrRes.delivery_address && !deliveryAddress) {
           setDeliveryAddress(addrRes.delivery_address);
         }
@@ -475,6 +480,29 @@ export default function PatientStoreScreen({
               <Text style={styles.orderTotalLabel}>Total to pay</Text>
               <Text style={styles.orderTotalVal}>₹{cartTotalInr.toLocaleString("en-IN")}</Text>
             </View>
+
+            {storePolicy?.enabled !== false && storePolicy && storePolicy.tiers.length > 0 ? (
+              <View
+                style={{
+                  backgroundColor: "#FFFBEB",
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: "#FDE68A",
+                  padding: 10,
+                  gap: 4,
+                  marginBottom: 8,
+                }}
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: "800", color: "#92400E" }}>
+                  STORE RETURN & REFUND POLICY (v{storePolicy.version})
+                </Text>
+                {storePolicy.tiers.map((t) => (
+                  <Text key={t.id} style={{ fontSize: 12, color: "#78350F", lineHeight: 17 }}>
+                    • {t.label}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
 
             <View style={{ flexDirection: "row", gap: 10 }}>
               <TouchableOpacity onPress={() => setCartOpen(false)} style={styles.cancelBtn}>

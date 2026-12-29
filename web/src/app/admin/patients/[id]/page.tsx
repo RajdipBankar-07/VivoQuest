@@ -514,7 +514,7 @@ export default function AdminPatientDetailPage() {
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <Link href="/admin/patients">
+            <Link href="/admin/accounts">
               <Button variant="secondary" size="sm">
                 <ArrowLeft className="h-4 w-4" />
                 Patients

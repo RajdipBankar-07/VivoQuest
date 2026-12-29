@@ -154,3 +154,25 @@
     background: #f8fafc;
   }
 }
+
+.vq-sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+
+.vq-sidebar-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+
+.vq-sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.vq-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 9999px;
+}
+
+.vq-sidebar-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.38);
+}

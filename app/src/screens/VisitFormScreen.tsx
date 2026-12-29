@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  Linking,
   ScrollView,
   StyleSheet,
   Text,
@@ -17,21 +18,27 @@ import {
   Camera,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Image as ImageIcon,
   Lock,
   Mic,
   Plus,
+  QrCode,
+  RefreshCw,
   Trash2,
 } from "lucide-react-native";
 import {
   CareTemplateField,
   ClinicalThreshold,
+  createNurseExtraChargesPaymentLink,
   editNurseVisitReport,
+  ExtraChargesPaymentLinkResponse,
   ExtraTestItem,
   fetchClinicalThresholds,
   fetchNurseReports,
   fetchVisitForm,
   fetchVisitReport,
+  getNurseExtraChargesPaymentStatus,
   NurseVisit,
   setVisitHandoverNote,
   submitVisitReport,
@@ -179,6 +186,13 @@ export default function VisitFormScreen({
   const [canEditAfter, setCanEditAfter] = useState(true);
   const [editDeadline, setEditDeadline] = useState<string | null>(null);
   const [isEditingNow] = useState(editMode);
+
+  const [extraPayLink, setExtraPayLink] = useState<ExtraChargesPaymentLinkResponse | null>(null);
+  const [extraPayBusy, setExtraPayBusy] = useState(false);
+  const [extraPayChecking, setExtraPayChecking] = useState(false);
+  const [extraPaySettled, setExtraPaySettled] = useState(visit.charges_status === "SETTLED");
+  const [extraPayError, setExtraPayError] = useState("");
+  const [extraPayInput, setExtraPayInput] = useState("");
 
   const { isOnline, refreshPending } = useNurseConnectivity(token);
 
@@ -599,6 +613,97 @@ export default function VisitFormScreen({
     const itemsSum = extraItems.reduce((acc, i) => acc + Number(i.total || 0), 0);
     return testsSum + itemsSum;
   }, [extraTests, extraItems]);
+
+  useEffect(() => {
+    if (totalExtraCost > 0) {
+      setExtraPayInput(String(totalExtraCost));
+    }
+  }, [totalExtraCost]);
+
+  const effectivePayAmount = useMemo(() => {
+    const parsed = Math.round(Number(extraPayInput));
+    if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+    return totalExtraCost;
+  }, [extraPayInput, totalExtraCost]);
+
+  useEffect(() => {
+    if (extraPayLink && effectivePayAmount !== extraPayLink.amount_rupees) {
+      setExtraPayLink(null);
+      setExtraPaySettled(false);
+    }
+  }, [effectivePayAmount, extraPayLink]);
+
+  useEffect(() => {
+    if (!extraPayLink || extraPaySettled || isEditingNow || effectivePayAmount <= 0) return;
+    let active = true;
+    const timer = setInterval(async () => {
+      try {
+        const res = await getNurseExtraChargesPaymentStatus(
+          token,
+          visit.id,
+          extraPayLink.payment_link_id
+        );
+        if (active && res.settled) {
+          setExtraPaySettled(true);
+          setExtraPayError("");
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 4000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [extraPayLink, extraPaySettled, isEditingNow, effectivePayAmount, token, visit.id]);
+
+  const handleGenerateExtraPayLink = async () => {
+    if (effectivePayAmount <= 0) {
+      setExtraPayError("Please enter a valid extra charge amount (₹) first.");
+      return;
+    }
+    setExtraPayBusy(true);
+    setExtraPayError("");
+    try {
+      const res = await createNurseExtraChargesPaymentLink(
+        token,
+        visit.id,
+        effectivePayAmount
+      );
+      setExtraPayLink(res);
+    } catch (e: unknown) {
+      setExtraPayError(e instanceof Error ? e.message : "Could not generate Razorpay QR");
+    } finally {
+      setExtraPayBusy(false);
+    }
+  };
+
+  const handleCheckExtraPayStatus = async () => {
+    setExtraPayChecking(true);
+    setExtraPayError("");
+    try {
+      const res = await getNurseExtraChargesPaymentStatus(
+        token,
+        visit.id,
+        extraPayLink?.payment_link_id
+      );
+      if (res.settled) {
+        setExtraPaySettled(true);
+      } else {
+        setExtraPayError("Payment not received yet. Ask patient to scan QR or pay via Razorpay link.");
+      }
+    } catch (e: unknown) {
+      setExtraPayError(e instanceof Error ? e.message : "Could not check payment status");
+    } finally {
+      setExtraPayChecking(false);
+    }
+  };
+
+  const showExtraPayCard =
+    !isEditingNow &&
+    (totalExtraCost > 0 || extraTests.length > 0 || extraItems.length > 0 || extraPayLink !== null);
+  const paymentBlocked =
+    !isEditingNow && (totalExtraCost > 0 || effectivePayAmount > 0) && !extraPaySettled;
 
   const templateBannerText = templateNames.length > 0 ? templateNames.join(" + ") : "General";
 
@@ -1214,6 +1319,105 @@ export default function VisitFormScreen({
                   </View>
                 </View>
 
+                {showExtraPayCard ? (
+                  <View style={styles.payCard}>
+                    <View style={styles.payHeaderRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.cardTitle}>Extra Charges Payment (Razorpay)</Text>
+                        <Text style={styles.extraSubText}>
+                          Collect payment via UPI / QR / Card before completing this visit.
+                        </Text>
+                      </View>
+                      <Text style={styles.payAmountBadge}>₹{effectivePayAmount}</Text>
+                    </View>
+
+                    {!extraPaySettled ? (
+                      <View style={styles.payAmountInputRow}>
+                        <Text style={styles.payAmountInputLabel}>Amount (₹)</Text>
+                        <TextInput
+                          value={extraPayInput}
+                          onChangeText={(txt) => setExtraPayInput(txt.replace(/[^0-9]/g, ""))}
+                          keyboardType="numeric"
+                          placeholder="Enter ₹ amount"
+                          placeholderTextColor="#9CA3AF"
+                          style={styles.payAmountInput}
+                        />
+                        {totalExtraCost > 0 && extraPayInput !== String(totalExtraCost) ? (
+                          <TouchableOpacity
+                            onPress={() => setExtraPayInput(String(totalExtraCost))}
+                            style={styles.useTotalChip}
+                          >
+                            <Text style={styles.useTotalChipText}>Total ₹{totalExtraCost}</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    ) : null}
+
+                    {extraPayError ? (
+                      <View style={styles.errorBanner}>
+                        <Text style={styles.errorBannerText}>{extraPayError}</Text>
+                      </View>
+                    ) : null}
+
+                    {extraPaySettled ? (
+                      <View style={styles.paySettledBox}>
+                        <CheckCircle2 size={20} color="#14693A" />
+                        <Text style={styles.paySettledText}>
+                          Payment received & settled! You can now finish this visit.
+                        </Text>
+                      </View>
+                    ) : extraPayLink ? (
+                      <View style={styles.qrBox}>
+                        <Image
+                          source={{
+                            uri: `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(
+                              extraPayLink.payment_url
+                            )}`,
+                          }}
+                          style={styles.qrImage}
+                        />
+                        <Text style={styles.qrHintText}>
+                          Show this QR to the patient (UPI / GPay / PhonePe / Paytm / Card).
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() => Linking.openURL(extraPayLink.payment_url)}
+                          style={styles.payLinkBtn}
+                        >
+                          <ExternalLink size={16} color="#4B27B8" />
+                          <Text style={styles.payLinkBtnText}>Open Razorpay Payment Page</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          disabled={extraPayChecking}
+                          onPress={handleCheckExtraPayStatus}
+                          style={styles.checkStatusBtn}
+                        >
+                          {extraPayChecking ? (
+                            <ActivityIndicator size="small" color="#FFFFFF" />
+                          ) : (
+                            <RefreshCw size={16} color="#FFFFFF" />
+                          )}
+                          <Text style={styles.checkStatusBtnText}>Check Payment Status</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <TouchableOpacity
+                        disabled={extraPayBusy}
+                        onPress={handleGenerateExtraPayLink}
+                        style={[styles.generateQrBtn, extraPayBusy && { opacity: 0.65 }]}
+                      >
+                        {extraPayBusy ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <QrCode size={18} color="#FFFFFF" />
+                        )}
+                        <Text style={styles.generateQrBtnText}>
+                          Generate Razorpay QR / Pay Link
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                ) : null}
+
                 {isEditingNow ? (
                   <View style={styles.card}>
                     <Text style={styles.cardTitle}>Reason for edit</Text>
@@ -1228,15 +1432,19 @@ export default function VisitFormScreen({
                 ) : null}
 
                 <TouchableOpacity
-                  disabled={busy}
+                  disabled={busy || paymentBlocked}
                   onPress={confirmSubmit}
-                  style={[styles.primaryBtn, busy && { opacity: 0.65 }]}
+                  style={[styles.primaryBtn, (busy || paymentBlocked) && { opacity: 0.55 }]}
                 >
                   {busy ? (
                     <ActivityIndicator color="#FFFFFF" size="small" />
                   ) : (
                     <Text style={styles.primaryBtnText}>
-                      {isEditingNow ? "Save changes" : "Review and finish"}
+                      {isEditingNow
+                        ? "Save changes"
+                        : paymentBlocked
+                          ? "Complete Extra Payment First"
+                          : "Review and finish"}
                     </Text>
                   )}
                 </TouchableOpacity>
@@ -1562,4 +1770,141 @@ const styles = StyleSheet.create({
   },
   doneTitle: { fontSize: 20, fontWeight: "800", color: "#1E1540" },
   doneSub: { fontSize: 14, color: "#5B5478", textAlign: "center", lineHeight: 20 },
+  payCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 20,
+    padding: 16,
+    gap: 12,
+    borderWidth: 1.5,
+    borderColor: "#DDD6FE",
+  },
+  payHeaderRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  payAmountBadge: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: "#4B27B8",
+    backgroundColor: "#F3EFFE",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+  },
+  paySettledBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#E6F6EC",
+    borderRadius: 12,
+    padding: 12,
+  },
+  paySettledText: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: "#14693A",
+  },
+  qrBox: {
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 8,
+  },
+  qrImage: {
+    width: 210,
+    height: 210,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#E5DEFF",
+    backgroundColor: "#FFFFFF",
+  },
+  qrHintText: {
+    fontSize: 12.5,
+    color: "#5B5478",
+    textAlign: "center",
+  },
+  payLinkBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#C4B5FD",
+    backgroundColor: "#FAF9FD",
+    width: "100%",
+  },
+  payLinkBtnText: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: "#4B27B8",
+  },
+  checkStatusBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    backgroundColor: "#14693A",
+    width: "100%",
+  },
+  checkStatusBtnText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#FFFFFF",
+  },
+  generateQrBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+    backgroundColor: "#4B27B8",
+  },
+  generateQrBtnText: {
+    fontSize: 14.5,
+    fontWeight: "700",
+    color: "#FFFFFF",
+  },
+  payAmountInputRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  payAmountInputLabel: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: "#1E1540",
+  },
+  payAmountInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: "#DDD6FE",
+    backgroundColor: "#FAF9FD",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#1E1540",
+  },
+  useTotalChip: {
+    backgroundColor: "#F3EFFE",
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  useTotalChipText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: "#4B27B8",
+  },
 });

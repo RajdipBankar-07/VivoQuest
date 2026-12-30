@@ -76,6 +76,14 @@ interface CoverRequestRow {
   created_at: string;
   expires_at: string | null;
   decided_at: string | null;
+  patient_email?: string;
+  patient_address?: string;
+  visit_kind?: "extra_care" | "regular";
+  visit_kind_label?: string;
+  care_request_id?: number | null;
+  visit_benefit?: string;
+  payment_status?: string;
+  amount_inr?: number | null;
 }
 
 interface VisitRow {
@@ -83,7 +91,10 @@ interface VisitRow {
   patient_id: number;
   patient_name: string;
   patient_phone?: string;
+  patient_email?: string;
+  patient_address?: string;
   area?: string;
+  staff_type?: string;
   nurse_id: number | null;
   nurse_name: string;
   visit_date: string;
@@ -92,9 +103,17 @@ interface VisitRow {
   cover_needed?: boolean;
   needs_nurse?: boolean;
   latest_alert?: AreaAlertRow | null;
+  visit_kind?: "extra_care" | "regular";
+  visit_kind_label?: string;
+  care_request_id?: number | null;
+  visit_benefit?: string;
+  payment_status?: string;
+  amount_inr?: number | null;
+  visit_number?: number;
+  visits_in_plan?: number;
 }
 
-type TabKey = "needs_cover" | "nurse_requests" | "covered" | "manual";
+type TabKey = "needs_cover" | "all_visits" | "nurse_requests" | "covered" | "manual";
 
 const PAGE_SIZE = 6;
 
@@ -218,6 +237,7 @@ export default function AdminCoversPage() {
   const router = useRouter();
   const [userName, setUserName] = useState("VivoQuest Admin");
   const [needsNurse, setNeedsNurse] = useState<VisitRow[]>([]);
+  const [allVisits, setAllVisits] = useState<VisitRow[]>([]);
   const [areaAlerts, setAreaAlerts] = useState<AreaAlertRow[]>([]);
   const [coverRequests, setCoverRequests] = useState<CoverRequestRow[]>([]);
   const [covered, setCovered] = useState<HistoryRow[]>([]);
@@ -227,8 +247,10 @@ export default function AdminCoversPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const [tab, setTab] = useState<TabKey>("needs_cover");
+  const [tab, setTab] = useState<TabKey>("all_visits");
   const [query, setQuery] = useState("");
+  const [staffFilter, setStaffFilter] = useState<"all" | "nursing" | "non_nursing">("all");
+  const [areaFilter, setAreaFilter] = useState<string>("all");
   const [page, setPage] = useState(1);
   const [weekStart, setWeekStart] = useState<Date>(() => startOfWeekSunday(new Date()));
   const [selectedDate, setSelectedDate] = useState<string>("");
@@ -253,6 +275,8 @@ export default function AdminCoversPage() {
   const [nurseProfile, setNurseProfile] = useState<any>(null);
   const [nurseProfileLoading, setNurseProfileLoading] = useState(false);
 
+  const [detailVisit, setDetailVisit] = useState<VisitRow | null>(null);
+
   const [toast, setToast] = useState<{ open: boolean; msg: string; tone: "success" | "error" }>({
     open: false,
     msg: "",
@@ -274,6 +298,7 @@ export default function AdminCoversPage() {
       if (repRes.ok) {
         const d = await repRes.json();
         setNeedsNurse(d.needs_nurse || []);
+        setAllVisits(d.all_visits || []);
         setAreaAlerts(d.area_alerts || []);
         setCoverRequests(d.cover_requests || []);
         setCovered(d.covered || []);
@@ -298,7 +323,7 @@ export default function AdminCoversPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [tab, query, selectedDate]);
+  }, [tab, query, selectedDate, staffFilter, areaFilter]);
 
   const nurseMap = useMemo(() => {
     const m: Record<number, string> = {};
@@ -316,7 +341,9 @@ export default function AdminCoversPage() {
 
   const dateCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    if (tab === "needs_cover") {
+    if (tab === "all_visits") {
+      for (const v of allVisits) counts[v.visit_date] = (counts[v.visit_date] || 0) + 1;
+    } else if (tab === "needs_cover") {
       for (const v of needsNurse) counts[v.visit_date] = (counts[v.visit_date] || 0) + 1;
     } else if (tab === "nurse_requests") {
       for (const r of coverRequests) counts[r.visit_date] = (counts[r.visit_date] || 0) + 1;
@@ -332,17 +359,238 @@ export default function AdminCoversPage() {
       }
     }
     return counts;
-  }, [coverRequests, covered, manual, needsNurse, tab, visitMap]);
+  }, [allVisits, coverRequests, covered, manual, needsNurse, tab, visitMap]);
 
   const q = query.trim().toLowerCase();
+
+  function renderVisitBox(v: VisitRow) {
+    const isUnassigned = !v.nurse_id || v.status === "UNASSIGNED";
+    const statusLabel = v.latest_alert
+      ? "No Nurse in Area"
+      : v.cover_needed
+        ? "Cover Needed"
+        : isUnassigned
+          ? "Nurse Needed"
+          : v.status === "CONFIRMED"
+            ? "Confirmed"
+            : v.status === "COMPLETED"
+              ? "Completed"
+              : v.status;
+    const statusToneVal: "success" | "warning" | "danger" | "neutral" = v.latest_alert || isUnassigned
+      ? "danger"
+      : v.cover_needed || v.status === "PROPOSED"
+        ? "warning"
+        : "success";
+
+    return (
+      <div
+        key={v.id}
+        className={`rounded-2xl border-2 p-4 shadow-2xs transition ${
+          v.latest_alert
+            ? "border-amber-300 bg-amber-50/40"
+            : isUnassigned
+              ? "border-rose-200 bg-rose-50/20"
+              : "border-[#E4DFF5] bg-white"
+        }`}
+      >
+        {/* Top Row: Patient + Visit Type + Status + Payment */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#EFEBF9] pb-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => openPatientProfile(v.patient_id)}
+              className="cursor-pointer text-base font-extrabold text-[#17143A] underline-offset-2 hover:text-[#4520B8] hover:underline"
+              title="Click to view full patient profile"
+            >
+              {v.patient_name}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDetailVisit(v)}
+              className="cursor-pointer rounded-full bg-[#F4F0FF] px-2.5 py-0.5 text-xs font-bold text-[#4520B8] hover:bg-[#EAE3FF]"
+              title="Click to open visit details"
+            >
+              Visit #{v.id}
+            </button>
+            <Badge tone={statusToneVal}>{statusLabel}</Badge>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={v.visit_kind === "extra_care" ? "warning" : "success"}>
+              {v.visit_kind_label || (v.care_request_id ? "Extra Care Visit" : "Regular Home Care")}
+            </Badge>
+            <Badge tone="neutral">
+              {(v.staff_type || "nursing") === "non_nursing" ? "Non-Nursing" : "Nursing"}
+            </Badge>
+            {v.payment_status === "paid" ? (
+              <Badge tone="success">
+                Paid{v.amount_inr ? ` · ₹${v.amount_inr}` : ""}
+              </Badge>
+            ) : v.payment_status === "plan_covered" ? (
+              <Badge tone="neutral">Included in Plan</Badge>
+            ) : v.payment_status ? (
+              <Badge tone="warning">
+                {v.payment_status.replace(/_/g, " ")}
+                {v.amount_inr ? ` · ₹${v.amount_inr}` : ""}
+              </Badge>
+            ) : null}
+          </div>
+        </div>
+
+        {/* 4-Box Themed Info Grid */}
+        <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="overflow-hidden rounded-xl border border-indigo-200 bg-indigo-50/30">
+            <div className="flex items-center gap-1.5 bg-indigo-100/90 px-3 py-1.5 text-[11px] font-extrabold uppercase tracking-wide text-indigo-950">
+              <Calendar className="h-3.5 w-3.5 text-indigo-700" />
+              <span>Date &amp; Time</span>
+            </div>
+            <div className="p-2.5">
+              <div className="text-sm font-extrabold text-[#17143A]">{v.visit_date}</div>
+              <div className="text-xs font-bold text-indigo-700">{v.visit_time}</div>
+            </div>
+          </div>
+
+          <div
+            className={`overflow-hidden rounded-xl border ${
+              v.nurse_id ? "border-emerald-200 bg-emerald-50/30" : "border-rose-200 bg-rose-50/40"
+            }`}
+          >
+            <div
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-extrabold uppercase tracking-wide ${
+                v.nurse_id ? "bg-emerald-100/90 text-emerald-950" : "bg-rose-100 text-rose-950"
+              }`}
+            >
+              <UserCheck className={`h-3.5 w-3.5 ${v.nurse_id ? "text-emerald-700" : "text-rose-700"}`} />
+              <span>Assigned Nurse</span>
+            </div>
+            <div className="p-2.5">
+              {v.nurse_id ? (
+                <button
+                  type="button"
+                  onClick={() => openNurseProfile(v.nurse_id)}
+                  className="cursor-pointer text-left text-sm font-extrabold text-emerald-900 underline-offset-2 hover:text-[#4520B8] hover:underline"
+                  title="Click to view nurse profile"
+                >
+                  {v.nurse_name || `Nurse #${v.nurse_id}`}
+                </button>
+              ) : (
+                <div className="text-sm font-extrabold text-rose-700">Not Assigned Yet</div>
+              )}
+              {v.patient_phone ? (
+                <div>
+                  <a
+                    href={`tel:${v.patient_phone}`}
+                    className="mt-0.5 inline-flex items-center gap-1 text-xs font-semibold text-[#475467] hover:text-[#4520B8]"
+                  >
+                    <Phone className="h-3 w-3" />
+                    {v.patient_phone}
+                  </a>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-[#D7CCF7] bg-[#F7F4FF]">
+            <div className="flex items-center gap-1.5 bg-[#EAE2FF] px-3 py-1.5 text-[11px] font-extrabold uppercase tracking-wide text-[#3A1A9C]">
+              <MapPin className="h-3.5 w-3.5 text-[#4520B8]" />
+              <span>Location / Address</span>
+            </div>
+            <div className="p-2.5 text-sm font-bold leading-snug text-[#17143A]">
+              {v.patient_address || v.area || "Address not on file"}
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-sky-200 bg-sky-50/30">
+            <div className="flex items-center gap-1.5 bg-sky-100/90 px-3 py-1.5 text-[11px] font-extrabold uppercase tracking-wide text-sky-950">
+              <Info className="h-3.5 w-3.5 text-sky-700" />
+              <span>Care / Visit Benefit</span>
+            </div>
+            <div className="p-2.5 text-xs font-semibold leading-relaxed text-[#17143A]">
+              {v.visit_benefit || "Standard home care visit"}
+            </div>
+          </div>
+        </div>
+
+        {v.latest_alert ? (
+          <div className="mt-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-950">
+            <button
+              type="button"
+              onClick={() => openNurseProfile(v.latest_alert?.nurse_id)}
+              className="cursor-pointer font-bold text-[#4520B8] hover:underline"
+            >
+              {v.latest_alert.nurse_name || "Nurse"}
+            </button>{" "}
+            <span className="font-bold">alert:</span> {v.latest_alert.reason}
+          </div>
+        ) : null}
+
+        {/* Clear Clickable Action Buttons */}
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#EFEBF9] pt-2.5">
+          <button
+            type="button"
+            onClick={() => openAssignModal(v)}
+            className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#4520B8] px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-[#371896]"
+          >
+            <UserPlus className="h-3.5 w-3.5 shrink-0" />
+            <span>{v.nurse_id ? "Change Nurse" : "Assign Nurse"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setDetailVisit(v)}
+            className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#D7CCF7] bg-[#F4F0FF] px-4 py-2 text-xs font-bold text-[#4520B8] transition hover:bg-[#EAE3FF]"
+          >
+            <Info className="h-3.5 w-3.5 shrink-0" />
+            <span>View Full Details</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openRescheduleModal(v)}
+            className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#D0D5DD] bg-white px-4 py-2 text-xs font-bold text-[#344054] transition hover:bg-[#F9FAFB]"
+          >
+            <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+            <span>Reschedule</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openMessageModal(v)}
+            className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100"
+          >
+            <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+            <span>Call / Message Patient</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const areaOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const v of [...allVisits, ...needsNurse]) {
+      const a = (v.area || "").trim();
+      if (a) set.add(a);
+    }
+    return Array.from(set).sort();
+  }, [allVisits, needsNurse]);
+
+  const filteredAllVisits = useMemo(() => {
+    return allVisits.filter((v) => {
+      if (selectedDate && v.visit_date !== selectedDate) return false;
+      if (staffFilter !== "all" && (v.staff_type || "nursing") !== staffFilter) return false;
+      if (areaFilter !== "all" && (v.area || "").trim().toLowerCase() !== areaFilter.toLowerCase()) return false;
+      if (!q) return true;
+      return `${v.id} ${v.patient_name} ${v.nurse_name} ${v.area || ""} ${v.patient_address || ""} ${v.visit_date} ${v.status}`.toLowerCase().includes(q);
+    });
+  }, [allVisits, areaFilter, q, selectedDate, staffFilter]);
 
   const filteredNeeds = useMemo(() => {
     return needsNurse.filter((v) => {
       if (selectedDate && v.visit_date !== selectedDate) return false;
+      if (staffFilter !== "all" && (v.staff_type || "nursing") !== staffFilter) return false;
+      if (areaFilter !== "all" && (v.area || "").trim().toLowerCase() !== areaFilter.toLowerCase()) return false;
       if (!q) return true;
       return `${v.id} ${v.patient_name} ${v.nurse_name} ${v.area || ""} ${v.visit_date}`.toLowerCase().includes(q);
     });
-  }, [needsNurse, q, selectedDate]);
+  }, [areaFilter, needsNurse, q, selectedDate, staffFilter]);
 
   const filteredRequests = useMemo(() => {
     return coverRequests.filter((r) => {
@@ -758,11 +1006,12 @@ export default function AdminCoversPage() {
           </div>
         ) : null}
 
-        {/* Tabs + Search */}
+        {/* Tabs + Filters + Search */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-2">
             {(
               [
+                { key: "all_visits", label: `All Visits (${filteredAllVisits.length})` },
                 { key: "needs_cover", label: `Needs Cover & Alerts (${filteredNeeds.length})` },
                 { key: "nurse_requests", label: `Nurse-to-Nurse Requests (${filteredRequests.length})` },
                 { key: "covered", label: `Covered (${filteredCovered.length})` },
@@ -783,15 +1032,38 @@ export default function AdminCoversPage() {
               </button>
             ))}
           </div>
-          <div className="relative w-full sm:w-72">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#667085]" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search patient, nurse, area, visit #..."
-              className="w-full rounded-xl border border-[#E4DFF5] bg-white py-2 pl-9 pr-3 text-sm text-[#17143A] placeholder:text-[#98A2B3] focus:border-[#4520B8] focus:outline-none"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={staffFilter}
+              onChange={(e) => setStaffFilter(e.target.value as "all" | "nursing" | "non_nursing")}
+              aria-label="Filter by staff type"
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold text-[#17143A] focus:border-[#4520B8] focus:outline-none"
+            >
+              <option value="all">Staff: All</option>
+              <option value="nursing">Nursing</option>
+              <option value="non_nursing">Non-Nursing</option>
+            </select>
+            <select
+              value={areaFilter}
+              onChange={(e) => setAreaFilter(e.target.value)}
+              aria-label="Filter by region"
+              className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-2 text-xs font-semibold text-[#17143A] focus:border-[#4520B8] focus:outline-none"
+            >
+              <option value="all">Region: All</option>
+              {areaOptions.map((a) => (
+                <option key={a} value={a}>{a}</option>
+              ))}
+            </select>
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#667085]" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search patient, nurse, area, visit #..."
+                className="w-full rounded-xl border border-[#E4DFF5] bg-white py-2 pl-9 pr-3 text-sm text-[#17143A] placeholder:text-[#98A2B3] focus:border-[#4520B8] focus:outline-none"
+              />
+            </div>
           </div>
         </div>
 
@@ -806,122 +1078,52 @@ export default function AdminCoversPage() {
                 title={selectedDate ? `No visits needing cover on ${selectedDate}` : "No visits waiting for cover"}
                 description={
                   selectedDate
-                    ? "Click 'All Dates' or select another day in the week schedule above."
+                    ? "Click 'All Visits' above to see all confirmed & scheduled visits for this date, or select another day."
                     : "All visits are assigned. Any nurse cover request or area alert will appear here automatically."
+                }
+                action={
+                  selectedDate ? (
+                    <Button variant="secondary" onClick={() => setTab("all_visits")}>
+                      View All Visits ({allVisits.filter((v) => v.visit_date === selectedDate).length}) on {selectedDate}
+                    </Button>
+                  ) : undefined
                 }
               />
             ) : (
               <>
-                <div className="space-y-3">
-                  {pagedNeeds.map((v) => (
-                    <div
-                      key={v.id}
-                      className={`rounded-2xl border p-4 transition ${
-                        v.latest_alert
-                          ? "border-amber-300 bg-amber-50/50"
-                          : "border-[#E8E3F7] bg-[#FAF9FE]"
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-4">
-                        <div className="space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-bold text-[#17143A]">
-                              Visit #{v.id} ·{" "}
-                              <button
-                                type="button"
-                                onClick={() => openPatientProfile(v.patient_id)}
-                                className="text-[#4520B8] underline-offset-2 hover:underline"
-                              >
-                                {v.patient_name}
-                              </button>
-                            </span>
-                            <Badge tone={v.latest_alert ? "danger" : v.cover_needed ? "warning" : "neutral"}>
-                              {v.latest_alert ? "NO NURSE IN AREA" : v.cover_needed ? "COVER NEEDED" : "UNASSIGNED"}
-                            </Badge>
-                            {v.area ? (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-[#E4DFF5] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#4A4668]">
-                                <MapPin className="h-3 w-3 text-[#4520B8]" />
-                                {v.area}
-                              </span>
-                            ) : null}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#667085]">
-                            <span>
-                              Schedule: <strong className="text-[#17143A]">{v.visit_date} · {v.visit_time}</strong>
-                            </span>
-                            <span>
-                              Current nurse:{" "}
-                              {v.nurse_id ? (
-                                <button
-                                  type="button"
-                                  onClick={() => openNurseProfile(v.nurse_id)}
-                                  className="font-bold text-[#4520B8] underline-offset-2 hover:underline"
-                                >
-                                  {v.nurse_name || `Nurse #${v.nurse_id}`}
-                                </button>
-                              ) : (
-                                <strong className="text-[#17143A]">Unassigned</strong>
-                              )}
-                            </span>
-                            {v.patient_phone ? (
-                              <a
-                                href={`tel:${v.patient_phone}`}
-                                className="inline-flex items-center gap-1 font-semibold text-[#4520B8] hover:underline"
-                              >
-                                <Phone className="h-3 w-3" />
-                                {v.patient_phone}
-                              </a>
-                            ) : null}
-                          </div>
-
-                          {v.latest_alert ? (
-                            <div className="mt-2 rounded-xl border border-amber-200 bg-white px-3 py-2 text-xs text-amber-950">
-                              <button
-                                type="button"
-                                onClick={() => openNurseProfile(v.latest_alert?.nurse_id)}
-                                className="font-bold text-[#4520B8] hover:underline"
-                              >
-                                {v.latest_alert.nurse_name || "Nurse"}
-                              </button>{" "}
-                              <span className="font-bold">notice:</span> {v.latest_alert.reason}
-                            </div>
-                          ) : null}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openAssignModal(v)}
-                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#4520B8] px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:opacity-95"
-                          >
-                            <UserPlus className="h-3.5 w-3.5 shrink-0" />
-                            <span>Assign Nurse</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openRescheduleModal(v)}
-                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#DDD6F3] bg-white px-3.5 py-2 text-xs font-semibold text-[#17143A] transition hover:bg-[#FAF8FF]"
-                          >
-                            <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-                            <span>Reschedule</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openMessageModal(v)}
-                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#DDD6F3] bg-white px-3.5 py-2 text-xs font-semibold text-[#17143A] transition hover:bg-[#FAF8FF]"
-                          >
-                            <MessageSquare className="h-3.5 w-3.5 shrink-0" />
-                            <span>Call / Message Patient</span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
+                <div className="space-y-4">
+                  {pagedNeeds.map((v) => renderVisitBox(v))}
                 </div>
                 <PaginationBar
                   page={page}
                   totalItems={filteredNeeds.length}
+                  pageSize={PAGE_SIZE}
+                  onPageChange={setPage}
+                />
+              </>
+            )}
+          </Card>
+        ) : null}
+
+        {/* Tab: All Visits (Confirmed, Proposed, Unassigned, Extra Care) */}
+        {tab === "all_visits" ? (
+          <Card title={selectedDate ? `All Scheduled Visits on ${selectedDate}` : "All Scheduled Visits"}>
+            {loading ? (
+              <Skeleton className="h-28 w-full" />
+            ) : filteredAllVisits.length === 0 ? (
+              <EmptyState
+                icon={<Calendar className="h-6 w-6 text-[#4520B8]" />}
+                title={selectedDate ? `No scheduled visits on ${selectedDate}` : "No scheduled visits found"}
+                description="Try selecting another date in the Week Schedule or clearing the search filter."
+              />
+            ) : (
+              <>
+                <div className="space-y-4">
+                  {filteredAllVisits.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((v) => renderVisitBox(v))}
+                </div>
+                <PaginationBar
+                  page={page}
+                  totalItems={filteredAllVisits.length}
                   pageSize={PAGE_SIZE}
                   onPageChange={setPage}
                 />
@@ -1498,6 +1700,107 @@ export default function AdminCoversPage() {
             <div className="flex justify-end gap-2 pt-1">
               <Button variant="secondary" onClick={() => setNurseModalOpen(false)}>Close</Button>
               <Button onClick={() => router.push("/admin/accounts")}>Open Accounts &amp; Profiles</Button>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={Boolean(detailVisit)}
+        onClose={() => setDetailVisit(null)}
+        title={detailVisit ? `Visit #${detailVisit.id} · Full Visit Details` : "Visit Details"}
+      >
+        {detailVisit ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={detailVisit.visit_kind === "extra_care" ? "warning" : "success"}>
+                {detailVisit.visit_kind_label || (detailVisit.care_request_id ? "Extra Care Visit" : "Regular Home Care")}
+              </Badge>
+              <Badge tone={detailVisit.latest_alert ? "danger" : detailVisit.cover_needed ? "warning" : "neutral"}>
+                {detailVisit.status}
+              </Badge>
+              {detailVisit.payment_status === "paid" ? (
+                <Badge tone="success">
+                  Paid{detailVisit.amount_inr ? ` · ₹${detailVisit.amount_inr}` : ""}
+                </Badge>
+              ) : detailVisit.payment_status === "plan_covered" ? (
+                <Badge tone="neutral">Included in Care Plan</Badge>
+              ) : detailVisit.payment_status ? (
+                <Badge tone="warning">
+                  Payment: {detailVisit.payment_status.replace(/_/g, " ")}
+                  {detailVisit.amount_inr ? ` · ₹${detailVisit.amount_inr}` : ""}
+                </Badge>
+              ) : null}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 rounded-2xl border border-[#E4DFF5] bg-[#FAF8FF] p-4 text-sm sm:grid-cols-2">
+              <div>
+                <div className="text-[11px] font-semibold uppercase text-[#667085]">Patient</div>
+                <div className="font-bold text-[#17143A]">{detailVisit.patient_name}</div>
+                {detailVisit.patient_phone ? (
+                  <a href={`tel:${detailVisit.patient_phone}`} className="text-xs font-semibold text-[#4520B8] hover:underline">
+                    {detailVisit.patient_phone}
+                  </a>
+                ) : null}
+                {detailVisit.patient_email ? (
+                  <div className="text-xs text-[#667085]">{detailVisit.patient_email}</div>
+                ) : null}
+              </div>
+
+              <div>
+                <div className="text-[11px] font-semibold uppercase text-[#667085]">Assigned Nurse</div>
+                <div className="font-bold text-[#17143A]">
+                  {detailVisit.nurse_name || (detailVisit.nurse_id ? `Nurse #${detailVisit.nurse_id}` : "Unassigned")}
+                </div>
+                <div className="text-xs text-[#667085]">
+                  Schedule: {detailVisit.visit_date} · {detailVisit.visit_time}
+                </div>
+                {detailVisit.visit_number && detailVisit.visits_in_plan ? (
+                  <div className="text-xs text-[#667085]">
+                    Visit {detailVisit.visit_number} of {detailVisit.visits_in_plan}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="sm:col-span-2">
+                <div className="text-[11px] font-semibold uppercase text-[#667085]">Full Location / Address</div>
+                <div className="text-xs font-medium text-[#17143A]">
+                  {detailVisit.patient_address || detailVisit.area || "—"}
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <div className="text-[11px] font-semibold uppercase text-[#667085]">Visit Benefit &amp; Care Details</div>
+                <div className="text-xs font-medium text-[#17143A]">
+                  {detailVisit.visit_benefit || "Standard home nursing visit"}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="secondary" onClick={() => setDetailVisit(null)}>
+                Close
+              </Button>
+              {detailVisit.care_request_id ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setDetailVisit(null);
+                    router.push("/admin/care-requests");
+                  }}
+                >
+                  Open Extra Care Requests
+                </Button>
+              ) : null}
+              <Button
+                onClick={() => {
+                  const v = detailVisit;
+                  setDetailVisit(null);
+                  openAssignModal(v);
+                }}
+              >
+                Assign Nurse
+              </Button>
             </div>
           </div>
         ) : null}

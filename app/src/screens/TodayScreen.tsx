@@ -1,16 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
+  Image,
+  Linking,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   useWindowDimensions,
   View,
 } from "react-native";
+import * as ImagePicker from "expo-image-picker";
 import {
   Calendar,
   CheckCircle2,
@@ -20,7 +25,24 @@ import {
   WifiOff,
 } from "lucide-react-native";
 import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, Rect, Stop } from "react-native-svg";
-import { acceptVisit, fetchNurseReports, fetchNurseVisits, NurseVisit } from "../api";
+import {
+  acceptStaffCareJob,
+  acceptVisit,
+  completeStaffCareJob,
+  contactAdminForCareJob,
+  declineStaffCareJob,
+  editStaffCareReport,
+  fetchColleaguesForTransfer,
+  fetchNurseCompletedSummary,
+  fetchNurseReports,
+  fetchNurseVisits,
+  fetchStaffCareJobs,
+  NurseCompletedSummary,
+  NurseVisit,
+  StaffCareJob,
+  startStaffCareJob,
+  transferStaffCareJob,
+} from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { formatShortTime } from "../components/nurse/NurseSyncPill";
@@ -38,6 +60,37 @@ import {
   isVisitActiveForNurse,
   wipeInactivePatientCaches,
 } from "../utils/nurseAccess";
+
+function getJobFormTiming(job: StaffCareJob): {
+  canStart: boolean;
+  startOpensLabel: string;
+  canComplete: boolean;
+  endOpensLabel: string;
+} {
+  const dateStr = (job.start_date || "").trim();
+  const mins = parseTimeToMinutes(job.start_time);
+  if (!dateStr || mins >= 9999) {
+    return { canStart: true, startOpensLabel: "", canComplete: true, endOpensLabel: "" };
+  }
+  const [y, m, d] = dateStr.split("-").map((n) => parseInt(n, 10));
+  if (!y || !m || !d) {
+    return { canStart: true, startOpensLabel: "", canComplete: true, endOpensLabel: "" };
+  }
+  const startDt = new Date(y, m - 1, d, Math.floor(mins / 60), mins % 60, 0, 0);
+  const startOpenDt = new Date(startDt.getTime() - 15 * 60 * 1000);
+  const durHours = job.duration_unit === "24h" ? 24 : job.duration_unit === "hours" ? Math.max(1, job.duration_value || 2) : Math.max(1, job.hours_per_day || 8);
+  const endDt = new Date(startDt.getTime() + durHours * 60 * 60 * 1000);
+  const endOpenDt = new Date(endDt.getTime() - 30 * 60 * 1000);
+  const nowMs = Date.now();
+  const fmtTime = (dt: Date) =>
+    dt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true });
+  return {
+    canStart: nowMs >= startOpenDt.getTime(),
+    startOpensLabel: fmtTime(startDt),
+    canComplete: nowMs >= endOpenDt.getTime(),
+    endOpensLabel: fmtTime(endOpenDt),
+  };
+}
 
 function getTimeGreeting(lang: AppLang): string {
   const hour = new Date().getHours();
@@ -170,6 +223,7 @@ export default function TodayScreen({
   onOpenRequests,
   onOpenNotifications,
   onOpenNurseChat,
+  onOpenPatientChat,
 }: {
   token: string;
   nurseName?: string;
@@ -189,10 +243,62 @@ export default function TodayScreen({
     otherNurseName?: string | null,
     visitDate?: string | null
   ) => Promise<void> | void;
+  onOpenPatientChat?: (job: StaffCareJob) => void;
 }) {
   const { width: screenWidth } = useWindowDimensions();
   const isSmallPhone = screenWidth < 360;
   const [visits, setVisits] = useState<NurseVisit[]>([]);
+  const [pendingCareJobs, setPendingCareJobs] = useState<StaffCareJob[]>([]);
+  const [acceptedCareJobs, setAcceptedCareJobs] = useState<StaffCareJob[]>([]);
+  const [completedSummary, setCompletedSummary] = useState<NurseCompletedSummary | null>(null);
+  const [completedModalOpen, setCompletedModalOpen] = useState(false);
+  const [completedFilter, setCompletedFilter] = useState<"all" | "home_nursing" | "extra_care">("all");
+  const [careJobBusyId, setCareJobBusyId] = useState<number | null>(null);
+  const [transferJob, setTransferJob] = useState<StaffCareJob | null>(null);
+  const [colleagues, setColleagues] = useState<Array<{ id: number; display_name: string; staff_type: string; city?: string; free_window: string }>>([]);
+  const [transferReason, setTransferReason] = useState("");
+  const [adminCoverSentMsg, setAdminCoverSentMsg] = useState("");
+  const [startFormJob, setStartFormJob] = useState<StaffCareJob | null>(null);
+  const [startAge, setStartAge] = useState("");
+  const [startGender, setStartGender] = useState<"Female" | "Male" | "Other">("Female");
+  const [startHealth, setStartHealth] = useState("Stable");
+  const [startDisease, setStartDisease] = useState("");
+  const [startNeedsCare, setStartNeedsCare] = useState("No extra care needed");
+  const [startNotes, setStartNotes] = useState("");
+  const [startPhotoUrl, setStartPhotoUrl] = useState<string | null>(null);
+  const [startPhotoTakenAt, setStartPhotoTakenAt] = useState("");
+  const [startPhoto2Url, setStartPhoto2Url] = useState<string | null>(null);
+  const [startPhoto2TakenAt, setStartPhoto2TakenAt] = useState("");
+  const [endFormJob, setEndFormJob] = useState<StaffCareJob | null>(null);
+  const [endIsEdit, setEndIsEdit] = useState(false);
+  const [endStayDuration, setEndStayDuration] = useState("");
+  const [endHealth, setEndHealth] = useState("Stable & comfortable");
+  const [endFeedback, setEndFeedback] = useState("");
+  const [endPhotoUrl, setEndPhotoUrl] = useState<string | null>(null);
+  const [endPhotoTakenAt, setEndPhotoTakenAt] = useState("");
+  const [endPhoto2Url, setEndPhoto2Url] = useState<string | null>(null);
+  const [endPhoto2TakenAt, setEndPhoto2TakenAt] = useState("");
+
+  async function takeLivePhotoDataUrl(): Promise<{ dataUrl: string; takenAt: string } | null> {
+    try {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) return null;
+      const res = await ImagePicker.launchCameraAsync({ quality: 0.45, base64: true });
+      if (res.canceled || !res.assets?.[0]?.base64) return null;
+      const now = new Date();
+      const takenAt = now.toLocaleString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      });
+      return { dataUrl: `data:image/jpeg;base64,${res.assets[0].base64}`, takenAt };
+    } catch {
+      return null;
+    }
+  }
   const [pendingReportVisitIds, setPendingReportVisitIds] = useState<Set<number>>(new Set());
   const [reportsToFillCount, setReportsToFillCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -212,12 +318,18 @@ export default function TodayScreen({
       else setLoading(true);
       setError("");
       try {
-        const [data, toFill] = await Promise.all([
+        const [data, toFill, pendingJobs, acceptedJobs, compSummary] = await Promise.all([
           fetchNurseVisits(token),
           fetchNurseReports(token, "to_fill").catch(() => []),
+          fetchStaffCareJobs(token, "pending").catch(() => [] as StaffCareJob[]),
+          fetchStaffCareJobs(token, "accepted").catch(() => [] as StaffCareJob[]),
+          fetchNurseCompletedSummary(token).catch(() => null),
           refreshPending(),
         ]);
         setVisits(data);
+        setPendingCareJobs(pendingJobs);
+        setAcceptedCareJobs(acceptedJobs);
+        setCompletedSummary(compSummary);
         setReportsToFillCount(toFill.length);
         setPendingReportVisitIds(new Set(toFill.map((x) => x.visit_id)));
         await wipeInactivePatientCaches(getActiveNursePatientIds(data));
@@ -364,6 +476,7 @@ export default function TodayScreen({
               >
                 <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#FFFFFF" }}>
                   {getNurseStr(lang, "requestsTitle")}
+                  {pendingCareJobs.length > 0 ? ` (${pendingCareJobs.length})` : ""}
                 </Text>
               </TouchableOpacity>
             ) : null}
@@ -510,6 +623,357 @@ export default function TodayScreen({
               onAccepted={() => load(true)}
               onOpenNurseChat={onOpenNurseChat}
             />
+
+            {(pendingCareJobs.length > 0 || acceptedCareJobs.length > 0) && (
+              <View style={{ marginBottom: 14, gap: 10 }}>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontFamily: getNurseFont(lang, "extrabold"),
+                    fontWeight: "800",
+                    color: "#3F1FA8",
+                    letterSpacing: 0.5,
+                    textTransform: "uppercase",
+                  }}
+                >
+                  Extra Care Assignments ({pendingCareJobs.length + acceptedCareJobs.length})
+                </Text>
+                {[...pendingCareJobs, ...acceptedCareJobs].map((job) => {
+                  const isPending = job.stage === "assigned" || job.stage === "paid";
+                  const timing = getJobFormTiming(job);
+                  return (
+                    <View
+                      key={`ec-job-${job.care_request_id}`}
+                      style={{
+                        backgroundColor: "#FFFFFF",
+                        borderRadius: 20,
+                        padding: 16,
+                        borderWidth: 1.5,
+                        borderColor: isPending ? "#6D42E8" : "#10B981",
+                        shadowColor: "#1D1346",
+                        shadowOpacity: 0.08,
+                        shadowRadius: 8,
+                        elevation: 2,
+                      }}
+                    >
+                      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                        <Text style={{ fontSize: 15, fontWeight: "800", color: "#17143A" }}>
+                          {(job.care_type || "Extra Care").replace(/_/g, " ")}
+                        </Text>
+                        <View
+                          style={{
+                            backgroundColor: isPending ? "#FEF3C7" : "#ECFDF5",
+                            paddingHorizontal: 10,
+                            paddingVertical: 4,
+                            borderRadius: 999,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: "800", color: isPending ? "#B45309" : "#18845B" }}>
+                            {isPending ? "NEW ASSIGNMENT" : "ACCEPTED"}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <Text style={{ fontSize: 13, fontWeight: "700", color: "#3F1FA8", marginBottom: 4 }}>
+                        {formatFriendlyDate(job.start_date, lang)} · {job.start_time || "TBD"} · {job.duration_text || `${job.hours_per_day || 8} hrs`}
+                      </Text>
+
+                      {!isPending ? (
+                        <View
+                          style={{
+                            backgroundColor: "#F0FDF4",
+                            borderRadius: 14,
+                            padding: 12,
+                            borderWidth: 1,
+                            borderColor: "#BBF7D0",
+                            marginBottom: 8,
+                            gap: 4,
+                          }}
+                        >
+                          <Text style={{ fontSize: 13.5, fontWeight: "800", color: "#14532D" }}>
+                            Patient: {job.patient_name || "Patient"}
+                          </Text>
+                          <Text style={{ fontSize: 12.5, color: "#166534" }}>
+                            Location: {job.patient_address || job.area}
+                          </Text>
+                          {job.patient_phone ? (
+                            <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#166534" }}>
+                              Phone: {job.patient_phone}
+                            </Text>
+                          ) : null}
+                          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 6 }}>
+                            {job.patient_phone ? (
+                              <TouchableOpacity
+                                onPress={() => Linking.openURL(`tel:${job.patient_phone}`)}
+                                style={{
+                                  backgroundColor: "#18845B",
+                                  paddingHorizontal: 12,
+                                  paddingVertical: 7,
+                                  borderRadius: 10,
+                                }}
+                              >
+                                <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 12 }}>
+                                  Call Patient
+                                </Text>
+                              </TouchableOpacity>
+                            ) : null}
+                            {(job.patient_lat != null && job.patient_lng != null) || job.patient_address ? (
+                              <TouchableOpacity
+                                onPress={() => {
+                                  const q =
+                                    job.patient_lat != null && job.patient_lng != null
+                                      ? `${job.patient_lat},${job.patient_lng}`
+                                      : encodeURIComponent(job.patient_address || job.area);
+                                  Linking.openURL(`https://maps.google.com/?q=${q}`);
+                                }}
+                                style={{
+                                  backgroundColor: "#FFFFFF",
+                                  borderWidth: 1,
+                                  borderColor: "#86EFAC",
+                                  paddingHorizontal: 12,
+                                  paddingVertical: 7,
+                                  borderRadius: 10,
+                                }}
+                              >
+                                <Text style={{ color: "#166534", fontWeight: "700", fontSize: 12 }}>
+                                  Open Map
+                                </Text>
+                              </TouchableOpacity>
+                            ) : null}
+                            {onOpenPatientChat ? (
+                              <TouchableOpacity
+                                onPress={() => onOpenPatientChat(job)}
+                                style={{
+                                  backgroundColor: "#3F1FA8",
+                                  paddingHorizontal: 12,
+                                  paddingVertical: 7,
+                                  borderRadius: 10,
+                                }}
+                              >
+                                <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 12 }}>
+                                  Chat with Patient
+                                </Text>
+                              </TouchableOpacity>
+                            ) : null}
+                          </View>
+                        </View>
+                      ) : (
+                        <Text style={{ fontSize: 12.5, color: "#4B5565", marginBottom: 4 }}>
+                          Area: {job.area}
+                        </Text>
+                      )}
+                      {job.note ? (
+                        <Text style={{ fontSize: 12.5, color: "#17143A", backgroundColor: "#F8F6FF", padding: 10, borderRadius: 12, marginTop: 4 }}>
+                          Request: {job.note}
+                        </Text>
+                      ) : null}
+                      {job.admin_message ? (
+                        <Text style={{ fontSize: 12, color: "#3F1FA8", marginTop: 4, fontWeight: "600" }}>
+                          Admin note: {job.admin_message}
+                        </Text>
+                      ) : null}
+
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+                        {isPending ? (
+                          <>
+                            <TouchableOpacity
+                              disabled={careJobBusyId === job.care_request_id}
+                              onPress={async () => {
+                                setCareJobBusyId(job.care_request_id);
+                                try {
+                                  await acceptStaffCareJob(token, job.care_request_id);
+                                  await load(true);
+                                } catch (e) {
+                                  setError(e instanceof Error ? e.message : "Could not accept");
+                                } finally {
+                                  setCareJobBusyId(null);
+                                }
+                              }}
+                              style={{
+                                flex: 1,
+                                minWidth: 110,
+                                backgroundColor: "#3F1FA8",
+                                borderRadius: 12,
+                                paddingVertical: 11,
+                                alignItems: "center",
+                              }}
+                            >
+                              <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 13 }}>
+                                {careJobBusyId === job.care_request_id ? "Accepting..." : "Accept Visit"}
+                              </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              disabled={careJobBusyId === job.care_request_id}
+                              onPress={async () => {
+                                setTransferJob(job);
+                                setTransferReason("");
+                                try {
+                                  const list = await fetchColleaguesForTransfer(token, job.care_request_id);
+                                  setColleagues(list);
+                                } catch {
+                                  setColleagues([]);
+                                }
+                              }}
+                              style={{
+                                borderWidth: 1,
+                                borderColor: "#C4B5FD",
+                                backgroundColor: "#F5F3FF",
+                                borderRadius: 12,
+                                paddingHorizontal: 12,
+                                paddingVertical: 11,
+                                alignItems: "center",
+                              }}
+                            >
+                              <Text style={{ color: "#4520B8", fontWeight: "700", fontSize: 12.5 }}>
+                                Transfer
+                              </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              disabled={careJobBusyId === job.care_request_id}
+                              onPress={async () => {
+                                setCareJobBusyId(job.care_request_id);
+                                try {
+                                  await declineStaffCareJob(token, job.care_request_id, "Not available");
+                                  await load(true);
+                                } catch (e) {
+                                  setError(e instanceof Error ? e.message : "Could not decline");
+                                } finally {
+                                  setCareJobBusyId(null);
+                                }
+                              }}
+                              style={{
+                                borderWidth: 1,
+                                borderColor: "#D9D2EE",
+                                borderRadius: 12,
+                                paddingHorizontal: 12,
+                                paddingVertical: 11,
+                                alignItems: "center",
+                              }}
+                            >
+                              <Text style={{ color: "#4B5565", fontWeight: "700", fontSize: 12.5 }}>Decline</Text>
+                            </TouchableOpacity>
+                          </>
+                        ) : job.stage === "accepted" ? (
+                          <>
+                            {timing.canStart ? (
+                              <TouchableOpacity
+                                onPress={() => {
+                                  setStartFormJob(job);
+                                  setStartAge("");
+                                  setStartGender("Female");
+                                  setStartHealth("Stable");
+                                  setStartDisease("");
+                                  setStartNeedsCare("No extra care needed");
+                                  setStartNotes("");
+                                  setStartPhotoUrl(null);
+                                  setStartPhotoTakenAt("");
+                                  setStartPhoto2Url(null);
+                                  setStartPhoto2TakenAt("");
+                                }}
+                                style={{
+                                  flex: 1,
+                                  minWidth: 140,
+                                  backgroundColor: "#3F1FA8",
+                                  borderRadius: 12,
+                                  paddingVertical: 11,
+                                  alignItems: "center",
+                                }}
+                              >
+                                <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 13 }}>
+                                  Start Visit &amp; Health Form
+                                </Text>
+                              </TouchableOpacity>
+                            ) : (
+                              <View
+                                style={{
+                                  flex: 1,
+                                  minWidth: 150,
+                                  backgroundColor: "#F3EFFE",
+                                  borderRadius: 12,
+                                  paddingVertical: 10,
+                                  paddingHorizontal: 10,
+                                  alignItems: "center",
+                                }}
+                              >
+                                <Text style={{ color: "#3F1FA8", fontWeight: "700", fontSize: 12, textAlign: "center" }}>
+                                  Start form opens {formatFriendlyDate(job.start_date, lang)} at {timing.startOpensLabel}
+                                </Text>
+                              </View>
+                            )}
+                            <TouchableOpacity
+                              onPress={async () => {
+                                setTransferJob(job);
+                                setTransferReason("");
+                                setAdminCoverSentMsg("");
+                                try {
+                                  const list = await fetchColleaguesForTransfer(token, job.care_request_id);
+                                  setColleagues(list);
+                                } catch {
+                                  setColleagues([]);
+                                }
+                              }}
+                              style={{
+                                borderWidth: 1,
+                                borderColor: "#C4B5FD",
+                                backgroundColor: "#F5F3FF",
+                                borderRadius: 12,
+                                paddingHorizontal: 12,
+                                paddingVertical: 11,
+                                alignItems: "center",
+                              }}
+                            >
+                              <Text style={{ color: "#4520B8", fontWeight: "700", fontSize: 12.5 }}>
+                                Can&apos;t Attend?
+                              </Text>
+                            </TouchableOpacity>
+                          </>
+                        ) : timing.canComplete ? (
+                          <TouchableOpacity
+                            onPress={() => {
+                              setEndIsEdit(false);
+                              setEndFormJob(job);
+                              setEndStayDuration(job.duration_text || `${job.hours_per_day || 8} hours`);
+                              setEndHealth("Stable & comfortable");
+                              setEndFeedback("");
+                              setEndPhotoUrl(null);
+                              setEndPhotoTakenAt("");
+                              setEndPhoto2Url(null);
+                              setEndPhoto2TakenAt("");
+                            }}
+                            style={{
+                              flex: 1,
+                              backgroundColor: "#18845B",
+                              borderRadius: 12,
+                              paddingVertical: 11,
+                              alignItems: "center",
+                            }}
+                          >
+                            <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 13 }}>
+                              Complete Visit &amp; Evening Form
+                            </Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <View
+                            style={{
+                              flex: 1,
+                              backgroundColor: "#ECFDF5",
+                              borderRadius: 12,
+                              paddingVertical: 10,
+                              paddingHorizontal: 12,
+                              alignItems: "center",
+                            }}
+                          >
+                            <Text style={{ color: "#18845B", fontWeight: "700", fontSize: 12, textAlign: "center" }}>
+                              Completion form opens at {timing.endOpensLabel} (30m before shift end)
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
 
         {visits
           .filter(
@@ -670,6 +1134,24 @@ export default function TodayScreen({
                   ]}
                 >
                   Reports to fill
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  setCompletedFilter("all");
+                  setCompletedModalOpen(true);
+                }}
+                activeOpacity={0.85}
+                style={[styles.summaryTile, { backgroundColor: "#F3EFFE", borderWidth: 1, borderColor: "#DDD6FE" }]}
+              >
+                <View style={[styles.summaryIconCircle, { backgroundColor: "#FFFFFF" }]}>
+                  <CheckCircle2 size={16} color="#4520B8" strokeWidth={2.2} />
+                </View>
+                <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.summaryBigNum, { color: "#4520B8" }]}>
+                  {completedSummary?.total_count ?? doneToday}
+                </Text>
+                <Text numberOfLines={2} style={[styles.summaryLabel, { color: "#4520B8" }]}>
+                  Completed visits
                 </Text>
               </TouchableOpacity>
             </View>
@@ -913,6 +1395,565 @@ export default function TodayScreen({
         else onSelectVisit(target);
       }}
     />
+
+    {/* All Time Completed Visits History Modal (No private medical reports) */}
+    <Modal visible={completedModalOpen} transparent animationType="slide" onRequestClose={() => setCompletedModalOpen(false)}>
+      <View style={{ flex: 1, backgroundColor: "rgba(15,10,36,0.45)", justifyContent: "flex-end" }}>
+        <View style={{ backgroundColor: "#FFFFFF", borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: "84%" }}>
+          <Text style={{ fontSize: 18, fontWeight: "800", color: "#17143A" }}>
+            All Time Visits ({completedSummary?.total_count ?? 0})
+          </Text>
+          <Text style={{ fontSize: 12, color: "#667085", marginTop: 2 }}>
+            Separated by Home Care Schedule and Need Extra Care. Patient reports are archived after 24 hours.
+          </Text>
+
+          <View style={{ flexDirection: "row", gap: 8, marginTop: 12 }}>
+            <TouchableOpacity
+              onPress={() => setCompletedFilter("all")}
+              style={{
+                flex: 1,
+                backgroundColor: completedFilter === "all" ? "#17143A" : "#F3F4F6",
+                borderRadius: 14,
+                paddingVertical: 10,
+                alignItems: "center",
+              }}
+            >
+              <Text style={{ fontSize: 17, fontWeight: "800", color: completedFilter === "all" ? "#FFFFFF" : "#17143A" }}>
+                {completedSummary?.total_count ?? 0}
+              </Text>
+              <Text style={{ fontSize: 11, fontWeight: "700", color: completedFilter === "all" ? "#E5E7EB" : "#4B5565" }}>
+                All Total
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setCompletedFilter("home_nursing")}
+              style={{
+                flex: 1,
+                backgroundColor: completedFilter === "home_nursing" ? "#4520B8" : "#F3EFFE",
+                borderRadius: 14,
+                paddingVertical: 10,
+                alignItems: "center",
+              }}
+            >
+              <Text style={{ fontSize: 17, fontWeight: "800", color: completedFilter === "home_nursing" ? "#FFFFFF" : "#4520B8" }}>
+                {completedSummary?.home_nursing_count ?? 0}
+              </Text>
+              <Text style={{ fontSize: 11, fontWeight: "700", color: completedFilter === "home_nursing" ? "#EDE9FE" : "#3F1FA8" }}>
+                Home Care
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setCompletedFilter("extra_care")}
+              style={{
+                flex: 1,
+                backgroundColor: completedFilter === "extra_care" ? "#18845B" : "#ECFDF5",
+                borderRadius: 14,
+                paddingVertical: 10,
+                alignItems: "center",
+              }}
+            >
+              <Text style={{ fontSize: 17, fontWeight: "800", color: completedFilter === "extra_care" ? "#FFFFFF" : "#18845B" }}>
+                {completedSummary?.extra_care_count ?? 0}
+              </Text>
+              <Text style={{ fontSize: 11, fontWeight: "700", color: completedFilter === "extra_care" ? "#D1FAE5" : "#14532D" }}>
+                Extra Care
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView style={{ marginTop: 14, maxHeight: 300 }}>
+            {(() => {
+              const filteredItems = (completedSummary?.items || []).filter(
+                (it) => completedFilter === "all" || it.kind === completedFilter
+              );
+              if (filteredItems.length === 0) {
+                return <Text style={{ fontSize: 13, color: "#667085", paddingVertical: 14 }}>No completed visits in this category yet.</Text>;
+              }
+              return filteredItems.map((item) => (
+                <View
+                  key={`${item.kind}-${item.id}`}
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    paddingVertical: 10,
+                    borderBottomWidth: 1,
+                    borderBottomColor: "#F3EFFE",
+                  }}
+                >
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#17143A" }}>
+                      {item.patient_name}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: "#667085" }}>
+                      {item.date} · {item.area}
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      backgroundColor: item.kind === "extra_care" ? "#ECFDF5" : "#F3EFFE",
+                      paddingHorizontal: 10,
+                      paddingVertical: 4,
+                      borderRadius: 999,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: "700",
+                        color: item.kind === "extra_care" ? "#18845B" : "#4520B8",
+                      }}
+                    >
+                      {item.kind === "extra_care" ? "Need Extra Care" : "Home Care Schedule"}
+                    </Text>
+                  </View>
+                </View>
+              ));
+            })()}
+          </ScrollView>
+
+          <TouchableOpacity
+            onPress={() => setCompletedModalOpen(false)}
+            style={{ marginTop: 14, backgroundColor: "#3F1FA8", borderRadius: 12, paddingVertical: 12, alignItems: "center" }}
+          >
+            <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 13.5 }}>Close</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+
+    {/* Transfer to Another Nurse Modal */}
+    <Modal visible={transferJob !== null} transparent animationType="slide" onRequestClose={() => setTransferJob(null)}>
+      <View style={{ flex: 1, backgroundColor: "rgba(15,10,36,0.45)", justifyContent: "flex-end" }}>
+        <View style={{ backgroundColor: "#FFFFFF", borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: "75%" }}>
+          <Text style={{ fontSize: 17, fontWeight: "800", color: "#17143A" }}>Can&apos;t Attend? Cover or Contact Admin</Text>
+          <Text style={{ fontSize: 12.5, color: "#667085", marginTop: 4 }}>
+            Transfer Request #{transferJob?.care_request_id} to another area nurse, or alert Admin to adjust/cancel.
+          </Text>
+          <TextInput
+            value={transferReason}
+            onChangeText={setTransferReason}
+            placeholder="Reason (e.g. urgent personal issue)"
+            style={{ marginTop: 10, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13 }}
+          />
+          <TouchableOpacity
+            disabled={careJobBusyId === transferJob?.care_request_id}
+            onPress={async () => {
+              if (!transferJob) return;
+              setCareJobBusyId(transferJob.care_request_id);
+              try {
+                await contactAdminForCareJob(token, transferJob.care_request_id, transferReason);
+                setAdminCoverSentMsg("Admin notified! They will adjust or reassign this visit.");
+                await load(true);
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "Could not contact admin");
+              } finally {
+                setCareJobBusyId(null);
+              }
+            }}
+            style={{
+              marginTop: 10,
+              backgroundColor: "#FEF2F2",
+              borderWidth: 1,
+              borderColor: "#FCA5A5",
+              borderRadius: 12,
+              paddingVertical: 11,
+              alignItems: "center",
+            }}
+          >
+            <Text style={{ fontWeight: "800", color: "#B91C1C", fontSize: 13 }}>
+              Contact Admin (Cannot Attend)
+            </Text>
+          </TouchableOpacity>
+          {adminCoverSentMsg ? (
+            <Text style={{ marginTop: 6, fontSize: 12, fontWeight: "700", color: "#18845B" }}>
+              {adminCoverSentMsg}
+            </Text>
+          ) : null}
+          <ScrollView style={{ marginTop: 12, maxHeight: 260 }}>
+            {colleagues.length === 0 ? (
+              <Text style={{ fontSize: 13, color: "#667085", paddingVertical: 12 }}>No other area nurses found.</Text>
+            ) : (
+              colleagues.map((c) => (
+                <TouchableOpacity
+                  key={c.id}
+                  disabled={careJobBusyId === transferJob?.care_request_id}
+                  onPress={async () => {
+                    if (!transferJob) return;
+                    setCareJobBusyId(transferJob.care_request_id);
+                    try {
+                      await transferStaffCareJob(token, transferJob.care_request_id, c.id, transferReason);
+                      setTransferJob(null);
+                      await load(true);
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : "Transfer failed");
+                    } finally {
+                      setCareJobBusyId(null);
+                    }
+                  }}
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    paddingVertical: 12,
+                    borderBottomWidth: 1,
+                    borderBottomColor: "#F3EFFE",
+                  }}
+                >
+                  <View>
+                    <Text style={{ fontSize: 14, fontWeight: "700", color: "#17143A" }}>{c.display_name}</Text>
+                    <Text style={{ fontSize: 12, color: "#667085" }}>{c.city || "Mumbai"} · {c.free_window}</Text>
+                  </View>
+                  <Text style={{ fontSize: 12.5, fontWeight: "800", color: "#3F1FA8" }}>Assign →</Text>
+                </TouchableOpacity>
+              ))
+            )}
+          </ScrollView>
+          <TouchableOpacity
+            onPress={() => setTransferJob(null)}
+            style={{ marginTop: 12, paddingVertical: 12, alignItems: "center", borderRadius: 12, backgroundColor: "#F3EFFE" }}
+          >
+            <Text style={{ fontWeight: "700", color: "#3F1FA8" }}>Cancel</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+
+    {/* Scenario 1: Start Visit & Health Overview Form */}
+    <Modal visible={startFormJob !== null} transparent animationType="slide" onRequestClose={() => setStartFormJob(null)}>
+      <View style={{ flex: 1, backgroundColor: "rgba(15,10,36,0.45)", justifyContent: "flex-end" }}>
+        <View style={{ backgroundColor: "#FFFFFF", borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: "88%" }}>
+          <ScrollView>
+            <Text style={{ fontSize: 17, fontWeight: "800", color: "#17143A" }}>Start Visit · Patient Health Check</Text>
+            <Text style={{ fontSize: 12.5, color: "#667085", marginTop: 2 }}>
+              Fill basic patient details, disease check, and 2 starting photos before starting care.
+            </Text>
+
+            {startFormJob ? (
+              <View style={{ marginTop: 10, backgroundColor: "#F8F6FF", borderRadius: 12, padding: 10, borderWidth: 1, borderColor: "#E4DFF5" }}>
+                <Text style={{ fontSize: 12.5, fontWeight: "800", color: "#3F1FA8" }}>
+                  Patient: {startFormJob.patient_name || "Patient"} · {startFormJob.area}
+                </Text>
+                <Text style={{ fontSize: 12, color: "#4B5565", marginTop: 2 }}>
+                  {startFormJob.start_date} · {startFormJob.start_time} · {startFormJob.duration_text}
+                </Text>
+                {startFormJob.patient_address ? (
+                  <Text style={{ fontSize: 12, color: "#667085", marginTop: 2 }}>
+                    Address: {startFormJob.patient_address}
+                  </Text>
+                ) : null}
+                {startFormJob.patient_phone ? (
+                  <Text style={{ fontSize: 12, color: "#667085", marginTop: 2 }}>
+                    Phone: {startFormJob.patient_phone}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Patient Age</Text>
+            <TextInput
+              value={startAge}
+              onChangeText={setStartAge}
+              keyboardType="number-pad"
+              placeholder="e.g. 64"
+              style={{ marginTop: 6, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13 }}
+            />
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Patient Gender</Text>
+            <View style={{ flexDirection: "row", gap: 8, marginTop: 6 }}>
+              {(["Female", "Male", "Other"] as const).map((g) => (
+                <TouchableOpacity
+                  key={g}
+                  onPress={() => setStartGender(g)}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 8,
+                    borderRadius: 10,
+                    alignItems: "center",
+                    backgroundColor: startGender === g ? "#3F1FA8" : "#F3EFFE",
+                  }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: "700", color: startGender === g ? "#FFFFFF" : "#3F1FA8" }}>{g}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Health Overview</Text>
+            <TextInput
+              value={startHealth}
+              onChangeText={setStartHealth}
+              placeholder="e.g. Stable, vitals normal, needs mobility help"
+              style={{ marginTop: 6, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13 }}
+            />
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Any Disease / Medical Condition?</Text>
+            <TextInput
+              value={startDisease}
+              onChangeText={setStartDisease}
+              placeholder="e.g. Diabetes, BP, Post-surgery recovery, None"
+              style={{ marginTop: 6, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13 }}
+            />
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Needs Any Extra Care?</Text>
+            <TextInput
+              value={startNeedsCare}
+              onChangeText={setStartNeedsCare}
+              placeholder="e.g. No extra care / Needs wound dressing"
+              style={{ marginTop: 6, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13 }}
+            />
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Nurse Notes (How Patient Feels)</Text>
+            <TextInput
+              value={startNotes}
+              onChangeText={setStartNotes}
+              multiline
+              placeholder="Write patient details and observations..."
+              style={{ marginTop: 6, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13, minHeight: 56 }}
+            />
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Live Starting Photo 1 (Camera Only)</Text>
+            <TouchableOpacity
+              onPress={async () => {
+                const res = await takeLivePhotoDataUrl();
+                if (res) {
+                  setStartPhotoUrl(res.dataUrl);
+                  setStartPhotoTakenAt(res.takenAt);
+                }
+              }}
+              style={{ marginTop: 6, backgroundColor: "#3F1FA8", borderRadius: 10, paddingVertical: 11, alignItems: "center" }}
+            >
+              <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#FFFFFF" }}>Take Live Photo 1</Text>
+            </TouchableOpacity>
+            {startPhotoUrl ? (
+              <View style={{ marginTop: 8 }}>
+                <Image source={{ uri: startPhotoUrl }} style={{ width: "100%", height: 120, borderRadius: 12 }} />
+                {startPhotoTakenAt ? (
+                  <Text style={{ fontSize: 11, color: "#4520B8", fontWeight: "700", marginTop: 3 }}>
+                    Captured: {startPhotoTakenAt}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Live Starting Photo 2 (Camera Only)</Text>
+            <TouchableOpacity
+              onPress={async () => {
+                const res = await takeLivePhotoDataUrl();
+                if (res) {
+                  setStartPhoto2Url(res.dataUrl);
+                  setStartPhoto2TakenAt(res.takenAt);
+                }
+              }}
+              style={{ marginTop: 6, backgroundColor: "#3F1FA8", borderRadius: 10, paddingVertical: 11, alignItems: "center" }}
+            >
+              <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#FFFFFF" }}>Take Live Photo 2</Text>
+            </TouchableOpacity>
+            {startPhoto2Url ? (
+              <View style={{ marginTop: 8 }}>
+                <Image source={{ uri: startPhoto2Url }} style={{ width: "100%", height: 120, borderRadius: 12 }} />
+                {startPhoto2TakenAt ? (
+                  <Text style={{ fontSize: 11, color: "#4520B8", fontWeight: "700", marginTop: 3 }}>
+                    Captured: {startPhoto2TakenAt}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            <View style={{ flexDirection: "row", gap: 10, marginTop: 16 }}>
+              <TouchableOpacity
+                onPress={() => setStartFormJob(null)}
+                style={{ flex: 1, paddingVertical: 12, borderRadius: 12, backgroundColor: "#F3EFFE", alignItems: "center" }}
+              >
+                <Text style={{ fontWeight: "700", color: "#3F1FA8" }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={careJobBusyId === startFormJob?.care_request_id}
+                onPress={async () => {
+                  if (!startFormJob) return;
+                  setCareJobBusyId(startFormJob.care_request_id);
+                  try {
+                    await startStaffCareJob(token, startFormJob.care_request_id, {
+                      start_photo_data_url: startPhotoUrl,
+                      start_photo_2_data_url: startPhoto2Url,
+                      start_photo_taken_at: startPhotoTakenAt,
+                      start_photo_2_taken_at: startPhoto2TakenAt,
+                      patient_age: startAge,
+                      patient_gender: startGender,
+                      health_overview: startHealth,
+                      disease_details: startDisease,
+                      needs_extra_care: startNeedsCare,
+                      start_notes: startNotes,
+                    });
+                    setStartFormJob(null);
+                    await load(true);
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : "Could not start visit");
+                  } finally {
+                    setCareJobBusyId(null);
+                  }
+                }}
+                style={{ flex: 1, paddingVertical: 12, borderRadius: 12, backgroundColor: "#3F1FA8", alignItems: "center" }}
+              >
+                <Text style={{ fontWeight: "800", color: "#FFFFFF" }}>Submit &amp; Start</Text>
+              </TouchableOpacity>
+            </View>
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+
+    {/* Scenario 2: End / Evening Visit Completion Form */}
+    <Modal visible={endFormJob !== null} transparent animationType="slide" onRequestClose={() => setEndFormJob(null)}>
+      <View style={{ flex: 1, backgroundColor: "rgba(15,10,36,0.45)", justifyContent: "flex-end" }}>
+        <View style={{ backgroundColor: "#FFFFFF", borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: "88%" }}>
+          <ScrollView>
+            <Text style={{ fontSize: 17, fontWeight: "800", color: "#17143A" }}>Complete Visit · Evening Summary</Text>
+            <Text style={{ fontSize: 12.5, color: "#667085", marginTop: 2 }}>
+              Record how long you stayed, patient&apos;s final health, feedback, and 2 completion photos.
+            </Text>
+
+            {endFormJob ? (
+              <View style={{ marginTop: 10, backgroundColor: "#ECFDF5", borderRadius: 12, padding: 10, borderWidth: 1, borderColor: "#ABEFC6" }}>
+                <Text style={{ fontSize: 12.5, fontWeight: "800", color: "#065F46" }}>
+                  Patient: {endFormJob.patient_name || "Patient"} · {endFormJob.area}
+                </Text>
+                {endFormJob.visit_summary?.health_overview ? (
+                  <Text style={{ fontSize: 12, color: "#047857", marginTop: 2 }}>
+                    Start check: {endFormJob.visit_summary.patient_gender || ""} · {endFormJob.visit_summary.health_overview}
+                    {endFormJob.visit_summary.disease_details ? ` · ${endFormJob.visit_summary.disease_details}` : ""}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>How Long Did You Stay?</Text>
+            <TextInput
+              value={endStayDuration}
+              onChangeText={setEndStayDuration}
+              placeholder="e.g. 10 hours (08:00 PM - 06:00 AM)"
+              style={{ marginTop: 6, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13 }}
+            />
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Patient Health After Visit</Text>
+            <TextInput
+              value={endHealth}
+              onChangeText={setEndHealth}
+              placeholder="e.g. Vitals normal, rested comfortably"
+              style={{ marginTop: 6, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13 }}
+            />
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Feedback About the Visit</Text>
+            <TextInput
+              value={endFeedback}
+              onChangeText={setEndFeedback}
+              multiline
+              placeholder="Write care summary and visit feedback..."
+              style={{ marginTop: 6, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13, minHeight: 70 }}
+            />
+
+            {!endIsEdit ? (
+              <>
+                <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Live Completion Photo 1 (Camera Only)</Text>
+                <TouchableOpacity
+                  onPress={async () => {
+                    const res = await takeLivePhotoDataUrl();
+                    if (res) {
+                      setEndPhotoUrl(res.dataUrl);
+                      setEndPhotoTakenAt(res.takenAt);
+                    }
+                  }}
+                  style={{ marginTop: 6, backgroundColor: "#18845B", borderRadius: 10, paddingVertical: 11, alignItems: "center" }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#FFFFFF" }}>Take Live Photo 1</Text>
+                </TouchableOpacity>
+                {endPhotoUrl ? (
+                  <View style={{ marginTop: 8 }}>
+                    <Image source={{ uri: endPhotoUrl }} style={{ width: "100%", height: 120, borderRadius: 12 }} />
+                    {endPhotoTakenAt ? (
+                      <Text style={{ fontSize: 11, color: "#18845B", fontWeight: "700", marginTop: 3 }}>
+                        Captured: {endPhotoTakenAt}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
+
+                <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Live Completion Photo 2 (Camera Only)</Text>
+                <TouchableOpacity
+                  onPress={async () => {
+                    const res = await takeLivePhotoDataUrl();
+                    if (res) {
+                      setEndPhoto2Url(res.dataUrl);
+                      setEndPhoto2TakenAt(res.takenAt);
+                    }
+                  }}
+                  style={{ marginTop: 6, backgroundColor: "#18845B", borderRadius: 10, paddingVertical: 11, alignItems: "center" }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#FFFFFF" }}>Take Live Photo 2</Text>
+                </TouchableOpacity>
+                {endPhoto2Url ? (
+                  <View style={{ marginTop: 8 }}>
+                    <Image source={{ uri: endPhoto2Url }} style={{ width: "100%", height: 120, borderRadius: 12 }} />
+                    {endPhoto2TakenAt ? (
+                      <Text style={{ fontSize: 11, color: "#18845B", fontWeight: "700", marginTop: 3 }}>
+                        Captured: {endPhoto2TakenAt}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+
+            <View style={{ flexDirection: "row", gap: 10, marginTop: 16 }}>
+              <TouchableOpacity
+                onPress={() => setEndFormJob(null)}
+                style={{ flex: 1, paddingVertical: 12, borderRadius: 12, backgroundColor: "#F3EFFE", alignItems: "center" }}
+              >
+                <Text style={{ fontWeight: "700", color: "#3F1FA8" }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={careJobBusyId === endFormJob?.care_request_id}
+                onPress={async () => {
+                  if (!endFormJob) return;
+                  setCareJobBusyId(endFormJob.care_request_id);
+                  try {
+                    if (endIsEdit) {
+                      await editStaffCareReport(token, endFormJob.care_request_id, {
+                        care_notes: endFeedback,
+                        stay_duration_text: endStayDuration,
+                        final_health_status: endHealth,
+                        visit_feedback: endFeedback,
+                      });
+                    } else {
+                      await completeStaffCareJob(token, endFormJob.care_request_id, {
+                        care_notes: endFeedback,
+                        completion_photo_data_url: endPhotoUrl,
+                        completion_photo_2_data_url: endPhoto2Url,
+                        completion_photo_taken_at: endPhotoTakenAt,
+                        completion_photo_2_taken_at: endPhoto2TakenAt,
+                        stay_duration_text: endStayDuration,
+                        final_health_status: endHealth,
+                        visit_feedback: endFeedback,
+                      });
+                    }
+                    setEndFormJob(null);
+                    await load(true);
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : "Could not save visit");
+                  } finally {
+                    setCareJobBusyId(null);
+                  }
+                }}
+                style={{ flex: 1, paddingVertical: 12, borderRadius: 12, backgroundColor: "#18845B", alignItems: "center" }}
+              >
+                <Text style={{ fontWeight: "800", color: "#FFFFFF" }}>
+                  {endIsEdit ? "Save Changes" : "Submit & Complete"}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
     </View>
   );
 }
@@ -1175,47 +2216,47 @@ const styles = StyleSheet.create({
   },
   summaryRow: {
     flexDirection: "row",
-    gap: 10,
-    marginBottom: 18,
+    gap: 6,
+    marginBottom: 16,
   },
   summaryTile: {
     flex: 1,
-    borderRadius: 24,
-    paddingTop: 16,
-    paddingBottom: 14,
-    paddingHorizontal: 8,
+    borderRadius: 18,
+    paddingTop: 12,
+    paddingBottom: 10,
+    paddingHorizontal: 4,
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
     shadowColor: "#3F1FA8",
     shadowOpacity: 0.08,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 3,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 2,
   },
   summaryIconCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 10,
+    marginBottom: 6,
   },
   summaryBigNum: {
-    fontSize: 30,
+    fontSize: 20,
     fontWeight: "800",
-    marginBottom: 3,
+    marginBottom: 2,
   },
   summaryDenom: {
-    fontSize: 16,
+    fontSize: 13,
     fontWeight: "700",
   },
   summaryLabel: {
-    fontSize: 12,
+    fontSize: 10,
     fontWeight: "700",
     textAlign: "center",
-    lineHeight: 16,
+    lineHeight: 13,
   },
   sectionHeaderRow: {
     flexDirection: "row",

@@ -14,6 +14,10 @@ export async function downloadAndShareVisitReportPdf(
     headers: { Authorization: `Bearer ${token}` },
     idempotent: true,
   });
+  const fileStatus = (file as unknown as { status?: number }).status;
+  if (typeof fileStatus === "number" && fileStatus >= 400) {
+    throw new Error(`Report PDF is not available yet (HTTP ${fileStatus})`);
+  }
 
   const canShare = await Sharing.isAvailableAsync();
   if (mode === "share" || canShare) {

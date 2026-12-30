@@ -60,6 +60,9 @@ interface PaymentRow {
   gateway_payment_id: string;
   amount_paise: number;
   refund_amount_paise?: number;
+  pending_refund_paise?: number;
+  retained_fee_paise?: number;
+  refund_reason?: string;
   net_paise?: number;
   currency: string;
   status: string;
@@ -164,7 +167,13 @@ export default function AdminPaymentsPage() {
     const q = query.trim().toLowerCase();
     return items.filter((p) => {
       if (sourceTab === "refunds") {
-        if ((p.status || "").toLowerCase() !== "refunded" && !(p.refund_amount_paise && p.refund_amount_paise > 0)) {
+        const stLow = (p.status || "").toLowerCase();
+        if (
+          stLow !== "refunded" &&
+          stLow !== "refund_pending" &&
+          !(p.refund_amount_paise && p.refund_amount_paise > 0) &&
+          !(p.pending_refund_paise && p.pending_refund_paise > 0)
+        ) {
           return false;
         }
       } else if (sourceTab !== "all") {
@@ -332,6 +341,16 @@ export default function AdminPaymentsPage() {
                 </div>
                 <div className="mt-1 text-[11px] text-rose-800">
                   All-time Net: <strong>{formatInrFromPaise(summary.total_net_paise)}</strong>
+                  {(summary as { pending_refund_paise?: number }).pending_refund_paise ? (
+                    <span className="ml-2 text-amber-700 font-bold">
+                      · Pending: {formatInrFromPaise((summary as { pending_refund_paise?: number }).pending_refund_paise || 0)}
+                    </span>
+                  ) : null}
+                  {(summary as { total_retained_fee_paise?: number }).total_retained_fee_paise ? (
+                    <span className="ml-2 text-emerald-700 font-bold">
+                      · 20% Fee Retained: +{formatInrFromPaise((summary as { total_retained_fee_paise?: number }).total_retained_fee_paise || 0)}
+                    </span>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -570,9 +589,38 @@ export default function AdminPaymentsPage() {
                         <div className="text-sm font-extrabold text-[#17143A]">
                           {formatInrFromPaise(p.amount_paise)}
                         </div>
-                        {p.refund_amount_paise && p.refund_amount_paise > 0 ? (
+                        {p.status === "refund_pending" && p.pending_refund_paise ? (
+                          <div className="mt-1 space-y-1">
+                            <div className="text-[11px] font-bold text-amber-700">
+                              Refund Pending: {formatInrFromPaise(p.pending_refund_paise)}
+                              {p.retained_fee_paise && p.retained_fee_paise > 0
+                                ? ` · 20% Fee: ${formatInrFromPaise(p.retained_fee_paise)}`
+                                : ""}
+                            </div>
+                            {p.source === "extra_care" && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const sess = getAdminSession();
+                                  if (!sess) return;
+                                  const res = await fetch(`${API_URL}/admin/extra-care-payments/${p.id}/confirm-refund`, {
+                                    method: "POST",
+                                    headers: { Authorization: `Bearer ${sess.token}` },
+                                  });
+                                  if (res.ok) load(sess.token);
+                                }}
+                                className="rounded-lg bg-[#18845B] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#146948] cursor-pointer"
+                              >
+                                Confirm Refund Paid
+                              </button>
+                            )}
+                          </div>
+                        ) : p.refund_amount_paise && p.refund_amount_paise > 0 ? (
                           <div className="text-[11px] font-bold text-rose-600">
-                            Refund: −{formatInrFromPaise(p.refund_amount_paise)} (Net {formatInrFromPaise(p.net_paise ?? 0)})
+                            Refund: −{formatInrFromPaise(p.refund_amount_paise)}
+                            {p.retained_fee_paise && p.retained_fee_paise > 0
+                              ? ` · 20% Fee Retained: +${formatInrFromPaise(p.retained_fee_paise)}`
+                              : ` (Net ${formatInrFromPaise(p.net_paise ?? 0)})`}
                           </div>
                         ) : null}
                       </div>

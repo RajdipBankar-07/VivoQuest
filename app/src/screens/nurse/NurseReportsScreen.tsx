@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Modal,
   RefreshControl,
   ScrollView,
   Text,
@@ -10,14 +11,17 @@ import {
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ClipboardList, Search, WifiOff } from "lucide-react-native";
 import {
+  editStaffCareReport,
   ExtraTestItem,
   fetchNurseExtraTests,
   fetchNursePatients,
   fetchNurseReports,
   fetchNurseVisits,
+  fetchStaffCareJobs,
   NurseReportItem,
   NurseVisit,
   sendNurseDraftWarning,
+  StaffCareJob,
 } from "../../api";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
 import { getInitials } from "../../components/nurse/NurseSyncPill";
@@ -68,6 +72,12 @@ export default function NurseReportsScreen({
   const [submitted, setSubmitted] = useState<NurseReportItem[]>([]);
   const [drafts, setDrafts] = useState<VisitDraftData[]>([]);
   const [visits, setVisits] = useState<NurseVisit[]>([]);
+  const [doneCareJobs, setDoneCareJobs] = useState<StaffCareJob[]>([]);
+  const [editCareJob, setEditCareJob] = useState<StaffCareJob | null>(null);
+  const [editStay, setEditStay] = useState("");
+  const [editHealth, setEditHealth] = useState("");
+  const [editFeedback, setEditFeedback] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
   const [awaitingVisitIds, setAwaitingVisitIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -79,7 +89,7 @@ export default function NurseReportsScreen({
       else setLoading(true);
       setError("");
       try {
-        const [tf, sub, allVisits, localDrafts, awaitList, nursePatients] =
+        const [tf, sub, allVisits, localDrafts, awaitList, nursePatients, doneJobs] =
           await Promise.all([
             fetchNurseReports(token, "to_fill"),
             fetchNurseReports(token, "submitted"),
@@ -87,6 +97,7 @@ export default function NurseReportsScreen({
             listAllVisitDrafts(),
             fetchNurseExtraTests(token, "awaiting").catch(() => [] as ExtraTestItem[]),
             fetchNursePatients(token).catch(() => []),
+            fetchStaffCareJobs(token, "done").catch(() => [] as StaffCareJob[]),
           ]);
 
         // 3-hour pre-removal warning for unsubmitted drafts when a patient's 24h window is closing
@@ -123,6 +134,7 @@ export default function NurseReportsScreen({
         setToFill(tf);
         setSubmitted(sub);
         setVisits(allVisits);
+        setDoneCareJobs(doneJobs.filter((j) => j.stage === "completed"));
         setDrafts(refreshedDrafts);
         setAwaitingVisitIds(awaitingSet);
       } catch (e: unknown) {
@@ -583,6 +595,58 @@ export default function NurseReportsScreen({
           </View>
         )}
 
+        {/* Extra Care Reports Editable within 24 hours */}
+        {doneCareJobs.length > 0 && (
+          <View style={{ marginTop: 18, gap: 10 }}>
+            <Text style={{ fontSize: 13, fontWeight: "800", color: "#3F1FA8", textTransform: "uppercase" }}>
+              Extra Care Reports (Editable 24h)
+            </Text>
+            {doneCareJobs.map((job) => (
+              <View
+                key={`ec-rep-${job.care_request_id}`}
+                style={{
+                  backgroundColor: "#FFFFFF",
+                  borderRadius: 18,
+                  padding: 14,
+                  borderWidth: 1,
+                  borderColor: "#DDD6FE",
+                }}
+              >
+                <Text style={{ fontSize: 14.5, fontWeight: "800", color: "#17143A" }}>
+                  {job.patient_name || "Patient"} · {(job.care_type || "Extra Care").replace(/_/g, " ")}
+                </Text>
+                <Text style={{ fontSize: 12.5, color: "#667085", marginTop: 2 }}>
+                  {job.start_date} · {job.visit_summary?.stay_duration_text || job.duration_text}
+                </Text>
+                {job.visit_summary?.visit_feedback ? (
+                  <Text style={{ fontSize: 12.5, color: "#344054", marginTop: 6 }}>
+                    Feedback: {job.visit_summary.visit_feedback}
+                  </Text>
+                ) : null}
+                <TouchableOpacity
+                  onPress={() => {
+                    setEditCareJob(job);
+                    setEditStay(job.visit_summary?.stay_duration_text || job.duration_text || "");
+                    setEditHealth(job.visit_summary?.final_health_status || "Stable & comfortable");
+                    setEditFeedback(job.visit_summary?.visit_feedback || "");
+                  }}
+                  style={{
+                    marginTop: 10,
+                    borderRadius: 12,
+                    paddingVertical: 10,
+                    backgroundColor: "#F3EFFE",
+                    alignItems: "center",
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: "800", color: "#3F1FA8" }}>
+                    Edit Report (Within 24h)
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
+        )}
+
         {/* Bottom 24-hour clean-up info note */}
         <View
           style={{
@@ -598,6 +662,74 @@ export default function NurseReportsScreen({
           </Text>
         </View>
       </ScrollView>
+
+      <Modal visible={editCareJob !== null} transparent animationType="slide" onRequestClose={() => setEditCareJob(null)}>
+        <View style={{ flex: 1, backgroundColor: "rgba(15,10,36,0.45)", justifyContent: "flex-end" }}>
+          <View style={{ backgroundColor: "#FFFFFF", borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20 }}>
+            <Text style={{ fontSize: 17, fontWeight: "800", color: "#17143A" }}>
+              Edit Extra Care Report (24h Window)
+            </Text>
+            <Text style={{ fontSize: 12, color: "#667085", marginTop: 2 }}>
+              {editCareJob?.patient_name || "Patient"} · {editCareJob?.start_date}
+            </Text>
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Time Stayed</Text>
+            <TextInput
+              value={editStay}
+              onChangeText={setEditStay}
+              style={{ marginTop: 6, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13 }}
+            />
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Final Patient Health</Text>
+            <TextInput
+              value={editHealth}
+              onChangeText={setEditHealth}
+              style={{ marginTop: 6, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13 }}
+            />
+
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#17143A", marginTop: 12 }}>Feedback</Text>
+            <TextInput
+              value={editFeedback}
+              onChangeText={setEditFeedback}
+              multiline
+              style={{ marginTop: 6, borderWidth: 1, borderColor: "#E4DFF5", borderRadius: 12, padding: 10, fontSize: 13, minHeight: 70 }}
+            />
+
+            <View style={{ flexDirection: "row", gap: 10, marginTop: 16 }}>
+              <TouchableOpacity
+                onPress={() => setEditCareJob(null)}
+                style={{ flex: 1, paddingVertical: 12, borderRadius: 12, backgroundColor: "#F3EFFE", alignItems: "center" }}
+              >
+                <Text style={{ fontWeight: "700", color: "#3F1FA8" }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={editBusy}
+                onPress={async () => {
+                  if (!editCareJob) return;
+                  setEditBusy(true);
+                  try {
+                    await editStaffCareReport(token, editCareJob.care_request_id, {
+                      stay_duration_text: editStay,
+                      final_health_status: editHealth,
+                      visit_feedback: editFeedback,
+                      care_notes: editFeedback,
+                    });
+                    setEditCareJob(null);
+                    await load(true);
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : "Could not update report");
+                  } finally {
+                    setEditBusy(false);
+                  }
+                }}
+                style={{ flex: 1, paddingVertical: 12, borderRadius: 12, backgroundColor: "#3F1FA8", alignItems: "center" }}
+              >
+                <Text style={{ fontWeight: "800", color: "#FFFFFF" }}>Save Changes</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }

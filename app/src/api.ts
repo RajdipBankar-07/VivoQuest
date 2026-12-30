@@ -1139,6 +1139,26 @@ export interface CareRequestItem {
   assigned_nurse_photo_url?: string | null;
   assignment_expires_at?: string | null;
   matched_staff_name?: string | null;
+  staff_care_notes?: string;
+  start_photo_data_url?: string | null;
+  completion_photo_data_url?: string | null;
+  visit_summary?: {
+    patient_age?: string;
+    patient_gender?: string;
+    health_overview?: string;
+    disease_details?: string;
+    needs_extra_care?: string;
+    start_notes?: string;
+    start_photo_taken_at?: string;
+    start_photo_2_data_url?: string | null;
+    start_photo_2_taken_at?: string;
+    stay_duration_text?: string;
+    final_health_status?: string;
+    visit_feedback?: string;
+    completion_photo_taken_at?: string;
+    completion_photo_2_data_url?: string | null;
+    completion_photo_2_taken_at?: string;
+  };
   admin_message: string | null;
   can_act?: boolean;
   created_at: string | null;
@@ -1188,11 +1208,41 @@ export function createPatientCareRequest(
     input_method?: CheckinInputMethod;
     terms_accepted?: boolean;
     request_only?: boolean;
+    patient_name?: string;
+    patient_phone?: string;
+    patient_email?: string;
+    patient_address?: string;
   }
 ): Promise<CareRequestItem> {
   return apiFetch("/patient/care-requests", token, {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export function editPatientCareRequest(
+  token: string,
+  requestId: number,
+  payload: {
+    start_date?: string;
+    start_time?: string;
+    duration_value?: number;
+    duration_unit?: "hours" | "days" | "24h" | "night";
+    note?: string;
+  }
+): Promise<CareRequestItem> {
+  return apiFetch(`/patient/care-requests/${requestId}`, token, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deletePatientCareRequest(
+  token: string,
+  requestId: number
+): Promise<{ ok: boolean; deleted_id: number }> {
+  return apiFetch(`/patient/care-requests/${requestId}`, token, {
+    method: "DELETE",
   });
 }
 
@@ -1280,6 +1330,7 @@ export interface ExtraCareRateCard {
   flat_24h_rate_paise: number | null;
   night_shift_rate_paise: number | null;
   currency: string;
+  note?: string;
 }
 
 export function fetchExtraCareRateCards(
@@ -2626,14 +2677,39 @@ export interface StaffCareJob {
   duration_text: string;
   duration_value: number;
   duration_unit: string;
+  hours_per_day?: number;
+  note?: string;
+  admin_message?: string;
+  start_photo_data_url?: string | null;
+  completion_photo_data_url?: string | null;
+  visit_summary?: {
+    patient_age?: string;
+    patient_gender?: string;
+    health_overview?: string;
+    disease_details?: string;
+    needs_extra_care?: string;
+    start_notes?: string;
+    start_photo_taken_at?: string;
+    start_photo_2_data_url?: string | null;
+    start_photo_2_taken_at?: string;
+    stay_duration_text?: string;
+    final_health_status?: string;
+    visit_feedback?: string;
+    completion_photo_taken_at?: string;
+    completion_photo_2_data_url?: string | null;
+    completion_photo_2_taken_at?: string;
+  };
   area: string;
   staff_amount_paise: number;
   currency: string;
   assignment_expires_at: string | null;
   notified_at: string | null;
+  patient_id?: number | null;
   patient_name: string | null;
   patient_address: string | null;
   patient_phone: string | null;
+  patient_lat?: number | null;
+  patient_lng?: number | null;
 }
 
 export function fetchStaffCareJobs(
@@ -2661,18 +2737,109 @@ export function declineStaffCareJob(
   });
 }
 
-export function startStaffCareJob(token: string, careRequestId: number): Promise<{ ok: boolean; stage: string }> {
-  return apiFetch(`/staff/care-requests/${careRequestId}/start`, token, { method: "POST" });
+export function startStaffCareJob(
+  token: string,
+  careRequestId: number,
+  payload?: {
+    start_photo_data_url?: string | null;
+    start_photo_2_data_url?: string | null;
+    start_photo_taken_at?: string;
+    start_photo_2_taken_at?: string;
+    patient_age?: string;
+    patient_gender?: string;
+    health_overview?: string;
+    disease_details?: string;
+    needs_extra_care?: string;
+    start_notes?: string;
+  }
+): Promise<{ ok: boolean; stage: string }> {
+  return apiFetch(`/staff/care-requests/${careRequestId}/start`, token, {
+    method: "POST",
+    body: JSON.stringify(payload || {}),
+  });
 }
 
 export function completeStaffCareJob(
   token: string,
   careRequestId: number,
-  payload?: { care_notes?: string; completion_photo_data_url?: string | null }
+  payload?: {
+    care_notes?: string;
+    completion_photo_data_url?: string | null;
+    completion_photo_2_data_url?: string | null;
+    completion_photo_taken_at?: string;
+    completion_photo_2_taken_at?: string;
+    stay_duration_text?: string;
+    final_health_status?: string;
+    visit_feedback?: string;
+  }
 ): Promise<{ ok: boolean; stage: string }> {
   return apiFetch(`/staff/care-requests/${careRequestId}/complete`, token, {
     method: "POST",
     body: JSON.stringify(payload || {}),
+  });
+}
+
+export function editStaffCareReport(
+  token: string,
+  careRequestId: number,
+  payload: {
+    stay_duration_text?: string;
+    final_health_status?: string;
+    visit_feedback?: string;
+    care_notes?: string;
+  }
+): Promise<{ ok: boolean; care_request_id: number }> {
+  return apiFetch(`/staff/care-requests/${careRequestId}/edit-report`, token, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface NurseCompletedSummary {
+  home_nursing_count: number;
+  extra_care_count: number;
+  total_count: number;
+  items: Array<{
+    kind: "home_nursing" | "extra_care";
+    id: number;
+    patient_name: string;
+    date: string;
+    area: string;
+    care_type: string;
+  }>;
+}
+
+export function fetchNurseCompletedSummary(token: string): Promise<NurseCompletedSummary> {
+  return apiFetch("/nurse/completed-summary", token);
+}
+
+export function fetchColleaguesForTransfer(
+  token: string,
+  careRequestId: number
+): Promise<Array<{ id: number; display_name: string; staff_type: string; city?: string; free_window: string }>> {
+  return apiFetch(`/staff/care-requests/${careRequestId}/colleagues`, token);
+}
+
+export function transferStaffCareJob(
+  token: string,
+  careRequestId: number,
+  targetStaffId: number,
+  reason: string = ""
+): Promise<{ ok: boolean; care_request_id: number; assigned_nurse_id: number; assigned_nurse_name: string }> {
+  return apiFetch(`/staff/care-requests/${careRequestId}/transfer`, token, {
+    method: "POST",
+    body: JSON.stringify({ target_staff_id: targetStaffId, reason }),
+  });
+}
+
+export function contactAdminForCareJob(
+  token: string,
+  careRequestId: number,
+  reason: string = ""
+): Promise<{ ok: boolean; care_request_id: number }> {
+  return apiFetch(`/staff/care-requests/${careRequestId}/contact-admin`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
   });
 }
 

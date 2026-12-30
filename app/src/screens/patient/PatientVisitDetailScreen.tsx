@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { Calendar, CheckCircle2, FileText, MessageCircle, UserCheck } from "lucide-react-native";
-import { acceptVisit, ApiError, Visit } from "../../api";
+import { acceptVisit, ApiError, cancelPatientCareRequest, Visit } from "../../api";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { getFriendlyStatusLabel, StatusBadge } from "../../components/StatusBadge";
 import { AppLang, getStr } from "../../i18n";
@@ -13,6 +13,11 @@ const PREP_ITEMS = [
   "Keep your recent medicine strips and prescriptions nearby.",
   "Note any new symptoms or changes since the last nurse visit.",
   "Keep a calm, well-lit space ready for vital checks.",
+];
+
+const EXTRA_CARE_PREP_ITEMS = [
+  "Keep daily care items ready (such as wheelchair, walker, water, clothes, or regular medicines).",
+  "Your care provider will help you with your requested daily care as soon as they arrive.",
 ];
 
 export default function PatientVisitDetailScreen({
@@ -43,6 +48,7 @@ export default function PatientVisitDetailScreen({
   const [success, setSuccess] = useState("");
 
   const isDone = visit.status === "COMPLETED";
+  const isExtraCare = Boolean((visit as Visit & { care_request_id?: number | null }).care_request_id);
   const isLocked = isDone || visit.status === "CANCELLED" || visit.status === "UNASSIGNED";
   const visitTitle =
     visit.visit_number && visit.visits_in_plan
@@ -99,7 +105,7 @@ export default function PatientVisitDetailScreen({
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Calendar size={15} color={theme.colors.primary} />
               <Text style={{ fontSize: 12, fontWeight: "700", color: theme.colors.primary, textTransform: "uppercase" }}>
-                Home Care Visit
+                {isExtraCare ? "Extra Care Visit" : "Home Care Visit"}
               </Text>
             </View>
             <View
@@ -277,9 +283,9 @@ export default function PatientVisitDetailScreen({
           }}
         >
           <Text style={{ fontSize: 16, fontWeight: "700", color: theme.colors.textPrimary, marginBottom: 10 }}>
-            How to Prepare
+            {isExtraCare ? "Care Notes" : "How to Prepare"}
           </Text>
-          {PREP_ITEMS.map((item, idx) => (
+          {(isExtraCare ? EXTRA_CARE_PREP_ITEMS : PREP_ITEMS).map((item, idx) => (
             <View key={idx} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, marginBottom: 8 }}>
               <CheckCircle2 size={16} color={theme.colors.successText} style={{ marginTop: 2 }} />
               <Text style={{ fontSize: 14, color: theme.colors.textPrimary, flex: 1, lineHeight: 20 }}>{item}</Text>
@@ -288,40 +294,76 @@ export default function PatientVisitDetailScreen({
         </View>
 
         {!isLocked ? (
-          <View style={{ flexDirection: "row", gap: 10 }}>
-            {!visit.patient_accepted && visit.proposed_by_role !== "patient" ? (
+          <View style={{ gap: 10 }}>
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              {!visit.patient_accepted && visit.proposed_by_role !== "patient" ? (
+                <TouchableOpacity
+                  disabled={busy}
+                  onPress={handleAccept}
+                  style={{
+                    flex: 1,
+                    backgroundColor: theme.colors.primary,
+                    borderRadius: theme.radii.md,
+                    paddingVertical: 14,
+                    alignItems: "center",
+                    opacity: busy ? 0.6 : 1,
+                  }}
+                >
+                  <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "700" }}>
+                    {busy ? "Please wait..." : "Accept"}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              {onOpenVisitsReschedule ? (
+                <TouchableOpacity
+                  onPress={onOpenVisitsReschedule}
+                  style={{
+                    flex: 1,
+                    backgroundColor: "#FFFFFF",
+                    borderRadius: theme.radii.md,
+                    borderWidth: 1,
+                    borderColor: theme.colors.borderStrong,
+                    paddingVertical: 14,
+                    alignItems: "center",
+                  }}
+                >
+                  <Text style={{ color: theme.colors.textPrimary, fontSize: 15, fontWeight: "700" }}>
+                    Choose another time
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            {isExtraCare ? (
               <TouchableOpacity
                 disabled={busy}
-                onPress={handleAccept}
-                style={{
-                  flex: 1,
-                  backgroundColor: theme.colors.primary,
-                  borderRadius: theme.radii.md,
-                  paddingVertical: 14,
-                  alignItems: "center",
-                  opacity: busy ? 0.6 : 1,
+                onPress={async () => {
+                  const crId = (visit as Visit & { care_request_id?: number | null }).care_request_id;
+                  if (!crId) return;
+                  setBusy(true);
+                  setError("");
+                  try {
+                    const res = await cancelPatientCareRequest(token, crId);
+                    setSuccess(
+                      res.admin_message || "Extra Care cancelled & refund applied."
+                    );
+                    setTimeout(() => onBack(), 900);
+                  } catch (e: unknown) {
+                    setError(e instanceof Error ? e.message : "Could not cancel Extra Care visit");
+                  } finally {
+                    setBusy(false);
+                  }
                 }}
-              >
-                <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "700" }}>
-                  {busy ? "Please wait..." : "Accept"}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
-            {onOpenVisitsReschedule ? (
-              <TouchableOpacity
-                onPress={onOpenVisitsReschedule}
                 style={{
-                  flex: 1,
-                  backgroundColor: "#FFFFFF",
+                  backgroundColor: "#FEF2F2",
                   borderRadius: theme.radii.md,
                   borderWidth: 1,
-                  borderColor: theme.colors.borderStrong,
-                  paddingVertical: 14,
+                  borderColor: "#FCA5A5",
+                  paddingVertical: 13,
                   alignItems: "center",
                 }}
               >
-                <Text style={{ color: theme.colors.textPrimary, fontSize: 15, fontWeight: "700" }}>
-                  Choose another time
+                <Text style={{ color: "#B91C1C", fontSize: 14.5, fontWeight: "700" }}>
+                  Cancel Extra Care &amp; Apply Refund
                 </Text>
               </TouchableOpacity>
             ) : null}

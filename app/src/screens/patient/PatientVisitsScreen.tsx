@@ -24,7 +24,7 @@ import {
   MoreVertical,
   ShoppingBag,
 } from "lucide-react-native";
-import { acceptVisit, ApiError, fetchPatientCurrentVisits, getLocalIsoDate, proposeVisitTime, Visit } from "../../api";
+import { acceptVisit, ApiError, cancelPatientCareRequest, fetchPatientCurrentVisits, getLocalIsoDate, proposeVisitTime, Visit } from "../../api";
 import { AppLang, formatStr, getStr, STRINGS } from "../../i18n";
 import { PatientAppHeader } from "../../components/PatientAppHeader";
 import { EmptyState, ErrorState, LoadingState } from "../../components/States";
@@ -165,6 +165,8 @@ export default function PatientVisitsScreen({
   const [showAllUpcoming, setShowAllUpcoming] = useState(true);
 
   const [reschedVisit, setReschedVisit] = useState<Visit | null>(null);
+  const [cancelExtraCareVisit, setCancelExtraCareVisit] = useState<(Visit & { care_request_id?: number | null }) | null>(null);
+  const [cancelNotice, setCancelNotice] = useState("");
   const [rescheduledOldDates, setRescheduledOldDates] = useState<Record<string, boolean>>({});
   const [newDate, setNewDate] = useState("");
   const [newTime, setNewTime] = useState("");
@@ -438,6 +440,27 @@ export default function PatientVisitsScreen({
                 ? getStr(lang, "yourNurseForVisit").replace("{name}", v.nurse_name)
                 : "Nurse assigned soon"}
             </Text>
+            <View style={{ flexDirection: "row", marginTop: 5 }}>
+              <View
+                style={{
+                  backgroundColor: (v as Visit & { care_request_id?: number | null }).care_request_id ? "#F3EFFE" : "#F3F4F6",
+                  paddingHorizontal: 8,
+                  paddingVertical: 2.5,
+                  borderRadius: 999,
+                }}
+              >
+                <Text
+                  style={{
+                    fontFamily: FONT_FAMILY,
+                    fontSize: 10.5,
+                    fontWeight: "700",
+                    color: (v as Visit & { care_request_id?: number | null }).care_request_id ? "#4520B8" : "#4B5565",
+                  }}
+                >
+                  {(v as Visit & { care_request_id?: number | null }).care_request_id ? "Need Extra Care" : "Regular Home Care"}
+                </Text>
+              </View>
+            </View>
           </View>
 
           {/* Right Status Pill */}
@@ -579,6 +602,31 @@ export default function PatientVisitsScreen({
                 Propose New Time
               </Text>
             </TouchableOpacity>
+            {(v as Visit & { care_request_id?: number | null }).care_request_id ? (
+              <TouchableOpacity
+                disabled={busyKey !== null}
+                onPress={() => {
+                  setCancelNotice("");
+                  setCancelExtraCareVisit(v as Visit & { care_request_id?: number | null });
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel and Refund"
+                style={{
+                  minHeight: 44,
+                  borderRadius: 22,
+                  backgroundColor: "#FEF2F2",
+                  borderWidth: 1.5,
+                  borderColor: "#FCA5A5",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  paddingHorizontal: 14,
+                }}
+              >
+                <Text style={{ fontFamily: FONT_FAMILY, fontSize: 13.5, fontWeight: "700", color: "#B91C1C" }}>
+                  Cancel &amp; Refund
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         ) : null}
       </TouchableOpacity>
@@ -1296,6 +1344,78 @@ export default function PatientVisitsScreen({
             </View>
           </ScrollView>
         </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Cancel & Apply Refund Modal for Extra Care Visit */}
+      <Modal
+        visible={cancelExtraCareVisit !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCancelExtraCareVisit(null)}
+      >
+        <View style={{ flex: 1, backgroundColor: "rgba(15, 23, 42, 0.55)", justifyContent: "center", padding: 20 }}>
+          <View style={{ backgroundColor: "#FFFFFF", borderRadius: 24, padding: 20 }}>
+            <Text style={{ fontFamily: FONT_FAMILY, fontSize: 18, fontWeight: "800", color: "#17143A" }}>
+              Cancel Extra Care &amp; Apply Refund
+            </Text>
+            <Text style={{ fontFamily: FONT_FAMILY, fontSize: 13.5, color: "#4B5565", marginTop: 8, lineHeight: 20 }}>
+              • Cancel 24+ hours before start: 100% refund{"\n"}
+              • Cancel within 24 hours of start: 80% refund (20% cancellation fee)
+            </Text>
+            {cancelNotice ? (
+              <Text style={{ fontFamily: FONT_FAMILY, fontSize: 13, fontWeight: "700", color: "#18845B", marginTop: 8 }}>
+                {cancelNotice}
+              </Text>
+            ) : null}
+            <View style={{ flexDirection: "row", gap: 10, marginTop: 16 }}>
+              <TouchableOpacity
+                onPress={() => setCancelExtraCareVisit(null)}
+                style={{
+                  flex: 1,
+                  minHeight: 46,
+                  borderRadius: 22,
+                  backgroundColor: "#F3EFFE",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Text style={{ fontFamily: FONT_FAMILY, fontWeight: "700", color: "#3F1FA8" }}>Keep Visit</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={busyKey !== null}
+                onPress={async () => {
+                  const crId = cancelExtraCareVisit?.care_request_id;
+                  if (!crId) return;
+                  setBusyKey(`cancel-${crId}`);
+                  try {
+                    const res = await cancelPatientCareRequest(token, crId);
+                    setCancelNotice(
+                      res.admin_message || "Cancelled & refund applied."
+                    );
+                    await load(false);
+                    setTimeout(() => setCancelExtraCareVisit(null), 900);
+                  } catch (e) {
+                    setCancelNotice(e instanceof Error ? e.message : "Could not cancel visit");
+                  } finally {
+                    setBusyKey(null);
+                  }
+                }}
+                style={{
+                  flex: 1,
+                  minHeight: 46,
+                  borderRadius: 22,
+                  backgroundColor: "#DC2626",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Text style={{ fontFamily: FONT_FAMILY, fontWeight: "800", color: "#FFFFFF" }}>
+                  {busyKey?.startsWith("cancel-") ? "Cancelling..." : "Confirm Cancel"}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
       </Modal>
     </View>
   );

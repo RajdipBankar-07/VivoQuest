@@ -1393,6 +1393,20 @@ export default function App() {
             onOpenRequests={() => setNurseSubScreen("staff_requests")}
             onOpenNotifications={() => setScreen("notifications")}
             onOpenNurseChat={handleOpenNurseChat}
+            onOpenPatientChat={(job) => {
+              if (job.patient_id) {
+                setPendingNursePatientChat({
+                  id: job.patient_id,
+                  name: job.patient_name || `Patient #${job.patient_id}`,
+                  address: job.patient_address || job.area,
+                  phone: job.patient_phone || "",
+                  age: null,
+                  sex: "",
+                  templates: [],
+                } as unknown as NursePatient);
+              }
+              setNurseTab("msgs");
+            }}
           />
         )}
         {screen === "home" && nurseSubScreen === null && nurseTab === "patients" && (

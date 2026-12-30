@@ -268,8 +268,15 @@ def _staff_serves_patient_location(
     return False
 
 
-def select_eligible_candidates(db: Session, cr: CareRequest) -> list[tuple[User, NurseProfile]]:
-    """Return all active, verified, available staff eligible for this CareRequest."""
+def select_eligible_candidates(
+    db: Session,
+    cr: CareRequest,
+    *,
+    require_verified: bool = True,
+    staff_type_override: str | None = None,
+    include_busy: bool = False,
+) -> list[tuple[User, NurseProfile]]:
+    """Return active staff eligible for this CareRequest (optionally including busy/unverified for Admin view)."""
     nurse_role = db.query(Role).filter(Role.name == "nurse").first()
     if not nurse_role:
         return []
@@ -277,7 +284,8 @@ def select_eligible_candidates(db: Session, cr: CareRequest) -> list[tuple[User,
     cfg = get_matching_config(db)
     service_areas = get_configured_service_areas(cfg)
 
-    req_staff_type = (getattr(cr, "staff_type", None) or "nursing").strip().lower()
+    ov = (staff_type_override or "").strip().lower()
+    req_staff_type = (getattr(cr, "staff_type", None) or "nursing").strip().lower() if ov in ("", "match") else ov
     req_gender = (getattr(cr, "gender_preference", None) or "").strip().lower()
     if (cr.care_type or "").upper() == "CHECKUP_VISIT" or req_gender in ("", "any", "no_preference"):
         req_gender = ""
@@ -287,30 +295,43 @@ def select_eligible_candidates(db: Session, cr: CareRequest) -> list[tuple[User,
 
     pat = db.query(Patient).filter(Patient.id == cr.patient_id).first()
     pat_loc = db.query(PatientLocation).filter(PatientLocation.patient_id == cr.patient_id).first()
-    _, pat_address = get_patient_meta(pat) if pat else ("", "")
+    _, pat_meta_addr = get_patient_meta(pat) if pat else ("", "")
+    pat_address = " ".join(
+        t.strip()
+        for t in [
+            pat_meta_addr if isinstance(pat_meta_addr, str) else "",
+            getattr(pat, "city", "") or "" if pat else "",
+            getattr(pat, "service_zone", "") or "" if pat else "",
+            getattr(cr, "service_area", "") or "",
+        ]
+        if isinstance(t, str) and t.strip()
+    )
 
-    rows = (
+    q = (
         db.query(User, NurseProfile)
         .join(NurseProfile, NurseProfile.nurse_id == User.id)
         .filter(
             User.role_id == nurse_role.id,
             User.is_active.is_(True),
             NurseProfile.is_active.is_(True),
-            NurseProfile.staff_type == req_staff_type,
-            NurseProfile.id_verification_status == "VERIFIED",
         )
-        .all()
     )
+    if req_staff_type != "all":
+        q = q.filter(NurseProfile.staff_type == req_staff_type)
+    if require_verified:
+        q = q.filter(NurseProfile.id_verification_status == "VERIFIED")
+    rows = q.all()
 
     eligible: list[tuple[User, NurseProfile]] = []
     for u, prof in rows:
         if req_gender and (prof.gender or "").strip().lower() != req_gender:
             continue
-        if find_nurse_unavailability_conflict(db, u.id, start_utc, end_buf_utc):
-            continue
-        v_conf, _ = find_nurse_conflict(db, u.id, start_utc, end_buf_utc, exclude_care_request_id=cr.id)
-        if v_conf:
-            continue
+        if not include_busy:
+            if find_nurse_unavailability_conflict(db, u.id, start_utc, end_buf_utc):
+                continue
+            v_conf, _ = find_nurse_conflict(db, u.id, start_utc, end_buf_utc, exclude_care_request_id=cr.id)
+            if v_conf:
+                continue
         if not _staff_serves_patient_location(prof, pat_loc, pat_address, service_areas):
             continue
         eligible.append((u, prof))
@@ -324,16 +345,25 @@ def get_matching_staff_for_care_request(
     sort_by: str = "nearest",
     free_only: bool = False,
     q: str = "",
+    staff_type: str = "",
+    availability: str = "all",
 ) -> list[dict]:
-    """Return safe, nearest-sorted staff matching care type, gender, area, and full-window availability."""
-    candidates = select_eligible_candidates(db, cr)
+    """Return safe, nearest-sorted staff matching area, with role & availability filters (never hiding busy staff by default)."""
+    candidates = select_eligible_candidates(
+        db,
+        cr,
+        require_verified=False,
+        staff_type_override=staff_type or None,
+        include_busy=True,
+    )
     pat_loc = db.query(PatientLocation).filter(PatientLocation.patient_id == cr.patient_id).first()
-    now = datetime.now(timezone.utc)
     start_utc, end_utc, _ = _request_window_utc(cr)
+    end_buf_utc = end_utc + timedelta(minutes=COVER_TRAVEL_BUFFER_MINUTES)
     start_ist = start_utc.astimezone(CLINIC_TZ)
     end_ist = end_utc.astimezone(CLINIC_TZ)
     window_label = f"Free {start_ist.strftime('%I:%M %p').lstrip('0')}–{end_ist.strftime('%I:%M %p').lstrip('0')}"
     q_low = (q or "").strip().lower()
+    target_date = (cr.start_date or "").strip()
 
     results: list[dict] = []
     for u, prof in candidates:
@@ -344,7 +374,7 @@ def get_matching_staff_for_care_request(
             dist_km = round(_haversine_km(pat_loc.home_lat, pat_loc.home_lng, prof.home_lat, prof.home_lng), 1)
         # Check if staff is currently in an active visit right now
         active_now = (
-            db.query(Visit.id)
+            db.query(Visit)
             .filter(
                 Visit.nurse_id == u.id,
                 Visit.status.in_(("ON_THE_WAY", "ARRIVED", "IN_PROGRESS")),
@@ -352,24 +382,75 @@ def get_matching_staff_for_care_request(
             .first()
         )
         is_free_now = active_now is None
+
+        unavail = find_nurse_unavailability_conflict(db, u.id, start_utc, end_buf_utc)
+        v_conf, cr_conf = find_nurse_conflict(db, u.id, start_utc, end_buf_utc, exclude_care_request_id=cr.id)
+        is_free_for_request = unavail is None and v_conf is None and cr_conf is None
+
+        busy_reason = ""
+        if unavail is not None:
+            busy_reason = "On leave / unavailable"
+        elif v_conf is not None:
+            busy_reason = f"Visit at {v_conf.visit_time or 'this time'}"
+        elif cr_conf is not None:
+            busy_reason = f"Care job at {cr_conf.start_time or 'this time'}"
+        elif not is_free_now:
+            busy_reason = f"In visit now ({active_now.status.replace('_', ' ').title()})"
+
+        date_visit_count = 0
+        if target_date:
+            date_visit_count = (
+                db.query(Visit.id)
+                .filter(
+                    Visit.nurse_id == u.id,
+                    Visit.visit_date == target_date,
+                    Visit.status != "CANCELLED",
+                )
+                .count()
+            )
+
+        avail_mode = (availability or "all").strip().lower()
+        if avail_mode == "free_at_time" and not is_free_for_request:
+            continue
+        if avail_mode == "free_now" and not is_free_now:
+            continue
+        if avail_mode == "busy" and (is_free_for_request and is_free_now):
+            continue
         if free_only and not is_free_now:
             continue
+
+        free_label = "Free now" if (is_free_now and is_free_for_request) else (busy_reason or window_label)
         results.append(
             {
                 "id": u.id,
                 "display_name": _short_staff_name(u.full_name),
+                "full_name": u.full_name or _short_staff_name(u.full_name),
                 "staff_type": prof.staff_type or "nursing",
                 "gender": (prof.gender or "any").lower() or "any",
+                "city": prof.city or "",
+                "service_zones": list(prof.service_zones or []),
                 "distance_km": dist_km,
-                "free_window": "Free now" if is_free_now else window_label,
+                "free_window": free_label,
                 "is_free_now": is_free_now,
+                "is_free_for_request": is_free_for_request,
+                "busy_reason": busy_reason,
+                "date_visit_count": date_visit_count,
+                "current_visit_status": active_now.status if active_now else None,
+                "id_verification_status": prof.id_verification_status or "UNVERIFIED",
             }
         )
 
     if sort_by == "name":
         results.sort(key=lambda r: r["display_name"].lower())
     else:
-        results.sort(key=lambda r: (r["distance_km"] is None, r["distance_km"] if r["distance_km"] is not None else 9999.0, r["display_name"].lower()))
+        results.sort(
+            key=lambda r: (
+                not r["is_free_for_request"],
+                r["distance_km"] is None,
+                r["distance_km"] if r["distance_km"] is not None else 9999.0,
+                r["display_name"].lower(),
+            )
+        )
     return results
 
 
@@ -459,7 +540,7 @@ def admin_assign_staff_for_care_request(
         cr.confirmed_visit_ids_json = "[]"
 
     cfg = get_matching_config(db)
-    timeout_mins = max(5, min(240, int(getattr(cfg, "staff_response_timeout_minutes", 30) or 30)))
+    timeout_mins = max(60, min(240, int(getattr(cfg, "staff_response_timeout_minutes", 60) or 60)))
 
     # Cancel other open offers
     (
@@ -505,8 +586,16 @@ def admin_assign_staff_for_care_request(
     db.add(
         Notification(
             user_id=staff.id,
-            text=f"New care job #{cr.id} on {cr.start_date} at {cr.start_time}. Please respond within {timeout_mins} minutes.",
+            text=f"New Extra Care Visit #{cr.id} assigned for {cr.start_date} at {cr.start_time} ({cr.service_area or 'Mumbai'}). Please accept within 1 hour ({timeout_mins} mins).",
         )
+    )
+    notify_patient_and_family_safe(
+        db,
+        cr.patient_id,
+        f"{staff.full_name} has been assigned to your Extra Care request #{cr.id} ({cr.start_date} {cr.start_time}). Waiting for nurse confirmation.",
+        "VivoQuest",
+        "A nurse has been assigned to your Extra Care request. Open VivoQuest for updates.",
+        cr.id,
     )
     if prev_staff_id and prev_staff_id != staff.id:
         db.add(
@@ -680,7 +769,7 @@ def accept_care_request_by_staff(
             raise HTTPException(status_code=403, detail="This job is assigned to another staff member")
         if getattr(cr, "assignment_expires_at", None) and cr.assignment_expires_at <= now:
             raise HTTPException(status_code=400, detail="Response window has expired")
-    elif cr.status != "matching":
+    elif cr.status not in ("matching", "paid"):
         raise HTTPException(status_code=409, detail=f"Care request is {cr.status}")
     else:
         if cr.matching_deadline_at and cr.matching_deadline_at <= now:

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Download, MessageCircle, Search, Settings, ShieldAlert, Trash2, UserCheck, Users, X } from "lucide-react";
+import { Download, HelpCircle, MessageCircle, Search, Settings, ShieldAlert, Trash2, UserCheck, Users, X } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import {
   Button,
@@ -23,6 +23,8 @@ interface ExtraCareItem {
   patient_name: string;
   patient_short_name: string;
   patient_phone?: string;
+  patient_email?: string;
+  patient_address?: string;
   staff_type: string;
   care_type: string;
   gender_preference: string;
@@ -46,7 +48,26 @@ interface ExtraCareItem {
   started_at?: string | null;
   completed_at?: string | null;
   staff_care_notes?: string;
+  admin_message?: string | null;
+  start_photo_data_url?: string | null;
   completion_photo_data_url?: string | null;
+  visit_summary?: {
+    patient_age?: string;
+    patient_gender?: string;
+    health_overview?: string;
+    disease_details?: string;
+    needs_extra_care?: string;
+    start_notes?: string;
+    start_photo_taken_at?: string;
+    start_photo_2_data_url?: string | null;
+    start_photo_2_taken_at?: string;
+    stay_duration_text?: string;
+    final_health_status?: string;
+    visit_feedback?: string;
+    completion_photo_taken_at?: string;
+    completion_photo_2_data_url?: string | null;
+    completion_photo_2_taken_at?: string;
+  };
   starts_in_hours: number | null;
   is_urgent: boolean;
   notified_count: number;
@@ -55,11 +76,65 @@ interface ExtraCareItem {
 interface MatchingStaffRow {
   id: number;
   display_name: string;
+  full_name?: string;
   staff_type: string;
   gender: string;
+  city?: string;
+  service_zones?: string[];
   distance_km: number | null;
   free_window: string;
   is_free_now: boolean;
+  is_free_for_request?: boolean;
+  busy_reason?: string;
+  date_visit_count?: number;
+  current_visit_status?: string | null;
+  id_verification_status?: string;
+}
+
+interface StaffScheduleProfile {
+  nurse_id: number;
+  full_name: string;
+  staff_type: string;
+  gender: string;
+  city: string;
+  service_zones: string[];
+  phone: string;
+  email: string;
+  bio: string;
+  experience_years: number | null;
+  id_verification_status: string;
+  education: Array<{ id?: string; title?: string; institution?: string; year?: string; status?: string }>;
+  certificates: Array<{ id?: string; title?: string; issuer?: string; year?: string; status?: string }>;
+  target_date: string;
+  current_visit: {
+    id: number;
+    scheduled_date: string;
+    scheduled_time: string;
+    status: string;
+    patient_name: string;
+    area: string;
+  } | null;
+  schedule: Array<{
+    kind: string;
+    id: number;
+    date: string;
+    time: string;
+    status: string;
+    patient_name: string;
+    area: string;
+    is_target_date: boolean;
+  }>;
+  unavailability: Array<{
+    id: number;
+    start_at: string | null;
+    end_at: string | null;
+    reason: string;
+  }>;
+  completed_stats?: {
+    home_nursing_count: number;
+    extra_care_count: number;
+    total_count: number;
+  };
 }
 
 interface TabCounts {
@@ -74,8 +149,6 @@ interface TabCounts {
 }
 
 const TABS: Array<{ key: keyof TabCounts; label: string }> = [
-  { key: "requested", label: "New" },
-  { key: "quote_sent", label: "Quote sent" },
   { key: "awaiting_payment", label: "Awaiting payment" },
   { key: "paid", label: "Paid, assign" },
   { key: "assigned", label: "Assigned" },
@@ -144,7 +217,8 @@ export default function AdminExtraCareRequestsPage() {
     completed: 0,
     cancelled_refunded: 0,
   });
-  const [activeTab, setActiveTab] = useState<keyof TabCounts>("requested");
+  const [activeTab, setActiveTab] = useState<keyof TabCounts>("paid");
+  const [howItWorksOpen, setHowItWorksOpen] = useState(false);
   const [careType, setCareType] = useState("all");
   const [gender, setGender] = useState("all");
   const [dateFilter, setDateFilter] = useState("all");
@@ -160,12 +234,27 @@ export default function AdminExtraCareRequestsPage() {
   const [matchingStaff, setMatchingStaff] = useState<MatchingStaffRow[]>([]);
   const [staffLoading, setStaffLoading] = useState(false);
   const [staffSort, setStaffSort] = useState<"nearest" | "name">("nearest");
-  const [staffFreeOnly, setStaffFreeOnly] = useState(false);
+  const [staffTypeFilter, setStaffTypeFilter] = useState<"match" | "all" | "nursing" | "non_nursing">("match");
+  const [staffAvailFilter, setStaffAvailFilter] = useState<"all" | "free_at_time" | "free_now" | "busy">("all");
   const [staffSearch, setStaffSearch] = useState("");
+  const [staffProfileOpen, setStaffProfileOpen] = useState(false);
+  const [staffProfileLoading, setStaffProfileLoading] = useState(false);
+  const [staffProfileData, setStaffProfileData] = useState<StaffScheduleProfile | null>(null);
+  const [showReassignPicker, setShowReassignPicker] = useState(false);
+
+  useEffect(() => {
+    setShowReassignPicker(false);
+  }, [selectedId]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(""), 4000);
+    return () => clearTimeout(t);
+  }, [notice]);
 
   // Confirm dialogs
   const [confirmAssignStaff, setConfirmAssignStaff] = useState<MatchingStaffRow | null>(null);
@@ -253,7 +342,8 @@ export default function AdminExtraCareRequestsPage() {
     try {
       const p = new URLSearchParams();
       p.set("sort_by", staffSort);
-      if (staffFreeOnly) p.set("free_only", "true");
+      if (staffTypeFilter !== "match") p.set("staff_type", staffTypeFilter);
+      p.set("availability", staffAvailFilter);
       if (staffSearch.trim()) p.set("q", staffSearch.trim());
       const res = await fetch(
         `${API_URL}/admin/extra-care-requests/${selected.id}/matching-staff?${p.toString()}`,
@@ -269,7 +359,28 @@ export default function AdminExtraCareRequestsPage() {
     } finally {
       setStaffLoading(false);
     }
-  }, [selected, staffFreeOnly, staffSearch, staffSort]);
+  }, [selected, staffAvailFilter, staffSearch, staffSort, staffTypeFilter]);
+
+  async function openStaffProfile(staffId: number) {
+    const sess = getAdminSession();
+    if (!sess) return;
+    setStaffProfileOpen(true);
+    setStaffProfileLoading(true);
+    setStaffProfileData(null);
+    try {
+      const d = selected?.start_date ? `?date=${encodeURIComponent(selected.start_date)}` : "";
+      const res = await fetch(`${API_URL}/admin/nurses/${staffId}/schedule-profile${d}`, {
+        headers: { Authorization: `Bearer ${sess.token}` },
+      });
+      if (res.ok) {
+        setStaffProfileData(await res.json());
+      }
+    } catch {
+      // ignore
+    } finally {
+      setStaffProfileLoading(false);
+    }
+  }
 
   useEffect(() => {
     loadMatchingStaff();
@@ -361,7 +472,7 @@ export default function AdminExtraCareRequestsPage() {
         const body = await res.json().catch(() => null);
         throw new Error(body?.detail || "Assignment failed.");
       }
-      setNotice(`Assigned ${confirmAssignStaff.display_name} to Request #${selected.id}.`);
+      setNotice(`Assigned ${confirmAssignStaff.full_name || confirmAssignStaff.display_name} to Request #${selected.id}.`);
       setConfirmAssignStaff(null);
       await loadList(sess.token);
     } catch (err) {
@@ -560,9 +671,13 @@ export default function AdminExtraCareRequestsPage() {
       <PageHeader
         eyebrow="MONITOR"
         title="Extra care requests"
-        subtitle="Patient & family see 4-tier Rate Cards, pay via Razorpay, trigger a Red Alert, and matching staff confirm in their app."
+        subtitle="Patient & family book with 4-tier Rate Cards, pay via Razorpay, trigger a Red Alert, and Admin assigns matching staff."
         action={
           <div className="flex flex-wrap items-center gap-2.5">
+            <Button variant="secondary" onClick={() => setHowItWorksOpen(true)} className="!flex-row whitespace-nowrap">
+              <HelpCircle className="h-4 w-4 shrink-0" />
+              <span>How it works</span>
+            </Button>
             <Button variant="secondary" onClick={openSettingsModal} className="!flex-row whitespace-nowrap">
               <Settings className="h-4 w-4 shrink-0" />
               <span>Matching settings</span>
@@ -584,7 +699,7 @@ export default function AdminExtraCareRequestsPage() {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#FCA5A5] bg-[#FEF2F2] px-4 py-3 text-sm text-[#991B1B]">
           <div className="flex items-center gap-2 font-bold">
             <span className="inline-flex h-2.5 w-2.5 rounded-full bg-[#DC2626]" />
-            <span>RED ALERT: {counts.paid} paid extra care request{counts.paid === 1 ? "" : "s"} awaiting staff confirmation / assignment.</span>
+            <span>RED ALERT: {counts.paid} paid extra care request{counts.paid === 1 ? "" : "s"} awaiting staff assignment.</span>
           </div>
           <button
             type="button"
@@ -595,36 +710,6 @@ export default function AdminExtraCareRequestsPage() {
           </button>
         </div>
       )}
-
-      {/* Simple 4-step Admin Guide */}
-      <div className="mb-5 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-        {[
-          {
-            step: "1. Rate Card & Razorpay",
-            desc: "Patient/family picks Hourly, Full Day, 24h, or Night Shift, sees total fee, and pays via Razorpay (UPI / QR / Card).",
-          },
-          {
-            step: "2. Red Alert & Email/WhatsApp",
-            desc: "On payment success, Admin gets a Red Alert + Email & WhatsApp confirmation automatically.",
-          },
-          {
-            step: "3. Location Match & Broadcast",
-            desc: `Eligible nursing or non-nursing staff in the patient's area receive the offer (${timeoutMins}m window) or Admin assigns.`,
-          },
-          {
-            step: "4. Staff Confirms & Details",
-            desc: "Staff confirms directly in their app and sees full patient address, phone, date, and care tasks.",
-          },
-        ].map((g) => (
-          <div
-            key={g.step}
-            className="rounded-2xl border border-[#E4DFF5] bg-white/90 px-3.5 py-2.5 shadow-2xs"
-          >
-            <div className="text-xs font-extrabold text-[#4520B8]">{g.step}</div>
-            <div className="mt-0.5 text-[11px] leading-snug text-[#667085]">{g.desc}</div>
-          </div>
-        ))}
-      </div>
 
       {notice && (
         <div className="mb-4 rounded-2xl border border-[#ABEFC6] bg-[#ECFDF3] px-4 py-2.5 text-sm font-semibold text-[#18845B]">
@@ -994,7 +1079,13 @@ export default function AdminExtraCareRequestsPage() {
                     <p className="mt-0.5 text-xs font-medium text-[#667085]">
                       {careLabel(selected.care_type)} · {selected.service_area} zone
                       {selected.patient_phone ? ` · Phone: ${selected.patient_phone}` : ""}
+                      {selected.patient_email ? ` · Email: ${selected.patient_email}` : ""}
                     </p>
+                    {selected.patient_address ? (
+                      <p className="mt-0.5 text-xs font-medium text-[#475467]">
+                        Location: {selected.patient_address}
+                      </p>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusChip status={`Pay: ${selected.payment_status || "none"}`} />
@@ -1028,66 +1119,82 @@ export default function AdminExtraCareRequestsPage() {
                 </div>
 
                 {/* Progress Line */}
-                <div className="mt-5 grid grid-cols-6 gap-2">
-                  {PROGRESS_STEPS.map((label, idx) => {
-                    const done = idx < activeStep;
-                    const current = idx === activeStep;
-                    return (
-                      <div key={label} className="text-center">
-                        <div
-                          className={`h-1.5 rounded-full ${
-                            done
-                              ? "bg-[#18845B]"
-                              : current
-                                ? "bg-[#4520B8]"
-                                : "bg-[#E4DFF5]"
-                          }`}
-                        />
-                        <div
-                          className={`mt-1.5 text-[11px] font-bold ${
-                            done
-                              ? "text-[#18845B]"
-                              : current
-                                ? "text-[#4520B8]"
-                                : "text-[#667085]"
-                          }`}
-                        >
-                          {label}
+                {/* Animated Stage Stepper */}
+                <div className="mt-5 rounded-2xl border border-[#EAE5F8] bg-gradient-to-r from-[#FAF8FF] via-white to-[#F6FDF9] p-4">
+                  <div className="relative flex items-center justify-between">
+                    <div className="absolute left-4 right-4 top-3.5 h-1 rounded-full bg-[#E8E2F8]">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[#18845B] via-[#4520B8] to-[#6D42E8] transition-all duration-500 ease-out"
+                        style={{ width: `${Math.min(100, (activeStep / (PROGRESS_STEPS.length - 1)) * 100)}%` }}
+                      />
+                    </div>
+                    {PROGRESS_STEPS.map((label, idx) => {
+                      const done = idx < activeStep;
+                      const current = idx === activeStep;
+                      return (
+                        <div key={label} className="relative z-10 flex flex-col items-center text-center">
+                          <div className="relative flex h-7 w-7 items-center justify-center">
+                            {current && (
+                              <span className="absolute inline-flex h-7 w-7 animate-ping rounded-full bg-[#4520B8]/30" />
+                            )}
+                            <span
+                              className={`relative flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-extrabold shadow-xs transition-all duration-300 ${
+                                done
+                                  ? "bg-[#18845B] text-white"
+                                  : current
+                                    ? "bg-[#4520B8] text-white ring-4 ring-[#EDE9FE]"
+                                    : "border border-[#D9D2EE] bg-white text-[#98A2B3]"
+                              }`}
+                            >
+                              {done ? "✓" : idx + 1}
+                            </span>
+                          </div>
+                          <div
+                            className={`mt-1.5 text-[11px] font-bold ${
+                              done
+                                ? "text-[#18845B]"
+                                : current
+                                  ? "text-[#4520B8]"
+                                  : "text-[#667085]"
+                            }`}
+                          >
+                            {label}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* Step 1: Needs & Patient Note */}
-                <div className="mt-5 rounded-2xl border border-[#EFEAFF] bg-[#FAF8FF] p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#4520B8]">
+                <div className="mt-4 rounded-2xl border border-[#E7E0FA] bg-gradient-to-br from-[#FAF8FF] to-white p-4 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F3EFFE] px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider text-[#4520B8]">
                       Step 1 · Care needs &amp; schedule
                     </span>
-                    <span className="text-xs font-bold text-[#17143A]">
+                    <span className="rounded-lg bg-white px-2.5 py-1 text-xs font-extrabold text-[#17143A] shadow-2xs border border-[#EFEAFF]">
                       {selected.start_date} · {selected.start_time}
                     </span>
                   </div>
-                  <div className="mt-2 grid gap-2 text-xs sm:grid-cols-3">
-                    <div className="rounded-xl bg-white px-3 py-2">
+                  <div className="mt-3 grid gap-2.5 text-xs sm:grid-cols-3">
+                    <div className="rounded-xl border border-[#EFEAFF] bg-white px-3 py-2.5">
                       <div className="text-[10px] font-bold uppercase text-[#667085]">Staff</div>
                       <div className="mt-0.5 font-extrabold text-[#17143A]">
                         {selected.staff_type === "non_nursing" ? "Non-nursing" : "Nursing"} ·{" "}
                         {genderLabel(selected.gender_preference).replace(" preferred", "")}
                       </div>
                     </div>
-                    <div className="rounded-xl bg-white px-3 py-2">
+                    <div className="rounded-xl border border-[#EFEAFF] bg-white px-3 py-2.5">
                       <div className="text-[10px] font-bold uppercase text-[#667085]">Duration</div>
                       <div className="mt-0.5 font-extrabold text-[#17143A]">{selected.duration_text}</div>
                     </div>
-                    <div className="rounded-xl bg-white px-3 py-2">
+                    <div className="rounded-xl border border-[#EFEAFF] bg-white px-3 py-2.5">
                       <div className="text-[10px] font-bold uppercase text-[#667085]">Area</div>
                       <div className="mt-0.5 font-extrabold text-[#17143A]">{selected.service_area}</div>
                     </div>
                   </div>
-                  <div className="mt-2.5 rounded-xl bg-white px-3 py-2 text-xs text-[#17143A]">
-                    <span className="font-bold text-[#667085]">Note: </span>
+                  <div className="mt-2.5 rounded-xl border border-[#EFEAFF] bg-white px-3 py-2.5 text-xs text-[#17143A]">
+                    <span className="font-bold text-[#4520B8]">Patient Request: </span>
                     {selected.note || "No note added."}
                   </div>
                 </div>
@@ -1096,61 +1203,119 @@ export default function AdminExtraCareRequestsPage() {
                 {(() => {
                   const waHref = buildWhatsAppHref(selected);
                   const isPaid = selected.payment_status === "paid";
+                  const isRefundPending = selected.payment_status === "refund_pending";
+                  const isRefunded = selected.payment_status === "refunded" || selected.stage === "refunded";
                   return (
                     <div
-                      className={`mt-4 rounded-2xl border p-4 ${
-                        isPaid
-                          ? "border-[#ABEFC6] bg-[#ECFDF5]"
-                          : "border-[#D8F3DC] bg-[#F3FCF6]"
+                      className={`mt-4 rounded-2xl border p-4 shadow-2xs ${
+                        isRefunded
+                          ? "border-[#FECDD3] bg-gradient-to-br from-[#FFF1F2] to-white"
+                          : isPaid
+                            ? "border-[#A7F3D0] bg-gradient-to-br from-[#ECFDF5] to-[#F6FEF9]"
+                            : "border-[#FDE68A] bg-gradient-to-br from-[#FFFBEB] to-white"
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#18845B]">
-                          Step 2 · WhatsApp quote &amp; payment
-                        </span>
                         <span
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                            isPaid ? "bg-[#18845B] text-white" : "bg-[#FFF4E5] text-[#8A4B00]"
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider ${
+                            isRefunded
+                              ? "bg-[#FFE4E6] text-[#9F1239]"
+                              : isPaid
+                                ? "bg-[#D1FAE5] text-[#065F46]"
+                                : "bg-[#FEF3C7] text-[#92400E]"
                           }`}
                         >
-                          {isPaid
-                            ? selected.patient_price_paise > 0
-                              ? `Paid · ${formatInr(selected.patient_price_paise / 100)}`
-                              : "Complimentary (Free)"
-                            : "Payment pending"}
+                          Step 2 · Payment &amp; verification
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-extrabold shadow-2xs ${
+                            isRefunded
+                              ? "bg-[#E11D48] text-white"
+                              : isRefundPending
+                                ? "bg-[#D97706] text-white"
+                                : isPaid
+                                  ? "bg-[#18845B] text-white"
+                                  : "bg-[#F59E0B] text-white"
+                          }`}
+                        >
+                          {isRefunded
+                            ? `✓ Refunded · ${formatInr((selected.patient_price_paise || 0) / 100)}`
+                            : isRefundPending
+                              ? "⏳ Refund Pending Confirmation"
+                              : isPaid
+                                ? selected.patient_price_paise > 0
+                                  ? `✓ Paid · ${formatInr(selected.patient_price_paise / 100)}`
+                                  : "✓ Complimentary (Free)"
+                                : "Payment pending"}
                         </span>
                       </div>
 
+                      {(isRefundPending || isRefunded) && selected.admin_message && (
+                        <div className="mt-2 rounded-xl bg-white/80 px-3 py-2 text-xs font-semibold text-[#475467]">
+                          {selected.admin_message}
+                        </div>
+                      )}
+
                       <div className="mt-3 flex flex-wrap items-center gap-2.5">
-                        <input
-                          type="number"
-                          min={0}
-                          value={quoteAmountInr}
-                          onChange={(e) => setQuoteAmountInr(e.target.value)}
-                          placeholder={
-                            selected.patient_price_paise > 0
-                              ? `Amount ₹ (${Math.round(selected.patient_price_paise / 100)})`
-                              : "Enter ₹ amount"
-                          }
-                          aria-label="Quote or payment amount in rupees"
-                          className="w-36 rounded-xl border border-[#C6E8D1] bg-white px-3 py-1.5 text-xs font-bold text-[#17143A]"
-                        />
+                        {!isPaid && !isRefundPending && !isRefunded && (
+                          <input
+                            type="number"
+                            min={0}
+                            value={quoteAmountInr}
+                            onChange={(e) => setQuoteAmountInr(e.target.value)}
+                            placeholder={
+                              selected.patient_price_paise > 0
+                                ? `Amount ₹ (${Math.round(selected.patient_price_paise / 100)})`
+                                : "Enter ₹ amount"
+                            }
+                            aria-label="Quote or payment amount in rupees"
+                            className="w-40 rounded-xl border border-[#C6E8D1] bg-white px-3 py-2 text-xs font-extrabold text-[#17143A] shadow-2xs"
+                          />
+                        )}
                         {waHref ? (
                           <a
                             href={waHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#18845B] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#146948]"
+                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#18845B] px-3.5 py-2 text-xs font-bold text-white shadow-2xs hover:bg-[#146948]"
                           >
                             <MessageCircle className="h-3.5 w-3.5 shrink-0" />
                             <span>Message on WhatsApp</span>
                           </a>
                         ) : (
-                          <span className="rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-[#667085]">
+                          <span className="rounded-xl border border-[#E4E7EC] bg-white px-3 py-2 text-xs font-semibold text-[#667085]">
                             No phone on file
                           </span>
                         )}
+                        {isRefundPending && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={busyAction}
+                            onClick={async () => {
+                              const sess = getAdminSession();
+                              if (!sess) return;
+                              setBusyAction(true);
+                              try {
+                                const res = await fetch(
+                                  `${API_URL}/admin/extra-care-requests/${selected.id}/confirm-refund`,
+                                  { method: "POST", headers: { Authorization: `Bearer ${sess.token}` } },
+                                );
+                                if (res.ok) {
+                                  setNotice(`Refund confirmed for Request #${selected.id}. Deducted from Payments.`);
+                                  await loadList(sess.token);
+                                }
+                              } finally {
+                                setBusyAction(false);
+                              }
+                            }}
+                          >
+                            Confirm Refund Paid
+                          </Button>
+                        )}
                         {!isPaid &&
+                          !isRefundPending &&
+                          !isRefunded &&
                           selected.stage !== "cancelled" &&
                           selected.stage !== "refunded" && (
                             <>
@@ -1181,83 +1346,14 @@ export default function AdminExtraCareRequestsPage() {
                 })()}
               </Card>
 
-              {/* Step 4: Live Visit Tracking & Completion Proof */}
-              {(selected.stage === "assigned" ||
-                selected.stage === "accepted" ||
-                selected.stage === "in_progress" ||
-                selected.stage === "completed") && (
-                <Card
-                  title="Step 4 · Live visit tracking & proof"
-                  subtitle="Track arrival, care notes, and completion photo"
-                >
-                  <div className="grid gap-2 text-xs sm:grid-cols-4">
-                    <div className="rounded-xl bg-[#FAF8FF] p-2.5">
-                      <div className="font-bold text-[#667085]">Staff</div>
-                      <div className="mt-0.5 font-extrabold text-[#17143A]">
-                        {selected.matched_staff_name || "Assigned (awaiting accept)"}
-                      </div>
-                    </div>
-                    <div className="rounded-xl bg-[#FAF8FF] p-2.5">
-                      <div className="font-bold text-[#667085]">Accepted</div>
-                      <div className="mt-0.5 font-bold text-[#17143A]">
-                        {selected.accepted_at
-                          ? new Date(selected.accepted_at).toLocaleTimeString("en-IN", {
-                              timeZone: "Asia/Kolkata",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })
-                          : "Waiting"}
-                      </div>
-                    </div>
-                    <div className="rounded-xl bg-[#FAF8FF] p-2.5">
-                      <div className="font-bold text-[#667085]">Arrived at home</div>
-                      <div className="mt-0.5 font-bold text-[#17143A]">
-                        {selected.started_at
-                          ? new Date(selected.started_at).toLocaleTimeString("en-IN", {
-                              timeZone: "Asia/Kolkata",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })
-                          : "Not arrived yet"}
-                      </div>
-                    </div>
-                    <div className="rounded-xl bg-[#FAF8FF] p-2.5">
-                      <div className="font-bold text-[#667085]">Completed</div>
-                      <div className="mt-0.5 font-bold text-[#18845B]">
-                        {selected.completed_at
-                          ? new Date(selected.completed_at).toLocaleTimeString("en-IN", {
-                              timeZone: "Asia/Kolkata",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })
-                          : "In progress"}
-                      </div>
-                    </div>
-                  </div>
-                  {selected.staff_care_notes && (
-                    <div className="mt-3 rounded-xl bg-[#FAF8FF] p-3 text-xs text-[#17143A]">
-                      <strong>Staff care notes:</strong> {selected.staff_care_notes}
-                    </div>
-                  )}
-                  {selected.completion_photo_data_url && (
-                    <div className="mt-3">
-                      <div className="mb-1 text-xs font-bold text-[#667085]">Completion photo</div>
-                      <img
-                        src={selected.completion_photo_data_url}
-                        alt="Visit completion proof"
-                        className="max-h-48 rounded-xl border border-[#E4DFF5] object-cover"
-                      />
-                    </div>
-                  )}
-                </Card>
-              )}
-
               {/* Step 3: Assign Care Provider (unlocked after payment or free approval) */}
               {selected.payment_status !== "paid" &&
               selected.stage !== "paid" &&
               selected.stage !== "unmatched" &&
               selected.stage !== "assigned" &&
-              selected.stage !== "accepted" ? (
+              selected.stage !== "accepted" &&
+              selected.stage !== "in_progress" &&
+              selected.stage !== "completed" ? (
                 <Card
                   title="Step 3 · Assign care provider"
                   subtitle="Locked until payment is confirmed (or marked free) in Step 2"
@@ -1268,24 +1364,120 @@ export default function AdminExtraCareRequestsPage() {
                     matching nurse/attendant list will unlock here automatically.
                   </div>
                 </Card>
+              ) : selected.assigned_nurse_id && !showReassignPicker ? (
+                <Card
+                  title="Step 3 · Assigned care provider"
+                  subtitle="Only the assigned staff member is shown below"
+                  action={
+                    selected.stage !== "completed" && selected.stage !== "cancelled" ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setShowReassignPicker(true)}
+                      >
+                        Change nurse
+                      </Button>
+                    ) : null
+                  }
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#D8CEF8] bg-gradient-to-r from-[#F8F6FF] to-white p-4">
+                    <button
+                      type="button"
+                      onClick={() => openStaffProfile(selected.assigned_nurse_id!)}
+                      className="flex items-center gap-3 text-left cursor-pointer"
+                    >
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#4520B8] text-sm font-extrabold text-white">
+                        {initials(selected.matched_staff_name || "Nurse")}
+                      </span>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-extrabold text-[#17143A] underline decoration-[#D9D2EE] underline-offset-2">
+                            {selected.matched_staff_name || `Staff #${selected.assigned_nurse_id}`}
+                          </span>
+                          <span className="rounded-md bg-[#F3EFFE] px-2 py-0.5 text-[10px] font-bold text-[#4520B8]">
+                            Profile &amp; Schedule
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-xs text-[#667085]">
+                          {selected.staff_type === "non_nursing" ? "Non-nursing" : "Nursing"} ·{" "}
+                          {selected.service_area} · {selected.start_date} {selected.start_time}
+                        </div>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <StatusChip status={selected.stage} />
+                      {selected.stage !== "completed" && selected.stage !== "cancelled" && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setShowReassignPicker(true)}
+                        >
+                          Assign another nurse
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </Card>
               ) : (
                 <Card
                   title="Step 3 · Assign care provider"
-                subtitle={`${matchingStaff.length} available staff match: ${
-                  selected.staff_type === "non_nursing" ? "non-nursing" : "nursing"
-                }, ${genderLabel(selected.gender_preference).toLowerCase()}`}
-                action={
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setConfirmBroadcast(true)}
-                    disabled={selected.stage !== "paid" && selected.stage !== "unmatched"}
-                  >
-                    Send to all matching
-                  </Button>
-                }
-              >
+                  subtitle={`${matchingStaff.length} available staff match: ${
+                    selected.staff_type === "non_nursing" ? "non-nursing" : "nursing"
+                  }, ${genderLabel(selected.gender_preference).toLowerCase()}`}
+                  action={
+                    <div className="flex items-center gap-2">
+                      {selected.assigned_nurse_id && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setShowReassignPicker(false)}
+                        >
+                          Cancel change
+                        </Button>
+                      )}
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setConfirmBroadcast(true)}
+                        disabled={selected.stage !== "paid" && selected.stage !== "unmatched"}
+                      >
+                        Send to all matching
+                      </Button>
+                    </div>
+                  }
+                >
                 <div className="mb-4 flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Filter staff type"
+                    value={staffTypeFilter}
+                    onChange={(e) =>
+                      setStaffTypeFilter(e.target.value as "match" | "all" | "nursing" | "non_nursing")
+                    }
+                    className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-1.5 text-xs font-semibold text-[#17143A]"
+                  >
+                    <option value="match">
+                      {selected.staff_type === "non_nursing" ? "Non-nursing (request)" : "Nursing (request)"}
+                    </option>
+                    <option value="all">All staff (Nursing + Non-nursing)</option>
+                    <option value="nursing">Nursing staff only</option>
+                    <option value="non_nursing">Non-nursing staff only</option>
+                  </select>
+
+                  <select
+                    aria-label="Filter staff availability"
+                    value={staffAvailFilter}
+                    onChange={(e) =>
+                      setStaffAvailFilter(e.target.value as "all" | "free_at_time" | "free_now" | "busy")
+                    }
+                    className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-1.5 text-xs font-semibold text-[#17143A]"
+                  >
+                    <option value="all">All (Free &amp; Busy)</option>
+                    <option value="free_at_time">Free on {selected.start_date}</option>
+                    <option value="free_now">Free right now</option>
+                    <option value="busy">Busy / Has visits</option>
+                  </select>
+
                   <select
                     aria-label="Sort matching staff"
                     value={staffSort}
@@ -1296,17 +1488,7 @@ export default function AdminExtraCareRequestsPage() {
                     <option value="name">Name A–Z</option>
                   </select>
 
-                  <select
-                    aria-label="Filter staff availability"
-                    value={staffFreeOnly ? "free_now" : "at_time"}
-                    onChange={(e) => setStaffFreeOnly(e.target.value === "free_now")}
-                    className="rounded-xl border border-[#E4DFF5] bg-white px-3 py-1.5 text-xs font-semibold text-[#17143A]"
-                  >
-                    <option value="at_time">Free at this time</option>
-                    <option value="free_now">Free now</option>
-                  </select>
-
-                  <div className="relative min-w-[180px] flex-1">
+                  <div className="relative min-w-[160px] flex-1">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#667085]" />
                     <input
                       type="search"
@@ -1328,48 +1510,75 @@ export default function AdminExtraCareRequestsPage() {
                   <EmptyState
                     icon={<UserCheck className="h-6 w-6 text-[#4520B8]" />}
                     title="No matching staff available"
-                    description="No active verified staff match this window and preference."
+                    description="No active staff match the selected filters."
                   />
                 ) : (
                   <div className="divide-y divide-[#EFEAFF]">
-                    {matchingStaff.map((st, idx) => (
-                      <div key={st.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                        <div className="flex items-center gap-3">
-                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#F3EFFE] text-xs font-extrabold text-[#4520B8]">
-                            {initials(st.display_name)}
-                          </span>
-                          <div>
-                            <div className="text-sm font-bold text-[#17143A]">{st.display_name}</div>
-                            <div className="text-xs text-[#667085]">
-                              {st.staff_type === "non_nursing" ? "Non-nursing" : "Nursing"} ·{" "}
-                              {st.gender}
-                              {st.distance_km != null ? ` · ${st.distance_km} km away` : ""}
+                    {matchingStaff.map((st, idx) => {
+                      const isFree = st.is_free_for_request !== false && st.is_free_now;
+                      return (
+                        <div key={st.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                          <button
+                            type="button"
+                            onClick={() => openStaffProfile(st.id)}
+                            className="flex flex-1 items-center gap-3 text-left rounded-xl p-1 -m-1 hover:bg-[#F8F6FF] transition-colors cursor-pointer"
+                          >
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#F3EFFE] text-xs font-extrabold text-[#4520B8]">
+                              {initials(st.full_name || st.display_name)}
+                            </span>
+                            <div>
+                              <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold text-[#17143A]">
+                                <span className="underline decoration-[#D9D2EE] underline-offset-2">
+                                  {st.full_name || st.display_name}
+                                </span>
+                                <span className="rounded-md bg-[#F3EFFE] px-1.5 py-0.5 text-[10px] font-bold text-[#4520B8]">
+                                  Profile &amp; Schedule
+                                </span>
+                              </div>
+                              <div className="text-xs text-[#667085]">
+                                {st.staff_type === "non_nursing" ? "Non-nursing" : "Nursing"} ·{" "}
+                                {st.gender}
+                                {st.city ? ` · ${st.city}` : ""}
+                                {st.distance_km != null ? ` · ${st.distance_km} km away` : ""}
+                                {(st.date_visit_count ?? 0) > 0
+                                  ? ` · ${st.date_visit_count} visit${st.date_visit_count === 1 ? "" : "s"} on ${selected.start_date}`
+                                  : ""}
+                              </div>
                             </div>
+                          </button>
+
+                          <div className="flex items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => openStaffProfile(st.id)}
+                              className={`rounded-full px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                                isFree
+                                  ? "bg-[#ECFDF5] text-[#18845B]"
+                                  : "bg-[#FEF3C7] text-[#B45309]"
+                              }`}
+                              title="Click to view full schedule"
+                            >
+                              {st.free_window}
+                            </button>
+                            <Button
+                              variant={idx === 0 && isFree ? "primary" : "secondary"}
+                              size="sm"
+                              disabled={
+                                selected.stage !== "paid" &&
+                                selected.stage !== "unmatched" &&
+                                selected.stage !== "assigned" &&
+                                selected.stage !== "accepted"
+                              }
+                              onClick={() => setConfirmAssignStaff(st)}
+                            >
+                              {selected.stage === "assigned" || selected.stage === "accepted"
+                                ? "Reassign"
+                                : "Assign"}
+                            </Button>
                           </div>
                         </div>
-
-                        <div className="flex items-center gap-2.5">
-                          <span className="rounded-full bg-[#ECFDF5] px-2.5 py-1 text-[11px] font-bold text-[#18845B]">
-                            {st.free_window}
-                          </span>
-                          <Button
-                            variant={idx === 0 ? "primary" : "secondary"}
-                            size="sm"
-                            disabled={
-                              selected.stage !== "paid" &&
-                              selected.stage !== "unmatched" &&
-                              selected.stage !== "assigned" &&
-                              selected.stage !== "accepted"
-                            }
-                            onClick={() => setConfirmAssignStaff(st)}
-                          >
-                            {selected.stage === "assigned" || selected.stage === "accepted"
-                              ? "Reassign"
-                              : "Assign"}
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -1379,6 +1588,221 @@ export default function AdminExtraCareRequestsPage() {
                   accepts. If there is no answer in {timeoutMins} minutes, the request goes back to this list.
                 </div>
               </Card>
+              )}
+
+              {/* Step 4: Live Visit Tracking & Start/End Proof */}
+              {(selected.stage === "assigned" ||
+                selected.stage === "accepted" ||
+                selected.stage === "in_progress" ||
+                selected.stage === "completed") && (
+                <Card
+                  title="Step 4 · Live visit tracking & proof"
+                  subtitle="Track start form, arrival photo, stay duration, and evening completion proof"
+                  action={
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="!flex-row whitespace-nowrap"
+                      onClick={async () => {
+                        const sess = getAdminSession();
+                        if (!sess) return;
+                        try {
+                          const res = await fetch(`${API_URL}/admin/extra-care-requests/${selected.id}/report.pdf`, {
+                            headers: { Authorization: `Bearer ${sess.token}` },
+                          });
+                          if (!res.ok) return;
+                          const blob = await res.blob();
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = `VivoQuest_ExtraCare_${selected.id}_Report.pdf`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                    >
+                      <Download className="h-3.5 w-3.5 shrink-0" />
+                      <span>Download Report PDF</span>
+                    </Button>
+                  }
+                >
+                  <div className="grid gap-2.5 text-xs sm:grid-cols-4">
+                    <div className="rounded-xl border border-[#EFEAFF] bg-[#FAF8FF] p-3">
+                      <div className="text-[10px] font-bold uppercase text-[#667085]">Staff</div>
+                      <div className="mt-1 font-extrabold text-[#17143A]">
+                        {selected.matched_staff_name || "Assigned (awaiting accept)"}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#EFEAFF] bg-[#FAF8FF] p-3">
+                      <div className="text-[10px] font-bold uppercase text-[#667085]">Accepted</div>
+                      <div className="mt-1 font-bold text-[#17143A]">
+                        {selected.accepted_at
+                          ? new Date(selected.accepted_at).toLocaleTimeString("en-IN", {
+                              timeZone: "Asia/Kolkata",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
+                          : "Waiting"}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#EFEAFF] bg-[#FAF8FF] p-3">
+                      <div className="text-[10px] font-bold uppercase text-[#667085]">Started Visit</div>
+                      <div className="mt-1 font-bold text-[#17143A]">
+                        {selected.started_at
+                          ? new Date(selected.started_at).toLocaleTimeString("en-IN", {
+                              timeZone: "Asia/Kolkata",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
+                          : "Not started yet"}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#ABEFC6] bg-[#ECFDF5] p-3">
+                      <div className="text-[10px] font-bold uppercase text-[#18845B]">Completed</div>
+                      <div className="mt-1 font-extrabold text-[#18845B]">
+                        {selected.completed_at
+                          ? new Date(selected.completed_at).toLocaleTimeString("en-IN", {
+                              timeZone: "Asia/Kolkata",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
+                          : "In progress"}
+                      </div>
+                    </div>
+                  </div>
+
+                  {selected.visit_summary &&
+                    (selected.visit_summary.patient_gender ||
+                      selected.visit_summary.health_overview ||
+                      selected.visit_summary.stay_duration_text ||
+                      selected.visit_summary.final_health_status ||
+                      selected.visit_summary.visit_feedback) && (
+                      <div className="mt-3 grid gap-2.5 text-xs sm:grid-cols-2">
+                        {selected.visit_summary.health_overview && (
+                          <div className="rounded-xl border border-[#E4DFF5] bg-[#FAF8FF] p-3">
+                            <div className="font-bold text-[#4520B8]">Start Visit Health Check</div>
+                            <div className="mt-1 text-[#17143A]">
+                              {selected.visit_summary.patient_age ? `Age ${selected.visit_summary.patient_age} · ` : ""}
+                              {selected.visit_summary.patient_gender ? `${selected.visit_summary.patient_gender} · ` : ""}
+                              {selected.visit_summary.health_overview}
+                            </div>
+                            {selected.visit_summary.disease_details && (
+                              <div className="mt-1 text-[#4520B8]">
+                                Condition / Disease: {selected.visit_summary.disease_details}
+                              </div>
+                            )}
+                            {selected.visit_summary.needs_extra_care && (
+                              <div className="mt-1 text-[#667085]">
+                                Care needed: {selected.visit_summary.needs_extra_care}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {(selected.visit_summary.stay_duration_text || selected.visit_summary.final_health_status) && (
+                          <div className="rounded-xl border border-[#ABEFC6] bg-[#ECFDF5] p-3">
+                            <div className="font-bold text-[#18845B]">Completion Summary</div>
+                            <div className="mt-1 text-[#17143A]">
+                              {selected.visit_summary.stay_duration_text
+                                ? `Stayed: ${selected.visit_summary.stay_duration_text}`
+                                : ""}
+                              {selected.visit_summary.final_health_status
+                                ? ` · Health: ${selected.visit_summary.final_health_status}`
+                                : ""}
+                            </div>
+                            {selected.visit_summary.visit_feedback && (
+                              <div className="mt-1 text-[#065F46]">
+                                Feedback: {selected.visit_summary.visit_feedback}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                  {selected.staff_care_notes && (
+                    <div className="mt-3 rounded-xl bg-[#FAF8FF] p-3 text-xs text-[#17143A]">
+                      <strong>Staff care notes:</strong> {selected.staff_care_notes}
+                    </div>
+                  )}
+
+                  {(selected.start_photo_data_url ||
+                    selected.visit_summary?.start_photo_2_data_url ||
+                    selected.completion_photo_data_url ||
+                    selected.visit_summary?.completion_photo_2_data_url) && (
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                      {selected.start_photo_data_url && (
+                        <div>
+                          <div className="mb-1 flex items-center justify-between text-xs font-bold text-[#4520B8]">
+                            <span>Starting Photo 1 (Live)</span>
+                            {selected.visit_summary?.start_photo_taken_at && (
+                              <span className="text-[10px] font-semibold text-[#667085]">
+                                {selected.visit_summary.start_photo_taken_at}
+                              </span>
+                            )}
+                          </div>
+                          <img
+                            src={selected.start_photo_data_url}
+                            alt="Visit start proof 1"
+                            className="max-h-48 w-full rounded-xl border border-[#E4DFF5] object-cover"
+                          />
+                        </div>
+                      )}
+                      {selected.visit_summary?.start_photo_2_data_url && (
+                        <div>
+                          <div className="mb-1 flex items-center justify-between text-xs font-bold text-[#4520B8]">
+                            <span>Starting Photo 2 (Live)</span>
+                            {selected.visit_summary?.start_photo_2_taken_at && (
+                              <span className="text-[10px] font-semibold text-[#667085]">
+                                {selected.visit_summary.start_photo_2_taken_at}
+                              </span>
+                            )}
+                          </div>
+                          <img
+                            src={selected.visit_summary.start_photo_2_data_url}
+                            alt="Visit start proof 2"
+                            className="max-h-48 w-full rounded-xl border border-[#E4DFF5] object-cover"
+                          />
+                        </div>
+                      )}
+                      {selected.completion_photo_data_url && (
+                        <div>
+                          <div className="mb-1 flex items-center justify-between text-xs font-bold text-[#18845B]">
+                            <span>Completion Photo 1 (Live)</span>
+                            {selected.visit_summary?.completion_photo_taken_at && (
+                              <span className="text-[10px] font-semibold text-[#667085]">
+                                {selected.visit_summary.completion_photo_taken_at}
+                              </span>
+                            )}
+                          </div>
+                          <img
+                            src={selected.completion_photo_data_url}
+                            alt="Visit completion proof 1"
+                            className="max-h-48 w-full rounded-xl border border-[#ABEFC6] object-cover"
+                          />
+                        </div>
+                      )}
+                      {selected.visit_summary?.completion_photo_2_data_url && (
+                        <div>
+                          <div className="mb-1 flex items-center justify-between text-xs font-bold text-[#18845B]">
+                            <span>Completion Photo 2 (Live)</span>
+                            {selected.visit_summary?.completion_photo_2_taken_at && (
+                              <span className="text-[10px] font-semibold text-[#667085]">
+                                {selected.visit_summary.completion_photo_2_taken_at}
+                              </span>
+                            )}
+                          </div>
+                          <img
+                            src={selected.visit_summary.completion_photo_2_data_url}
+                            alt="Visit completion proof 2"
+                            className="max-h-48 w-full rounded-xl border border-[#ABEFC6] object-cover"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </Card>
               )}
             </div>
           </div>
@@ -1613,6 +2037,227 @@ export default function AdminExtraCareRequestsPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal open={howItWorksOpen} onClose={() => setHowItWorksOpen(false)} title="How Extra Care Requests Work">
+        <div className="space-y-3 text-xs text-[#344054]">
+          <div className="rounded-2xl border border-[#E4DFF5] bg-[#FBF9FF] p-3.5">
+            <div className="text-sm font-extrabold text-[#4520B8]">1. Patient / Family Books &amp; Pays</div>
+            <p className="mt-1 leading-relaxed text-[#475467]">
+              In the Patient or Family mobile app, they choose Nursing or Non-nursing staff, pick a shift
+              (<strong>Hours</strong>, <strong>Full Day</strong>, <strong>Night</strong>, or <strong>24-Hour</strong>),
+              see the rate card &amp; 24h refund policy, and pay via <strong>Razorpay</strong> (UPI / QR / Card).
+            </p>
+          </div>
+          <div className="rounded-2xl border border-[#FCA5A5] bg-[#FEF2F2] p-3.5">
+            <div className="text-sm font-extrabold text-[#991B1B]">2. Admin Red Alert &amp; Regional Assignment</div>
+            <p className="mt-1 leading-relaxed text-[#7F1D1D]">
+              On payment success, Admin receives a Red Alert + Email/WhatsApp, opens <strong>Paid, assign</strong>,
+              and assigns an eligible nurse or non-nursing staff member in the patient&apos;s area (or clicks{" "}
+              <strong>Change nurse</strong> if a cover request arrives).
+            </p>
+          </div>
+          <div className="rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] p-3.5">
+            <div className="text-sm font-extrabold text-[#4520B8]">3. Both Sides See Details &amp; Live Chat</div>
+            <p className="mt-1 leading-relaxed text-[#475467]">
+              Once the nurse accepts (within 1 hour), she sees the patient&apos;s full name, address, GPS map, phone,
+              Call &amp; 2-way Chat. The patient also sees the assigned nurse&apos;s details and schedule.
+            </p>
+          </div>
+          <div className="rounded-2xl border border-[#ABEFC6] bg-[#ECFDF3] p-3.5">
+            <div className="text-sm font-extrabold text-[#065F46]">4. Two-Step Forms &amp; 24h Archive</div>
+            <p className="mt-1 leading-relaxed text-[#047857]">
+              Nurse fills the <strong>Start Visit Form</strong> (opens 15 min before start, with 2 live photos) and{" "}
+              <strong>Completion Form</strong> (opens 30 min before end, with 2 live photos &amp; feedback). Editable
+              for 24h, then archived permanently in Admin &amp; EMR with PDF download.
+            </p>
+          </div>
+          <div className="flex justify-end pt-1">
+            <Button variant="primary" onClick={() => setHowItWorksOpen(false)}>
+              Got it
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Staff Profile & Schedule Modal */}
+      <Modal
+        open={staffProfileOpen}
+        onClose={() => setStaffProfileOpen(false)}
+        title={staffProfileData ? `${staffProfileData.full_name} — Profile & Schedule` : "Staff Profile & Schedule"}
+      >
+        {staffProfileLoading ? (
+          <div className="space-y-3 py-2">
+            <Skeleton className="h-16 rounded-xl" />
+            <Skeleton className="h-24 rounded-xl" />
+          </div>
+        ) : !staffProfileData ? (
+          <p className="text-sm text-[#667085]">Could not load staff profile.</p>
+        ) : (
+          <div className="max-h-[75vh] space-y-4 overflow-y-auto pr-1 text-xs text-[#344054]">
+            {/* Profile Summary */}
+            <div className="rounded-2xl border border-[#E4DFF5] bg-[#FBF9FF] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-base font-extrabold text-[#17143A]">{staffProfileData.full_name}</div>
+                  <div className="mt-0.5 text-xs text-[#667085]">
+                    {staffProfileData.staff_type === "non_nursing" ? "Non-nursing Staff" : "Nursing Staff"} ·{" "}
+                    {staffProfileData.gender || "Any"}
+                    {staffProfileData.experience_years != null
+                      ? ` · ${staffProfileData.experience_years} yrs exp`
+                      : ""}
+                  </div>
+                </div>
+                <StatusChip status={staffProfileData.id_verification_status || "UNVERIFIED"} />
+              </div>
+              <div className="mt-2.5 grid gap-1.5 sm:grid-cols-2 text-xs">
+                <div>
+                  <span className="font-bold text-[#17143A]">Location:</span>{" "}
+                  {staffProfileData.city || "—"}
+                  {staffProfileData.service_zones?.length
+                    ? ` (${staffProfileData.service_zones.join(", ")})`
+                    : ""}
+                </div>
+                <div>
+                  <span className="font-bold text-[#17143A]">Phone:</span>{" "}
+                  {staffProfileData.phone || "—"}
+                </div>
+                <div className="sm:col-span-2">
+                  <span className="font-bold text-[#17143A]">Email:</span>{" "}
+                  {staffProfileData.email || "—"}
+                </div>
+              </div>
+              {staffProfileData.bio && (
+                <p className="mt-2 text-xs leading-relaxed text-[#475467]">{staffProfileData.bio}</p>
+              )}
+              {staffProfileData.completed_stats && (
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  <div className="rounded-xl border border-[#EFEAFF] bg-white px-2.5 py-2 text-center">
+                    <div className="text-base font-extrabold text-[#4520B8]">
+                      {staffProfileData.completed_stats.home_nursing_count}
+                    </div>
+                    <div className="text-[10px] font-bold text-[#667085]">Home Nursing</div>
+                  </div>
+                  <div className="rounded-xl border border-[#EFEAFF] bg-white px-2.5 py-2 text-center">
+                    <div className="text-base font-extrabold text-[#18845B]">
+                      {staffProfileData.completed_stats.extra_care_count}
+                    </div>
+                    <div className="text-[10px] font-bold text-[#667085]">Extra Care</div>
+                  </div>
+                  <div className="rounded-xl border border-[#EFEAFF] bg-white px-2.5 py-2 text-center">
+                    <div className="text-base font-extrabold text-[#17143A]">
+                      {staffProfileData.completed_stats.total_count}
+                    </div>
+                    <div className="text-[10px] font-bold text-[#667085]">Total Completed</div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Current Active Visit */}
+            <div className="rounded-2xl border border-[#E4DFF5] bg-white p-3.5">
+              <div className="text-xs font-extrabold uppercase tracking-wide text-[#4520B8]">
+                Current Visit Right Now
+              </div>
+              {staffProfileData.current_visit ? (
+                <div className="mt-1.5 rounded-xl bg-[#FEF3C7] px-3 py-2 text-xs text-[#92400E]">
+                  <span className="font-bold">{staffProfileData.current_visit.status.replace("_", " ")}</span> ·{" "}
+                  {staffProfileData.current_visit.patient_name} ({staffProfileData.current_visit.area}) ·{" "}
+                  {staffProfileData.current_visit.scheduled_date} {staffProfileData.current_visit.scheduled_time}
+                </div>
+              ) : (
+                <div className="mt-1.5 rounded-xl bg-[#ECFDF3] px-3 py-2 text-xs font-semibold text-[#18845B]">
+                  Free right now — no active in-progress visit.
+                </div>
+              )}
+            </div>
+
+            {/* Degrees & Certifications */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-2xl border border-[#E4DFF5] bg-white p-3.5">
+                <div className="text-xs font-extrabold uppercase tracking-wide text-[#4520B8]">
+                  Degrees &amp; Education ({staffProfileData.education?.length || 0})
+                </div>
+                {staffProfileData.education?.length ? (
+                  <ul className="mt-2 space-y-1.5">
+                    {staffProfileData.education.map((ed, i) => (
+                      <li key={ed.id || i} className="rounded-lg bg-[#F8F6FF] px-2.5 py-1.5">
+                        <div className="font-bold text-[#17143A]">{ed.title || "Degree"}</div>
+                        <div className="text-[11px] text-[#667085]">
+                          {ed.institution || "—"} {ed.year ? `(${ed.year})` : ""} · {ed.status || "Added"}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1.5 text-[11px] text-[#667085]">No degrees uploaded yet.</p>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-[#E4DFF5] bg-white p-3.5">
+                <div className="text-xs font-extrabold uppercase tracking-wide text-[#4520B8]">
+                  Certifications ({staffProfileData.certificates?.length || 0})
+                </div>
+                {staffProfileData.certificates?.length ? (
+                  <ul className="mt-2 space-y-1.5">
+                    {staffProfileData.certificates.map((cert, i) => (
+                      <li key={cert.id || i} className="rounded-lg bg-[#F8F6FF] px-2.5 py-1.5">
+                        <div className="font-bold text-[#17143A]">{cert.title || "Certificate"}</div>
+                        <div className="text-[11px] text-[#667085]">
+                          {cert.issuer || "—"} {cert.year ? `(${cert.year})` : ""} · {cert.status || "Added"}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1.5 text-[11px] text-[#667085]">No certifications uploaded yet.</p>
+                )}
+              </div>
+            </div>
+
+            {/* Full Schedule (Target Date + Upcoming) */}
+            <div className="rounded-2xl border border-[#E4DFF5] bg-white p-3.5">
+              <div className="text-xs font-extrabold uppercase tracking-wide text-[#4520B8]">
+                Schedule ({staffProfileData.target_date} &amp; Upcoming)
+              </div>
+              {staffProfileData.schedule?.length ? (
+                <div className="mt-2 divide-y divide-[#EFEAFF]">
+                  {staffProfileData.schedule.map((sc) => (
+                    <div
+                      key={`${sc.kind}-${sc.id}`}
+                      className={`flex items-center justify-between gap-2 py-2 ${
+                        sc.is_target_date ? "bg-[#FFFBEB] px-2 rounded-lg" : ""
+                      }`}
+                    >
+                      <div>
+                        <div className="font-bold text-[#17143A]">
+                          {sc.date} · {sc.time || "TBD"}{" "}
+                          <span className="text-[10px] font-semibold text-[#4520B8]">
+                            ({sc.kind === "care_request" ? "Extra Care" : "Patient Visit"})
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#667085]">
+                          {sc.patient_name} · {sc.area || "—"}
+                        </div>
+                      </div>
+                      <StatusChip status={sc.status} />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-1.5 text-[11px] text-[#667085]">
+                  No visits or extra care jobs scheduled on {staffProfileData.target_date} or the next 14 days.
+                </p>
+              )}
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <Button variant="primary" onClick={() => setStaffProfileOpen(false)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </AppShell>
   );

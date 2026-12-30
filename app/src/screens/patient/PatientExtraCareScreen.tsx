@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Image,
   Linking,
   Modal,
@@ -28,6 +29,7 @@ import {
   Stethoscope,
   Sun,
   UserCheck,
+  X,
 } from "lucide-react-native";
 import {
   ActiveRefundPolicy,
@@ -39,6 +41,8 @@ import {
   CheckinInputMethod,
   createPatientCareRequest,
   declinePatientCareRequest,
+  deletePatientCareRequest,
+  editPatientCareRequest,
   ExtraCareAvailability,
   ExtraCarePaymentInfo,
   ExtraCareQuote,
@@ -49,6 +53,7 @@ import {
   fetchExtraCareQuote,
   fetchExtraCareRateCards,
   fetchPatientCareRequests,
+  fetchPatientProfile,
   fetchRefundPolicy,
   getLocalIsoDate,
   initiateCareRequestPayment,
@@ -165,6 +170,32 @@ function addDaysToIso(baseIso: string, days: number): string {
   return getLocalIsoDate(d);
 }
 
+function parseHour24FromLabel(timeStr: string): number {
+  const m = timeStr.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!m) return 10;
+  let hr = Number(m[1]);
+  const ap = m[3].toUpperCase();
+  if (ap === "PM" && hr < 12) hr += 12;
+  if (ap === "AM" && hr === 12) hr = 0;
+  return hr;
+}
+
+function isStartTimeValidForShift(
+  unit: "hours" | "days" | "24h" | "night",
+  timeStr: string
+): { valid: boolean; hint: string } {
+  const hr24 = parseHour24FromLabel(timeStr);
+  if (unit === "night") {
+    const ok = hr24 >= 18 || hr24 < 6;
+    return { valid: ok, hint: "Night shift start time must be between 06:00 PM and 06:00 AM." };
+  }
+  if (unit === "hours" || unit === "days") {
+    const ok = hr24 >= 9 && hr24 <= 20;
+    return { valid: ok, hint: "Daytime start time must be between 09:00 AM and 08:00 PM." };
+  }
+  return { valid: true, hint: "24-Hour care can start at any time." };
+}
+
 function formatInr(amount: number | null | undefined): string {
   if (amount === null || amount === undefined) return "₹0";
   return `₹${amount.toLocaleString("en-IN")}`;
@@ -245,17 +276,29 @@ export default function PatientExtraCareScreen({
   const [note, setNote] = useState("");
   const [inputMethod, setInputMethod] = useState<CheckinInputMethod>("TYPED");
   const [originalLang, setOriginalLang] = useState<string>("en");
+  const [contactName, setContactName] = useState(_patientName || "");
+  const [contactPhone, setContactPhone] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
+  const [contactAddress, setContactAddress] = useState("");
 
   const [quote, setQuote] = useState<ExtraCareQuote | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
   const [quoteError, setQuoteError] = useState("");
   const [termsAccepted, setTermsAccepted] = useState(false);
+  const [clockModalVisible, setClockModalVisible] = useState(false);
+  const [clockHour, setClockHour] = useState(10);
+  const [clockMinute, setClockMinute] = useState("00");
+  const [clockAmPm, setClockAmPm] = useState<"AM" | "PM">("AM");
   const [refundPolicy, setRefundPolicy] = useState<ActiveRefundPolicy | null>(null);
   const [rateCards, setRateCards] = useState<{ nursing: ExtraCareRateCard | null; non_nursing: ExtraCareRateCard | null }>({
     nursing: null,
     non_nursing: null,
   });
   const [diffModalType, setDiffModalType] = useState<"nursing" | "non_nursing" | null>(null);
+  const [howItWorksOpen, setHowItWorksOpen] = useState(false);
+  const noteInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
+  const hourScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const minScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
 
   const [payModalReq, setPayModalReq] = useState<CareRequestItem | null>(null);
   const [paymentInfo, setPaymentInfo] = useState<ExtraCarePaymentInfo | null>(null);
@@ -271,6 +314,10 @@ export default function PatientExtraCareScreen({
   const [calMonth, setCalMonth] = useState(tmrDate.getMonth());
 
   const [agreeModalItem, setAgreeModalItem] = useState<CareRequestItem | null>(null);
+  const [editReqItem, setEditReqItem] = useState<CareRequestItem | null>(null);
+  const [editReqNote, setEditReqNote] = useState("");
+  const [editReqDuration, setEditReqDuration] = useState(1);
+  const [editReqBusy, setEditReqBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -309,14 +356,28 @@ export default function PatientExtraCareScreen({
       else setLoading(true);
       setListError("");
       try {
-        const [list, avail, pol, rcs] = await Promise.all([
+        const [list, avail, pol, rcs, prof] = await Promise.all([
           fetchPatientCareRequests(token),
           fetchExtraCareAvailability(token).catch(() => null),
           fetchRefundPolicy(token, "extra_care").catch(() => null),
           fetchExtraCareRateCards(token).catch(() => null),
+          fetchPatientProfile(token).catch(() => null),
         ]);
         if (pol) setRefundPolicy(pol);
         if (rcs) setRateCards(rcs);
+        if (prof) {
+          setContactName((prev) => prev.trim() || prof.full_name || _patientName || "");
+          setContactPhone((prev) => prev.trim() || prof.phone || prof.emergency_contact_phone || "");
+          setContactEmail((prev) => prev.trim() || prof.email || "");
+          const addrObj = prof.address;
+          const addrStr = addrObj
+            ? [addrObj.line, addrObj.city, addrObj.state, addrObj.pincode]
+                .map((s) => (s || "").trim())
+                .filter(Boolean)
+                .join(", ")
+            : "";
+          setContactAddress((prev) => prev.trim() || addrStr);
+        }
         setRequests(Array.isArray(list) ? list : []);
         if (avail) {
           setAvailability(avail);
@@ -388,11 +449,17 @@ export default function PatientExtraCareScreen({
   const cleanNote = note.trim();
   const isDateValid = startDate >= tomorrowIso && isTimeAtLeast24HoursAhead(startDate, startTime);
   const isFixedRate = staffType === "nursing" || staffType === "non_nursing";
+  const isContactValid =
+    contactName.trim().length >= 2 &&
+    contactPhone.replace(/\D/g, "").length >= 10 &&
+    contactEmail.trim().includes("@") &&
+    contactAddress.trim().length >= 4;
   const isFormValid =
     Boolean(careType) &&
     isDateValid &&
     durationValue >= 1 &&
-    cleanNote.length >= 10;
+    cleanNote.length >= 10 &&
+    isContactValid;
 
   async function openPayForRequest(req: CareRequestItem) {
     setPayModalReq(req);
@@ -461,7 +528,15 @@ export default function PatientExtraCareScreen({
   }
 
   async function handleSubmit() {
-    if (submitting || !isFormValid) return;
+    if (submitting) return;
+    if (!isContactValid) {
+      setSubmitError("Please fill in your full name, valid 10-digit phone number, email address, and full location/address.");
+      return;
+    }
+    if (!isFormValid) {
+      setSubmitError("Please complete all required care details (minimum 10 characters in care notes).");
+      return;
+    }
     if (!isDateValid) {
       setSubmitError("Start date and time must be at least 24 hours from now.");
       return;
@@ -491,6 +566,10 @@ export default function PatientExtraCareScreen({
         input_method: inputMethod,
         terms_accepted: payNow,
         request_only: !payNow,
+        patient_name: contactName.trim(),
+        patient_phone: contactPhone.trim(),
+        patient_email: contactEmail.trim(),
+        patient_address: contactAddress.trim(),
       });
       setRequests((prev) => [created, ...prev]);
       setNote("");
@@ -541,6 +620,71 @@ export default function PatientExtraCareScreen({
     } finally {
       setBusyId(null);
     }
+  }
+
+  async function handleSaveEditRequest() {
+    if (!editReqItem || editReqBusy) return;
+    if (editReqNote.trim().length < 10) {
+      Alert.alert("Note too short", "Please enter at least 10 characters describing the care needed.");
+      return;
+    }
+    setEditReqBusy(true);
+    try {
+      const updated = await editPatientCareRequest(token, editReqItem.id, {
+        duration_value: editReqDuration,
+        note: editReqNote.trim(),
+      });
+      setRequests((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setEditReqItem(null);
+      setSuccess("Request updated.");
+    } catch (e: unknown) {
+      Alert.alert("Could not update", e instanceof Error ? e.message : "Please try again.");
+    } finally {
+      setEditReqBusy(false);
+    }
+  }
+
+  function confirmDeleteRequest(r: CareRequestItem) {
+    Alert.alert(
+      "Delete Request?",
+      "Are you sure you want to permanently delete this extra care request?",
+      [
+        { text: "Keep", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            setBusyId(r.id);
+            try {
+              await deletePatientCareRequest(token, r.id);
+              setRequests((prev) => prev.filter((item) => item.id !== r.id));
+            } catch (e: unknown) {
+              Alert.alert("Could not delete", e instanceof Error ? e.message : "Please try again.");
+            } finally {
+              setBusyId(null);
+            }
+          },
+        },
+      ]
+    );
+  }
+
+  function confirmCancelWithPolicy(r: CareRequestItem) {
+    const isPaid = r.payment_status === "paid" || ["paid", "matching", "assigned", "confirmed"].includes(r.status);
+    const is24hPlus = isTimeAtLeast24HoursAhead(r.start_date, r.start_time || "09:00 AM");
+    const msg = isPaid
+      ? is24hPlus
+        ? "Cancelling 24+ hours before start: you will receive a 100% refund."
+        : "Cancelling within 24 hours of start (staff/process already assigned): a 20% cancellation fee applies and 80% will be refunded."
+      : "Are you sure you want to cancel this request?";
+    Alert.alert("Cancel Extra Care Request?", msg, [
+      { text: "Keep", style: "cancel" },
+      {
+        text: isPaid ? (is24hPlus ? "Cancel (100% Refund)" : "Cancel (80% Refund)") : "Yes, Cancel",
+        style: "destructive",
+        onPress: () => handleCancel(r.id),
+      },
+    ]);
   }
 
   async function handleCancel(id: number) {
@@ -762,14 +906,30 @@ export default function PatientExtraCareScreen({
                 gap: 12,
               }}
             >
-              <Text style={{ fontSize: 14, fontWeight: "700", color: "#3F1FA8", textAlign: "center" }}>
-                Need a nurse or care provider beyond your scheduled visits?
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <Text style={{ flex: 1, fontSize: 14, fontWeight: "700", color: "#3F1FA8" }}>
+                  Need a nurse or care provider beyond your scheduled visits?
+                </Text>
+                <TouchableOpacity
+                  accessibilityLabel="How Extra Care works"
+                  onPress={() => setHowItWorksOpen(true)}
+                  style={{
+                    width: 30,
+                    height: 30,
+                    borderRadius: 15,
+                    backgroundColor: "#EDE7FF",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Info size={17} color="#5B33D6" />
+                </TouchableOpacity>
+              </View>
               <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
                 {[
-                  { n: "1", label: "Send your request" },
-                  { n: "2", label: "We send you the price" },
-                  { n: "3", label: "You agree, care starts" },
+                  { n: "1", label: "Pick staff & shift" },
+                  { n: "2", label: "See live total" },
+                  { n: "3", label: "Pay & confirm" },
                 ].map((step) => (
                   <View key={step.n} style={{ flex: 1, alignItems: "center", gap: 6 }}>
                     <View
@@ -875,13 +1035,6 @@ export default function PatientExtraCareScreen({
                       available: availability ? availability.non_nursing_available : true,
                       hasDiff: true,
                     },
-                    {
-                      key: "not_sure" as const,
-                      title: "Not sure — ask VivoQuest",
-                      subtitle: "Send your request and our team will advise & quote",
-                      available: true,
-                      hasDiff: false,
-                    },
                   ] as const
                 ).map((opt) => {
                   const active = staffType === opt.key;
@@ -956,7 +1109,6 @@ export default function PatientExtraCareScreen({
                     staffType === "non_nursing" ? opt.key !== "CHECKUP_VISIT" : true
                   ).map((opt) => {
                     const active = careType === opt.key;
-                    const isOther = opt.key === "OTHER";
                     const IconComp = opt.Icon;
                     return (
                       <TouchableOpacity
@@ -964,8 +1116,8 @@ export default function PatientExtraCareScreen({
                         accessibilityLabel={opt.label}
                         onPress={() => setCareType(opt.key)}
                         style={{
-                          width: isOther ? "100%" : "48%",
-                          minHeight: 54,
+                          width: "48%",
+                          minHeight: 62,
                           borderRadius: 14,
                           borderWidth: active ? 1.8 : 1,
                           borderColor: active ? "#5B33D6" : "#E5E7EB",
@@ -998,38 +1150,129 @@ export default function PatientExtraCareScreen({
                 </View>
               </View>
 
-              {/* 2. Start date */}
+              {/* 2. For how long? (picked BEFORE Start date & time so time window matches shift) */}
+              <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 14 }}>
+                <Text style={{ fontSize: 15, fontWeight: "700", color: "#1E1540" }}>
+                  For how long? <Text style={{ color: "#B3261E" }}>*</Text>
+                </Text>
+
+                <View style={{ flexDirection: "row", backgroundColor: "#EDE7FF", borderRadius: 12, padding: 4 }}>
+                  {(
+                    [
+                      { unit: "hours", label: "Hours" },
+                      { unit: "days", label: "Full Day" },
+                      { unit: "24h", label: "24-Hour" },
+                      { unit: "night", label: "Night" },
+                    ] as const
+                  ).map((opt) => {
+                    const active = durationUnit === opt.unit;
+                    return (
+                      <TouchableOpacity
+                        key={opt.unit}
+                        onPress={() => {
+                          setDurationUnit(opt.unit);
+                          setDurationValue((v) => Math.max(1, v));
+                          if (opt.unit === "night") {
+                            if (!isStartTimeValidForShift("night", startTime).valid) {
+                              setStartTime("08:00 PM");
+                            }
+                          } else if (!isStartTimeValidForShift(opt.unit, startTime).valid) {
+                            setStartTime("09:00 AM");
+                          }
+                        }}
+                        style={{
+                          flex: 1,
+                          paddingVertical: 9,
+                          borderRadius: 9,
+                          backgroundColor: active ? "#FFFFFF" : "transparent",
+                          alignItems: "center",
+                        }}
+                      >
+                        <Text style={{ fontSize: 13, fontWeight: "700", color: active ? "#3F1FA8" : "#5B5478" }}>
+                          {opt.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 20 }}>
+                  <TouchableOpacity
+                    accessibilityLabel="Decrease duration"
+                    onPress={() => setDurationValue((v) => Math.max(1, v - 1))}
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: 12,
+                      backgroundColor: "#EDE7FF",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Text style={{ fontSize: 22, fontWeight: "700", color: "#3F1FA8" }}>−</Text>
+                  </TouchableOpacity>
+
+                  <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6, minWidth: 90, justifyContent: "center" }}>
+                    <Text style={{ fontSize: 28, fontWeight: "800", color: "#3F1FA8" }}>{durationValue}</Text>
+                    <Text style={{ fontSize: 15, fontWeight: "600", color: "#5B5478" }}>
+                      {durationUnit === "hours"
+                        ? durationValue === 1
+                          ? "hour"
+                          : "hours"
+                        : durationUnit === "night"
+                          ? durationValue === 1
+                            ? "night"
+                            : "nights"
+                          : durationUnit === "24h"
+                            ? durationValue === 1
+                              ? "day (24h)"
+                              : "days (24h)"
+                            : durationValue === 1
+                              ? "full day (8 hrs)"
+                              : "full days (8 hrs each)"}
+                    </Text>
+                  </View>
+
+                  <TouchableOpacity
+                    accessibilityLabel="Increase duration"
+                    onPress={() => setDurationValue((v) => Math.min(30, v + 1))}
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: 12,
+                      backgroundColor: "#EDE7FF",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Text style={{ fontSize: 22, fontWeight: "700", color: "#3F1FA8" }}>+</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* 3. Start date & time */}
               <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 12 }}>
                 <Text style={{ fontSize: 15, fontWeight: "700", color: "#1E1540" }}>
                   Start date <Text style={{ color: "#B3261E" }}>*</Text>
                 </Text>
                 <View style={{ flexDirection: "row", gap: 8 }}>
-                  {[
-                    { label: "Tomorrow", iso: tomorrowIso },
-                    { label: "In 3 days", iso: in3DaysIso },
-                  ].map((dopt) => {
-                    const active = startDate === dopt.iso;
-                    return (
-                      <TouchableOpacity
-                        key={dopt.label}
-                        onPress={() => setStartDate(dopt.iso)}
-                        style={{
-                          flex: 1,
-                          minHeight: 42,
-                          borderRadius: 999,
-                          borderWidth: 1,
-                          borderColor: active ? "#5B33D6" : "#E5E7EB",
-                          backgroundColor: active ? "#5B33D6" : "#FFFFFF",
-                          alignItems: "center",
-                          justifyContent: "center",
-                        }}
-                      >
-                        <Text style={{ fontSize: 13.5, fontWeight: "700", color: active ? "#FFFFFF" : "#1E1540" }}>
-                          {dopt.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
+                  <TouchableOpacity
+                    onPress={() => setStartDate(tomorrowIso)}
+                    style={{
+                      flex: 1,
+                      minHeight: 42,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor: startDate === tomorrowIso ? "#5B33D6" : "#E5E7EB",
+                      backgroundColor: startDate === tomorrowIso ? "#5B33D6" : "#FFFFFF",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Text style={{ fontSize: 13.5, fontWeight: "700", color: startDate === tomorrowIso ? "#FFFFFF" : "#1E1540" }}>
+                      Tomorrow
+                    </Text>
+                  </TouchableOpacity>
                   <TouchableOpacity
                     onPress={() => setPickerVisible(true)}
                     style={{
@@ -1037,8 +1280,8 @@ export default function PatientExtraCareScreen({
                       minHeight: 42,
                       borderRadius: 999,
                       borderWidth: 1,
-                      borderColor: startDate !== tomorrowIso && startDate !== in3DaysIso ? "#5B33D6" : "#E5E7EB",
-                      backgroundColor: startDate !== tomorrowIso && startDate !== in3DaysIso ? "#5B33D6" : "#FFFFFF",
+                      borderColor: startDate !== tomorrowIso ? "#5B33D6" : "#E5E7EB",
+                      backgroundColor: startDate !== tomorrowIso ? "#5B33D6" : "#FFFFFF",
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "center",
@@ -1047,13 +1290,13 @@ export default function PatientExtraCareScreen({
                   >
                     <Calendar
                       size={15}
-                      color={startDate !== tomorrowIso && startDate !== in3DaysIso ? "#FFFFFF" : "#1E1540"}
+                      color={startDate !== tomorrowIso ? "#FFFFFF" : "#1E1540"}
                     />
                     <Text
                       style={{
                         fontSize: 13.5,
                         fontWeight: "700",
-                        color: startDate !== tomorrowIso && startDate !== in3DaysIso ? "#FFFFFF" : "#1E1540",
+                        color: startDate !== tomorrowIso ? "#FFFFFF" : "#1E1540",
                       }}
                     >
                       Pick a date
@@ -1074,38 +1317,51 @@ export default function PatientExtraCareScreen({
                 <Text style={{ fontSize: 14, fontWeight: "700", color: "#1E1540", marginTop: 4 }}>
                   Start time <Text style={{ color: "#B3261E" }}>*</Text>
                 </Text>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                  {START_TIME_OPTIONS.map((tOpt) => {
-                    const allowed = isTimeAtLeast24HoursAhead(startDate, tOpt);
-                    const active = startTime === tOpt;
-                    return (
-                      <TouchableOpacity
-                        key={tOpt}
-                        disabled={!allowed}
-                        onPress={() => setStartTime(tOpt)}
-                        style={{
-                          paddingHorizontal: 12,
-                          paddingVertical: 8,
-                          borderRadius: 999,
-                          borderWidth: 1,
-                          borderColor: active ? "#5B33D6" : "#E5E7EB",
-                          backgroundColor: active ? "#EDE7FF" : "#FFFFFF",
-                          opacity: allowed ? 1 : 0.35,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 12.5,
-                            fontWeight: active ? "700" : "600",
-                            color: active ? "#3F1FA8" : "#1E1540",
-                          }}
-                        >
-                          {tOpt}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
+                <Text style={{ fontSize: 12, color: "#5B5478" }}>
+                  {durationUnit === "night"
+                    ? "Night shift window: 06:00 PM – 06:00 AM"
+                    : durationUnit === "24h"
+                      ? "24-Hour care: any start time"
+                      : "Daytime window: 09:00 AM – 08:00 PM"}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    const m = startTime.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+                    if (m) {
+                      const h = Number(m[1]);
+                      const mn = m[2];
+                      setClockHour(h);
+                      setClockMinute(mn);
+                      setClockAmPm(m[3].toUpperCase() === "PM" ? "PM" : "AM");
+                      setTimeout(() => {
+                        hourScrollRef.current?.scrollTo({ y: Math.max(0, h - 1) * 44, animated: false });
+                        const mIdx = Math.floor(Number(mn) / 5);
+                        minScrollRef.current?.scrollTo({ y: Math.max(0, mIdx) * 44, animated: false });
+                      }, 60);
+                    }
+                    setClockModalVisible(true);
+                  }}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    borderRadius: 14,
+                    borderWidth: 1.5,
+                    borderColor: "#5B33D6",
+                    backgroundColor: "#F5F2FC",
+                    paddingHorizontal: 14,
+                    paddingVertical: 12,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                    <Clock size={20} color="#5B33D6" />
+                    <View>
+                      <Text style={{ fontSize: 15, fontWeight: "800", color: "#1E1540" }}>{startTime}</Text>
+                      <Text style={{ fontSize: 11.5, color: "#5B5478" }}>Tap clock to choose start time</Text>
+                    </View>
+                  </View>
+                  <Text style={{ fontSize: 13, fontWeight: "700", color: "#5B33D6" }}>Change</Text>
+                </TouchableOpacity>
               </View>
 
               {/* Gender Preference (hidden for Checkup visit) */}
@@ -1148,123 +1404,6 @@ export default function PatientExtraCareScreen({
                 </View>
               ) : null}
 
-              {/* 3. Duration */}
-              <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 14 }}>
-                <Text style={{ fontSize: 15, fontWeight: "700", color: "#1E1540" }}>
-                  For how long? <Text style={{ color: "#B3261E" }}>*</Text>
-                </Text>
-
-                <View style={{ flexDirection: "row", backgroundColor: "#EDE7FF", borderRadius: 12, padding: 4 }}>
-                  {(
-                    [
-                      { unit: "hours", label: "Hours" },
-                      { unit: "days", label: "Full Day" },
-                      { unit: "24h", label: "24-Hour" },
-                      { unit: "night", label: "Night" },
-                    ] as const
-                  ).map((opt) => {
-                    const active = durationUnit === opt.unit;
-                    return (
-                      <TouchableOpacity
-                        key={opt.unit}
-                        onPress={() => {
-                          setDurationUnit(opt.unit);
-                          setDurationValue((v) => Math.max(1, v));
-                        }}
-                        style={{
-                          flex: 1,
-                          paddingVertical: 9,
-                          borderRadius: 9,
-                          backgroundColor: active ? "#FFFFFF" : "transparent",
-                          alignItems: "center",
-                        }}
-                      >
-                        <Text style={{ fontSize: 13, fontWeight: "700", color: active ? "#3F1FA8" : "#5B5478" }}>
-                          {opt.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 20 }}>
-                  <TouchableOpacity
-                    accessibilityLabel="Decrease duration"
-                    onPress={() => setDurationValue((v) => Math.max(1, v - 1))}
-                    style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 12,
-                      backgroundColor: "#EDE7FF",
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Text style={{ fontSize: 22, fontWeight: "700", color: "#3F1FA8" }}>−</Text>
-                  </TouchableOpacity>
-
-                  <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6, minWidth: 90, justifyContent: "center" }}>
-                    <Text style={{ fontSize: 28, fontWeight: "800", color: "#3F1FA8" }}>{durationValue}</Text>
-                    <Text style={{ fontSize: 15, fontWeight: "600", color: "#5B5478" }}>
-                      {durationUnit === "hours"
-                        ? durationValue === 1
-                          ? "hour"
-                          : "hours"
-                        : durationValue === 1
-                          ? "day"
-                          : "days"}
-                    </Text>
-                  </View>
-
-                  <TouchableOpacity
-                    accessibilityLabel="Increase duration"
-                    onPress={() => setDurationValue((v) => Math.min(30, v + 1))}
-                    style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 12,
-                      backgroundColor: "#EDE7FF",
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Text style={{ fontSize: 22, fontWeight: "700", color: "#3F1FA8" }}>+</Text>
-                  </TouchableOpacity>
-                </View>
-
-                {durationUnit === "days" ? (
-                  <View style={{ gap: 8 }}>
-                    <Text style={{ fontSize: 13.5, fontWeight: "700", color: "#1E1540" }}>
-                      Hours per day <Text style={{ color: "#B3261E" }}>*</Text>
-                    </Text>
-                    <View style={{ flexDirection: "row", gap: 8 }}>
-                      {HOURS_PER_DAY_OPTIONS.map((h) => {
-                        const active = hoursPerDay === h;
-                        return (
-                          <TouchableOpacity
-                            key={h}
-                            onPress={() => setHoursPerDay(h)}
-                            style={{
-                              flex: 1,
-                              paddingVertical: 9,
-                              borderRadius: 10,
-                              borderWidth: 1,
-                              borderColor: active ? "#5B33D6" : "#E5E7EB",
-                              backgroundColor: active ? "#5B33D6" : "#FFFFFF",
-                              alignItems: "center",
-                            }}
-                          >
-                            <Text style={{ fontSize: 13.5, fontWeight: "700", color: active ? "#FFFFFF" : "#1E1540" }}>
-                              {h} hrs
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  </View>
-                ) : null}
-              </View>
-
               {/* 4. What help is needed */}
               <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 12 }}>
                 <Text style={{ fontSize: 15, fontWeight: "700", color: "#1E1540" }}>
@@ -1272,6 +1411,7 @@ export default function PatientExtraCareScreen({
                 </Text>
 
                 <TextInput
+                  ref={noteInputRef}
                   accessibilityLabel="What help is needed"
                   value={note}
                   onChangeText={(txt) => {
@@ -1300,7 +1440,14 @@ export default function PatientExtraCareScreen({
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
                   <TouchableOpacity
                     accessibilityLabel="Speak instead of typing"
-                    onPress={listening ? stopListening : startListening}
+                    onPress={() => {
+                      if (listening) {
+                        stopListening();
+                      } else {
+                        noteInputRef.current?.focus();
+                        startListening();
+                      }
+                    }}
                     disabled={processing}
                     style={{
                       width: 50,
@@ -1397,6 +1544,11 @@ export default function PatientExtraCareScreen({
                         </View>
                       ))}
                     </View>
+                    {rc.note ? (
+                      <Text style={{ fontSize: 12, fontWeight: "600", color: "#5B5478", marginTop: 2 }}>
+                        Note: {rc.note}
+                      </Text>
+                    ) : null}
                   </View>
                 );
               })() : null}
@@ -1485,6 +1637,95 @@ export default function PatientExtraCareScreen({
                   )}
                 </View>
               ) : null}
+
+              <View style={{ backgroundColor: "#FFFFFF", borderRadius: 20, padding: 16, gap: 10 }}>
+                <Text style={{ fontSize: 14, fontWeight: "800", color: "#1E1540" }}>
+                  Patient Contact &amp; Location (Required)
+                </Text>
+                <Text style={{ fontSize: 12, color: "#5B5478", lineHeight: 17 }}>
+                  Admin and your assigned provider need your exact phone, email, and address before confirming.
+                </Text>
+                <View style={{ gap: 8 }}>
+                  <Text style={{ fontSize: 12, fontWeight: "700", color: "#344054" }}>Full Name *</Text>
+                  <TextInput
+                    value={contactName}
+                    onChangeText={setContactName}
+                    placeholder="Patient full name"
+                    placeholderTextColor="#98A2B3"
+                    style={{
+                      borderWidth: 1,
+                      borderColor: contactName.trim().length >= 2 ? "#D0D5DD" : "#FDA29B",
+                      borderRadius: 12,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      fontSize: 14,
+                      color: "#101828",
+                      backgroundColor: "#F9FAFB",
+                    }}
+                  />
+                  <Text style={{ fontSize: 12, fontWeight: "700", color: "#344054" }}>Phone Number *</Text>
+                  <TextInput
+                    value={contactPhone}
+                    onChangeText={setContactPhone}
+                    keyboardType="phone-pad"
+                    placeholder="10-digit mobile number (e.g. +919820001122)"
+                    placeholderTextColor="#98A2B3"
+                    style={{
+                      borderWidth: 1,
+                      borderColor: contactPhone.replace(/\D/g, "").length >= 10 ? "#D0D5DD" : "#FDA29B",
+                      borderRadius: 12,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      fontSize: 14,
+                      color: "#101828",
+                      backgroundColor: "#F9FAFB",
+                    }}
+                  />
+                  <Text style={{ fontSize: 12, fontWeight: "700", color: "#344054" }}>Email Address *</Text>
+                  <TextInput
+                    value={contactEmail}
+                    onChangeText={setContactEmail}
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    placeholder="you@example.com"
+                    placeholderTextColor="#98A2B3"
+                    style={{
+                      borderWidth: 1,
+                      borderColor: contactEmail.trim().includes("@") ? "#D0D5DD" : "#FDA29B",
+                      borderRadius: 12,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      fontSize: 14,
+                      color: "#101828",
+                      backgroundColor: "#F9FAFB",
+                    }}
+                  />
+                  <Text style={{ fontSize: 12, fontWeight: "700", color: "#344054" }}>Full Address / Location *</Text>
+                  <TextInput
+                    value={contactAddress}
+                    onChangeText={setContactAddress}
+                    multiline
+                    placeholder="Flat/House no, Building, Area, City, Pincode"
+                    placeholderTextColor="#98A2B3"
+                    style={{
+                      borderWidth: 1,
+                      borderColor: contactAddress.trim().length >= 4 ? "#D0D5DD" : "#FDA29B",
+                      borderRadius: 12,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      fontSize: 14,
+                      color: "#101828",
+                      backgroundColor: "#F9FAFB",
+                      minHeight: 56,
+                    }}
+                  />
+                </View>
+                {!isContactValid ? (
+                  <Text style={{ fontSize: 12, fontWeight: "600", color: "#B42318" }}>
+                    All 4 contact &amp; location fields are required to send a request.
+                  </Text>
+                ) : null}
+              </View>
 
               <TouchableOpacity
                 accessibilityLabel="Send request"
@@ -1653,7 +1894,7 @@ export default function PatientExtraCareScreen({
                               }}
                             >
                               <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>
-                                Pay now with UPI
+                                Pay now (UPI / QR / Card)
                               </Text>
                             </TouchableOpacity>
                           ) : null}
@@ -1831,24 +2072,67 @@ export default function PatientExtraCareScreen({
                         </View>
                       ) : null}
 
-                      {/* Cancel button while open */}
-                      {canAct && (r.status === "sent" || r.status === "admin_reviewing" || r.status === "REQUESTED") ? (
-                        <TouchableOpacity
-                          disabled={busyId === r.id}
-                          onPress={() => handleCancel(r.id)}
-                          style={{
-                            alignSelf: "flex-start",
-                            paddingHorizontal: 12,
-                            paddingVertical: 7,
-                            borderRadius: 10,
-                            borderWidth: 1,
-                            borderColor: "#E5E7EB",
-                          }}
-                        >
-                          <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#5B5478" }}>
-                            {busyId === r.id ? "Cancelling..." : "Cancel request"}
-                          </Text>
-                        </TouchableOpacity>
+                      {/* Patient & Family Actions: Edit / Cancel (with refund policy) / Delete */}
+                      {canAct ? (
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 2 }}>
+                          {(r.status === "sent" || r.status === "awaiting_payment" || r.status === "admin_reviewing") ? (
+                            <TouchableOpacity
+                              disabled={busyId === r.id}
+                              onPress={() => {
+                                setEditReqItem(r);
+                                setEditReqNote(r.note || "");
+                                setEditReqDuration(r.duration_value || 1);
+                              }}
+                              style={{
+                                paddingHorizontal: 12,
+                                paddingVertical: 7,
+                                borderRadius: 10,
+                                borderWidth: 1,
+                                borderColor: "#DDD6FE",
+                                backgroundColor: "#F5F2FC",
+                              }}
+                            >
+                              <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#4520B8" }}>Edit</Text>
+                            </TouchableOpacity>
+                          ) : null}
+
+                          {!["cancelled", "refunded", "completed", "in_progress"].includes(r.status) ? (
+                            <TouchableOpacity
+                              disabled={busyId === r.id}
+                              onPress={() => confirmCancelWithPolicy(r)}
+                              style={{
+                                paddingHorizontal: 12,
+                                paddingVertical: 7,
+                                borderRadius: 10,
+                                borderWidth: 1,
+                                borderColor: "#FDE68A",
+                                backgroundColor: "#FFFBEB",
+                              }}
+                            >
+                              <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#92400E" }}>
+                                {busyId === r.id ? "Cancelling..." : "Cancel"}
+                              </Text>
+                            </TouchableOpacity>
+                          ) : null}
+
+                          {(r.payment_status !== "paid" &&
+                            ["sent", "awaiting_payment", "cancelled", "expired", "admin_declined", "patient_declined"].includes(r.status)) ? (
+                            <TouchableOpacity
+                              disabled={busyId === r.id}
+                              onPress={() => confirmDeleteRequest(r)}
+                              style={{
+                                paddingHorizontal: 12,
+                                paddingVertical: 7,
+                                borderRadius: 10,
+                                borderWidth: 1,
+                                borderColor: "#FECACA",
+                                backgroundColor: "#FEF2F2",
+                              }}
+                            >
+                              <Text style={{ fontSize: 12.5, fontWeight: "700", color: "#B91C1C" }}>Delete</Text>
+                            </TouchableOpacity>
+                          ) : null}
+                        </View>
                       ) : null}
                     </View>
                   );
@@ -1858,6 +2142,326 @@ export default function PatientExtraCareScreen({
           )}
         </View>
       </ScrollView>
+
+      {/* Edit Request Modal */}
+      <Modal visible={!!editReqItem} transparent animationType="fade" onRequestClose={() => setEditReqItem(null)}>
+        <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "center", padding: 20 }}>
+          <View style={{ backgroundColor: "#FFFFFF", borderRadius: 22, padding: 18, gap: 14 }}>
+            <Text style={{ fontSize: 17, fontWeight: "800", color: "#1E1540" }}>
+              Edit Request #{editReqItem?.id}
+            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Text style={{ fontSize: 14, fontWeight: "700", color: "#1E1540" }}>Duration</Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                <TouchableOpacity
+                  onPress={() => setEditReqDuration((v) => Math.max(1, v - 1))}
+                  style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: "#EDE7FF", alignItems: "center", justifyContent: "center" }}
+                >
+                  <Text style={{ fontSize: 18, fontWeight: "700", color: "#3F1FA8" }}>−</Text>
+                </TouchableOpacity>
+                <Text style={{ fontSize: 18, fontWeight: "800", color: "#3F1FA8" }}>{editReqDuration}</Text>
+                <TouchableOpacity
+                  onPress={() => setEditReqDuration((v) => Math.min(30, v + 1))}
+                  style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: "#EDE7FF", alignItems: "center", justifyContent: "center" }}
+                >
+                  <Text style={{ fontSize: 18, fontWeight: "700", color: "#3F1FA8" }}>+</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+            <TextInput
+              value={editReqNote}
+              onChangeText={setEditReqNote}
+              multiline
+              placeholder="Describe what help is needed..."
+              style={{
+                minHeight: 90,
+                borderWidth: 1,
+                borderColor: "#DDD6FE",
+                borderRadius: 12,
+                padding: 10,
+                fontSize: 14,
+                color: "#1E1540",
+                textAlignVertical: "top",
+                backgroundColor: "#FAF9FE",
+              }}
+            />
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              <TouchableOpacity
+                onPress={() => setEditReqItem(null)}
+                style={{ flex: 1, minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: "#E5E7EB", alignItems: "center", justifyContent: "center" }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: "700", color: "#1E1540" }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={editReqBusy}
+                onPress={handleSaveEditRequest}
+                style={{ flex: 1, minHeight: 44, borderRadius: 12, backgroundColor: "#5B33D6", alignItems: "center", justifyContent: "center" }}
+              >
+                {editReqBusy ? (
+                  <ActivityIndicator color="#FFFFFF" size="small" />
+                ) : (
+                  <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>Save Changes</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* How Extra Care Works Modal */}
+      <Modal visible={howItWorksOpen} transparent animationType="fade" onRequestClose={() => setHowItWorksOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "center", padding: 20 }}>
+          <View style={{ backgroundColor: "#FFFFFF", borderRadius: 22, padding: 18, gap: 12 }}>
+            <Text style={{ fontSize: 17, fontWeight: "800", color: "#1E1540" }}>How Extra Care Works</Text>
+            <View style={{ gap: 8 }}>
+              <Text style={{ fontSize: 13.5, color: "#3B3355", lineHeight: 19 }}>
+                <Text style={{ fontWeight: "800", color: "#5B33D6" }}>1. Choose Staff &amp; Shift: </Text>
+                Select Nursing, Non-nursing, or Not sure, pick your start date &amp; time, and choose Hours, Full Day (8 hrs), 24-Hour, or Night.
+              </Text>
+              <Text style={{ fontSize: 13.5, color: "#3B3355", lineHeight: 19 }}>
+                <Text style={{ fontWeight: "800", color: "#5B33D6" }}>2. See Live Total &amp; Pay: </Text>
+                See the exact fee from our 4-tier rate card and pay securely via Razorpay (UPI, QR, or Card).
+              </Text>
+              <Text style={{ fontSize: 13.5, color: "#3B3355", lineHeight: 19 }}>
+                <Text style={{ fontWeight: "800", color: "#5B33D6" }}>3. Assigned Within 24 Hours: </Text>
+                Once paid, our team assigns a verified staff member in your area within 24 hours. You can see their details, chat, and view the visit report after completion.
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => setHowItWorksOpen(false)}
+              style={{
+                minHeight: 44,
+                borderRadius: 12,
+                backgroundColor: "#5B33D6",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Text style={{ fontSize: 14, fontWeight: "700", color: "#FFFFFF" }}>Got it</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* New Alarm Style Time Picker Modal */}
+      <Modal visible={clockModalVisible} transparent animationType="fade" onRequestClose={() => setClockModalVisible(false)}>
+        <View style={{ flex: 1, backgroundColor: "rgba(18, 12, 42, 0.55)", justifyContent: "center", padding: 20 }}>
+          <View style={{ backgroundColor: "#FFFFFF", borderRadius: 28, padding: 20, gap: 16, borderWidth: 1, borderColor: "#E8E3F7" }}>
+            {(() => {
+              const candidate = `${String(clockHour).padStart(2, "0")}:${clockMinute} ${clockAmPm}`;
+              const allowed24 = isTimeAtLeast24HoursAhead(startDate, candidate);
+              const shiftCheck = isStartTimeValidForShift(durationUnit, candidate);
+              const allowed = allowed24 && shiftCheck.valid;
+              const hours = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+              const mins = Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, "0"));
+              return (
+                <>
+                  {/* Top Bar: X | New alarm | ✓ */}
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                    <TouchableOpacity
+                      accessibilityLabel="Close time picker"
+                      onPress={() => setClockModalVisible(false)}
+                      style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: "#F5F2FC", alignItems: "center", justifyContent: "center" }}
+                    >
+                      <X size={20} color="#1E1540" />
+                    </TouchableOpacity>
+                    <Text style={{ fontSize: 17, fontWeight: "800", color: "#1E1540" }}>Select Start Time</Text>
+                    <TouchableOpacity
+                      accessibilityLabel="Confirm time"
+                      disabled={!allowed}
+                      onPress={() => {
+                        setStartTime(candidate);
+                        setClockModalVisible(false);
+                      }}
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 20,
+                        backgroundColor: allowed ? "#5B33D6" : "#E5E7EB",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Check size={20} color={allowed ? "#FFFFFF" : "#9CA3AF"} />
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Column Labels */}
+                  <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 12 }}>
+                    <Text style={{ flex: 1, textAlign: "center", fontSize: 11, fontWeight: "800", color: "#5B5478", letterSpacing: 0.6 }}>
+                      HOUR
+                    </Text>
+                    <Text style={{ width: 16 }} />
+                    <Text style={{ flex: 1, textAlign: "center", fontSize: 11, fontWeight: "800", color: "#5B5478", letterSpacing: 0.6 }}>
+                      MINUTE
+                    </Text>
+                    <Text style={{ flex: 0.9, textAlign: "center", fontSize: 11, fontWeight: "800", color: "#5B5478", letterSpacing: 0.6 }}>
+                      AM / PM
+                    </Text>
+                  </View>
+
+                  {/* 3-Column Scrollable Wheel */}
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      height: 176,
+                      backgroundColor: "#FAF9FE",
+                      borderRadius: 22,
+                      borderWidth: 1,
+                      borderColor: "#E8E3F7",
+                      paddingHorizontal: 12,
+                    }}
+                  >
+                    {/* HOUR : MINUTE Wheels with Center Highlight Band */}
+                    <View
+                      style={{
+                        flex: 2,
+                        height: 176,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        position: "relative",
+                      }}
+                    >
+                      <View
+                        pointerEvents="none"
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          right: 0,
+                          top: 66,
+                          height: 44,
+                          borderRadius: 14,
+                          backgroundColor: "#EDE7FF",
+                          borderWidth: 1,
+                          borderColor: "#D8CEFB",
+                        }}
+                      />
+
+                      {/* Hour Wheel */}
+                      <ScrollView
+                        ref={hourScrollRef}
+                        style={{ flex: 1, height: 176 }}
+                        showsVerticalScrollIndicator={false}
+                        snapToInterval={44}
+                        decelerationRate="fast"
+                        contentContainerStyle={{ paddingVertical: 66 }}
+                      >
+                        {hours.map((hr, idx) => {
+                          const active = clockHour === hr;
+                          return (
+                            <TouchableOpacity
+                              key={hr}
+                              onPress={() => {
+                                setClockHour(hr);
+                                hourScrollRef.current?.scrollTo({ y: idx * 44, animated: true });
+                              }}
+                              style={{ height: 44, alignItems: "center", justifyContent: "center" }}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: active ? 26 : 18,
+                                  fontWeight: active ? "800" : "600",
+                                  color: active ? "#3F1FA8" : "#9CA3AF",
+                                }}
+                              >
+                                {String(hr).padStart(2, "0")}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </ScrollView>
+
+                      <Text style={{ fontSize: 26, fontWeight: "800", color: "#3F1FA8", width: 16, textAlign: "center" }}>:</Text>
+
+                      {/* Minute Wheel */}
+                      <ScrollView
+                        ref={minScrollRef}
+                        style={{ flex: 1, height: 176 }}
+                        showsVerticalScrollIndicator={false}
+                        snapToInterval={44}
+                        decelerationRate="fast"
+                        contentContainerStyle={{ paddingVertical: 66 }}
+                      >
+                        {mins.map((mn, idx) => {
+                          const active = clockMinute === mn;
+                          return (
+                            <TouchableOpacity
+                              key={mn}
+                              onPress={() => {
+                                setClockMinute(mn);
+                                minScrollRef.current?.scrollTo({ y: idx * 44, animated: true });
+                              }}
+                              style={{ height: 44, alignItems: "center", justifyContent: "center" }}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: active ? 26 : 18,
+                                  fontWeight: active ? "800" : "600",
+                                  color: active ? "#3F1FA8" : "#9CA3AF",
+                                }}
+                              >
+                                {mn}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </ScrollView>
+                    </View>
+
+                    {/* AM / PM Column (cleanly separated from highlight band) */}
+                    <View style={{ flex: 0.9, height: 176, justifyContent: "center", gap: 10, paddingLeft: 10 }}>
+                      {(["AM", "PM"] as const).map((ap) => {
+                        const active = clockAmPm === ap;
+                        return (
+                          <TouchableOpacity
+                            key={ap}
+                            onPress={() => setClockAmPm(ap)}
+                            style={{
+                              height: 44,
+                              borderRadius: 12,
+                              alignItems: "center",
+                              justifyContent: "center",
+                              borderWidth: 1,
+                              borderColor: active ? "#5B33D6" : "#E8E3F7",
+                              backgroundColor: active ? "#5B33D6" : "#FFFFFF",
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 16,
+                                fontWeight: "800",
+                                color: active ? "#FFFFFF" : "#5B5478",
+                              }}
+                            >
+                              {ap}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  {!shiftCheck.valid ? (
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: "#B3261E", textAlign: "center" }}>
+                      {shiftCheck.hint}
+                    </Text>
+                  ) : !allowed24 ? (
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: "#B3261E", textAlign: "center" }}>
+                      {candidate} is less than 24 hours from now. Pick a later time or date.
+                    </Text>
+                  ) : (
+                    <Text style={{ fontSize: 12.5, fontWeight: "600", color: "#5B5478", textAlign: "center" }}>
+                      Tap any hour/minute or scroll, then tap ✓ ({candidate})
+                    </Text>
+                  )}
+                </>
+              );
+            })()}
+          </View>
+        </View>
+      </Modal>
 
       {/* Date Picker Modal */}
       <Modal visible={pickerVisible} transparent animationType="fade" onRequestClose={() => setPickerVisible(false)}>
@@ -2062,7 +2666,7 @@ export default function PatientExtraCareScreen({
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                             <ShieldCheck size={20} color="#14693A" />
                             <Text style={{ fontSize: 15, fontWeight: "800", color: "#14693A", flex: 1 }}>
-                              {copy.paidFinding}
+                              Request sent &amp; payment done! Staff will be assigned within 24 hours.
                             </Text>
                           </View>
                           <Text style={{ fontSize: 12.5, color: "#14693A" }}>

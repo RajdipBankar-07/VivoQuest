@@ -118,6 +118,24 @@ def test_extra_care_v2_rbac_pricing_matching_privacy_and_transitions():
         )
         assert bad_dur.status_code == 422
 
+        # Missing compulsory contact/location fields -> 422
+        missing_contact_res = client.post(
+            "/patient/care-requests",
+            json={
+                "care_type": "FEW_HOURS",
+                "staff_type": "non_nursing",
+                "gender_preference": "male",
+                "start_date": tomorrow_ist,
+                "start_time": "10:00 AM",
+                "duration_value": 2,
+                "duration_unit": "hours",
+                "note": "Need help with mobility and meals at home.",
+                "terms_accepted": True,
+            },
+            headers=other_pat_h,
+        )
+        assert missing_contact_res.status_code == 422, missing_contact_res.text
+
         # Client sends bogus price_total=1 -> server ignores and calculates from rate card (4 hrs * ₹100 = ₹400 = 40000 paise)
         create_res = client.post(
             "/patient/care-requests",
@@ -140,6 +158,9 @@ def test_extra_care_v2_rbac_pricing_matching_privacy_and_transitions():
         cr_id = cr_data["id"]
         assert cr_data["price_total_paise"] == 40000
         assert cr_data["stage"] == "awaiting_payment"
+        assert cr_data["patient_phone"] == "9876543210"
+        assert "@" in cr_data["patient_email"]
+        assert "Bandra West, Mumbai" in cr_data["patient_address"]
 
         # Patient isolation: other patient cannot see Asha's request
         other_list = client.get("/patient/care-requests", headers=other_pat_h)

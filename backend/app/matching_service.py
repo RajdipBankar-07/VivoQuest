@@ -164,7 +164,10 @@ def notify_patient_and_family_safe(
         target_user_ids.append(pat.patient_user_id)
     fam_rows = (
         db.query(FamilyConsent.family_user_id)
-        .filter(FamilyConsent.patient_id == patient_id)
+        .filter(
+            FamilyConsent.patient_id == patient_id,
+            FamilyConsent.is_active.is_(True),
+        )
         .all()
     )
     for (fid,) in fam_rows:

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -236,6 +236,24 @@ export interface AppShellProps {
 
 type SidebarBadges = Record<string, number>;
 
+interface AdminNotifItem {
+  id: number;
+  text: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+function resolveAdminNotifHref(text: string): string {
+  const t = (text || "").toLowerCase();
+  if (t.includes("care case") || t.includes("discharge")) return "/admin/care-cases";
+  if (t.includes("extra care") || t.includes("red alert")) return "/admin/care-requests";
+  if (t.includes("payment") || t.includes("paid") || t.includes("refund")) return "/admin/payments";
+  if (t.includes("cover")) return "/admin/covers";
+  if (t.includes("concern")) return "/admin/concerns";
+  if (t.includes("support")) return "/admin/support-requests";
+  return "/admin";
+}
+
 export default function AppShell({
   title,
   userName = "VivoQuest User",
@@ -254,6 +272,7 @@ export default function AppShell({
   const [navSearch, setNavSearch] = useState("");
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [notifMenuOpen, setNotifMenuOpen] = useState(false);
+  const [recentNotifs, setRecentNotifs] = useState<AdminNotifItem[]>([]);
   const [autoRefreshBadges, setAutoRefreshBadges] = useState(true);
   const [showActionBadges, setShowActionBadges] = useState(true);
   const headerRef = useRef<HTMLElement | null>(null);
@@ -317,68 +336,63 @@ export default function AppShell({
     };
   }, []);
 
+  const refreshAdminLiveNotifications = useCallback(() => {
+    if (role.toLowerCase() !== "admin") return;
+    const sess = getAdminSession();
+    if (!sess) return;
+    fetch(`${API_URL}/admin/sidebar-badges?fresh=1`, {
+      headers: { Authorization: `Bearer ${sess.token}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && typeof data === "object") {
+          setBadges(data);
+          try {
+            sessionStorage.setItem("vq_sidebar_badges_cache", JSON.stringify({ ts: Date.now(), data }));
+          } catch {}
+        }
+      })
+      .catch(() => {});
+
+    fetch(`${API_URL}/notifications`, {
+      headers: { Authorization: `Bearer ${sess.token}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((list) => {
+        if (Array.isArray(list)) {
+          setRecentNotifs(list.filter((n: AdminNotifItem) => !n.is_read));
+        }
+      })
+      .catch(() => {});
+  }, [role]);
+
   useEffect(() => {
     if (role.toLowerCase() !== "admin") return;
     const sess = getAdminSession();
     if (!sess) return;
 
     let cancelled = false;
-    try {
-      const cached = sessionStorage.getItem("vq_sidebar_badges_cache");
-      if (cached) {
-        const parsed = JSON.parse(cached) as { ts: number; data: SidebarBadges };
-        if (parsed && parsed.data) {
-          setBadges(parsed.data);
-          if (Date.now() - parsed.ts < 30_000) {
-            // Fresh cache: skip immediate network hit on every route click
-            const timer = autoRefreshBadges ? window.setInterval(() => {
-              fetch(`${API_URL}/admin/sidebar-badges`, { headers: { Authorization: `Bearer ${sess.token}` } })
-                .then((r) => (r.ok ? r.json() : null))
-                .then((data) => {
-                  if (!cancelled && data && typeof data === "object") {
-                    setBadges(data);
-                    try { sessionStorage.setItem("vq_sidebar_badges_cache", JSON.stringify({ ts: Date.now(), data })); } catch {}
-                  }
-                })
-                .catch(() => {});
-            }, 60_000) : undefined;
-            return () => {
-              cancelled = true;
-              if (timer) window.clearInterval(timer);
-            };
-          }
-        }
-      }
-    } catch {}
-
-    const fetchBadges = () => {
-      fetch(`${API_URL}/admin/sidebar-badges`, {
-        headers: { Authorization: `Bearer ${sess.token}` },
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (!cancelled && data && typeof data === "object") {
-            setBadges(data);
-            try {
-              sessionStorage.setItem("vq_sidebar_badges_cache", JSON.stringify({ ts: Date.now(), data }));
-            } catch {}
-          }
-        })
-        .catch(() => {});
+    const runRefresh = () => {
+      if (cancelled) return;
+      refreshAdminLiveNotifications();
     };
 
-    fetchBadges();
+    runRefresh();
+    const onNotifUpdated = () => runRefresh();
+    window.addEventListener("vq:notif-updated", onNotifUpdated);
     if (!autoRefreshBadges) {
       return () => {
         cancelled = true;
+        window.removeEventListener("vq:notif-updated", onNotifUpdated);
       };
     }
-    const timer = window.setInterval(fetchBadges, 60_000);
+    const timer = window.setInterval(runRefresh, 10_000);
     return () => {
       cancelled = true;
+      window.removeEventListener("vq:notif-updated", onNotifUpdated);
       window.clearInterval(timer);
     };
-  }, [role, autoRefreshBadges]);
+  }, [role, autoRefreshBadges, refreshAdminLiveNotifications]);
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -416,14 +430,11 @@ export default function AppShell({
     });
   };
 
-  const totalActionBadges = !showActionBadges
+  const bellUnreadCount = !showActionBadges
     ? 0
-    : unreadCount ||
-      (badges.support_queue || 0) +
-        (badges.extra_care_requests || 0) +
-        (badges.cover_requests || 0) +
-        (badges.patient_support || 0) +
-        (badges.concerns || 0);
+    : role.toLowerCase() === "admin"
+      ? (typeof badges.unread_notifications === "number" ? badges.unread_notifications : recentNotifs.length)
+      : unreadCount || 0;
 
   function handleNavSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -451,12 +462,34 @@ export default function AppShell({
         }
         className="vq-sidebar-scroll min-h-0 flex-1 overflow-y-auto pr-1"
       >
-        <div className="mb-6 flex items-center justify-between gap-2 px-1.5">
-          {(!collapsed || isMobile) && (
+        <div
+          className={`mb-6 flex px-1.5 ${
+            collapsed && !isMobile ? "flex-col items-center gap-2.5" : "items-center justify-between gap-2"
+          }`}
+        >
+          {(!collapsed || isMobile) ? (
             <VivoQuestLogo
               light
               subtitle={role.toLowerCase() === "admin" ? "Administrator console" : "Clinical workspace"}
             />
+          ) : (
+            <div
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-[#4520B8] shadow-xs"
+              title="VivoQuest"
+            >
+              <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.2">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M3 10.5L12 3l9 7.5v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-8.5Z"
+                />
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M12 16.2s-3.2-2-3.2-4.1a1.8 1.8 0 0 1 3.2-1.1 1.8 1.8 0 0 1 3.2 1.1c0 2.1-3.2 4.1-3.2 4.1Z"
+                />
+              </svg>
+            </div>
           )}
           {isMobile ? (
             <button
@@ -591,67 +624,57 @@ export default function AppShell({
               <Menu className="h-5 w-5" />
             </button>
 
-            <form onSubmit={handleNavSearch} className="relative hidden w-64 sm:block lg:w-80">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#667085]" />
-                <input
-                  type="search"
-                  value={navSearch}
-                  onChange={(e) => setNavSearch(e.target.value)}
-                  placeholder="Search pages"
-                  aria-label="Jump to admin page"
-                  className="w-full rounded-xl border border-[#E8E3F7] bg-[#FAF9FE] py-1.5 pl-9 pr-3 text-sm text-[#17143A] placeholder:text-[#667085] focus:border-[#4520B8] focus:bg-white focus:outline-none"
-                />
-              </div>
-              {searchMatches.length > 0 && (
-                <div className="absolute left-0 top-full z-40 mt-1.5 w-full rounded-2xl border border-[#E4DFF5] bg-white p-1.5 shadow-lg shadow-[#4520B8]/10">
-                  {searchMatches.map((m) => (
-                    <button
-                      key={m.href}
-                      type="button"
-                      onClick={() => {
-                        router.push(m.href);
-                        setNavSearch("");
-                      }}
-                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-bold text-[#17143A] hover:bg-[#F3EFFE] hover:text-[#4520B8] cursor-pointer"
+            {role.toLowerCase() === "admin" && (
+              <div className="hidden items-center gap-1.5 md:flex">
+                {[
+                  { label: "Extra Care", href: "/admin/care-requests", count: badges.extra_care_requests || 0 },
+                  { label: "Care Cases", href: "/admin/care-cases", count: badges.care_cases || 0 },
+                  { label: "Covers", href: "/admin/covers", count: badges.cover_requests || 0 },
+                  { label: "Today's Visits", href: "/admin/visits", count: 0 },
+                  { label: "Payments", href: "/admin/payments", count: 0 },
+                ].map((qa) => {
+                  const active = pathname === qa.href;
+                  return (
+                    <Link
+                      key={qa.href}
+                      href={qa.href}
+                      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                        active
+                          ? "border-[#4520B8] bg-[#4520B8] text-white shadow-xs"
+                          : "border-[#E8E3F7] bg-[#FAF9FE] text-[#17143A] hover:border-[#4520B8]/40 hover:bg-[#F3EFFE] hover:text-[#4520B8]"
+                      }`}
                     >
-                      <span className="text-[#4520B8]">{m.icon}</span>
-                      <span className="flex-1 truncate">{m.label}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </form>
-
-            <span className="hidden rounded-full border border-[#ABEFC6] bg-[#ECFDF3] px-3 py-1 text-xs font-bold text-[#18845B] md:inline-flex">
-              {SITE_CONFIG.ENVIRONMENT}
-            </span>
+                      <span>{qa.label}</span>
+                      {qa.count > 0 && (
+                        <span
+                          className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold ${
+                            active ? "bg-white text-[#4520B8]" : "bg-[#D92D20] text-white"
+                          }`}
+                        >
+                          {qa.count}
+                        </span>
+                      )}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
             {role.toLowerCase() === "admin" && (
-              <>
-                <Link
-                  href="/admin/settings"
-                  aria-label="Admin settings"
-                  title="Admin settings"
-                  className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors ${
-                    pathname === "/admin/settings"
-                      ? "border-[#4520B8] bg-[#F3EFFE] text-[#4520B8]"
-                      : "border-[#E8E3F7] bg-white text-[#4A4766] hover:bg-[#F7F5FF] hover:text-[#4520B8]"
-                  }`}
-                >
-                  <Settings className="h-4 w-4" />
-                </Link>
-
-                <Link
-                  href="/admin/support"
-                  className="hidden items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#DDD6F3] bg-white px-3 py-1.5 text-xs font-bold text-[#17143A] hover:bg-[#F7F5FF] sm:inline-flex"
-                >
-                  <Headphones className="h-3.5 w-3.5 text-[#4520B8]" />
-                  <span>Support</span>
-                </Link>
-              </>
+              <Link
+                href="/admin/support"
+                className="hidden items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#DDD6F3] bg-white px-3 py-1.5 text-xs font-bold text-[#17143A] hover:bg-[#F7F5FF] sm:inline-flex"
+              >
+                <Headphones className="h-3.5 w-3.5 text-[#4520B8]" />
+                <span>Support</span>
+                {(badges.patient_support || 0) > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#D92D20] px-1 text-[10px] font-bold text-white">
+                    {badges.patient_support}
+                  </span>
+                )}
+              </Link>
             )}
 
             <div className="relative">
@@ -661,8 +684,10 @@ export default function AppShell({
                   if (onNotificationsClick) {
                     onNotificationsClick();
                   } else if (role.toLowerCase() === "admin") {
-                    setNotifMenuOpen((v) => !v);
+                    const nextOpen = !notifMenuOpen;
+                    setNotifMenuOpen(nextOpen);
                     setProfileMenuOpen(false);
+                    if (nextOpen) refreshAdminLiveNotifications();
                   } else {
                     router.push("/admin/support-requests");
                   }
@@ -672,42 +697,90 @@ export default function AppShell({
                 className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#E8E3F7] bg-white text-[#4A4766] hover:bg-[#F7F5FF] hover:text-[#4520B8] cursor-pointer"
               >
                 <Bell className="h-4 w-4" />
-                {totalActionBadges > 0 && (
+                {bellUnreadCount > 0 && (
                   <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#D92D20] px-1 text-[10px] font-bold text-white">
-                    {totalActionBadges}
+                    {bellUnreadCount}
                   </span>
                 )}
               </button>
 
               {notifMenuOpen && role.toLowerCase() === "admin" && (
-                <div className="absolute right-0 top-full z-40 mt-2 w-64 rounded-2xl border border-[#E4DFF5] bg-white p-2.5 shadow-xl shadow-[#4520B8]/10">
-                  <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#667085]">
-                    Action Queues
-                  </div>
-                  <div className="mt-1 space-y-1">
-                    {[
-                      { label: "Support queue", count: badges.support_queue || 0, href: "/admin/support-requests" },
-                      { label: "Extra care requests", count: badges.extra_care_requests || 0, href: "/admin/care-requests" },
-                      { label: "Cover requests", count: badges.cover_requests || 0, href: "/admin/covers" },
-                      { label: "Patient support", count: badges.patient_support || 0, href: "/admin/support" },
-                      { label: "Open concerns", count: badges.concerns || 0, href: "/admin/concerns" },
-                    ].map((row) => (
-                      <Link
-                        key={row.href}
-                        href={row.href}
-                        onClick={() => setNotifMenuOpen(false)}
-                        className="flex items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold text-[#17143A] hover:bg-[#FAF8FF] hover:text-[#4520B8]"
+                <div className="absolute right-0 top-full z-40 mt-2 w-80 rounded-2xl border border-[#E4DFF5] bg-white p-2.5 shadow-xl shadow-[#4520B8]/10">
+                  <div className="flex items-center justify-between px-2 py-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#667085]">
+                      Recent Notifications
+                    </span>
+                    {recentNotifs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const sess = getAdminSession();
+                          if (!sess) return;
+                          fetch(`${API_URL}/notifications/read-all`, {
+                            method: "POST",
+                            headers: { Authorization: `Bearer ${sess.token}` },
+                          })
+                            .then(() => {
+                              setRecentNotifs([]);
+                              setBadges((prev) => ({ ...prev, unread_notifications: 0 }));
+                              refreshAdminLiveNotifications();
+                            })
+                            .catch(() => {});
+                        }}
+                        className="text-[10px] font-semibold text-[#4520B8] hover:underline cursor-pointer"
                       >
-                        <span>{row.label}</span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
-                            row.count > 0 ? "bg-[#FEF2F2] text-[#B42318]" : "bg-[#ECFDF5] text-[#18845B]"
-                          }`}
+                        Mark all read
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-1 max-h-60 space-y-1 overflow-y-auto">
+                    {recentNotifs.length === 0 ? (
+                      <div className="px-2.5 py-3 text-center text-[11px] text-[#667085]">
+                        No new notifications.
+                      </div>
+                    ) : (
+                      recentNotifs.slice(0, 6).map((n) => (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={async () => {
+                            const sess = getAdminSession();
+                            setRecentNotifs((prev) => prev.filter((x) => x.id !== n.id));
+                            setBadges((prev) => ({
+                              ...prev,
+                              unread_notifications: Math.max(
+                                0,
+                                (typeof prev.unread_notifications === "number"
+                                  ? prev.unread_notifications
+                                  : recentNotifs.length) - 1,
+                              ),
+                            }));
+                            setNotifMenuOpen(false);
+                            if (sess && !n.is_read) {
+                              await fetch(`${API_URL}/notifications/${n.id}/read`, {
+                                method: "POST",
+                                headers: { Authorization: `Bearer ${sess.token}` },
+                                keepalive: true,
+                              }).catch(() => {});
+                            }
+                            router.push(resolveAdminNotifHref(n.text));
+                          }}
+                          className="w-full cursor-pointer rounded-xl bg-[#F5F2FF] px-2.5 py-2 text-left text-[11px] font-semibold text-[#17143A] transition hover:bg-[#EAE4FF]"
                         >
-                          {row.count}
-                        </span>
-                      </Link>
-                    ))}
+                          <div className="line-clamp-2">{n.text}</div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+
+                  <div className="mt-2 border-t border-[#EFEAF8] pt-2">
+                    <Link
+                      href="/admin/notifications"
+                      onClick={() => setNotifMenuOpen(false)}
+                      className="flex w-full items-center justify-center rounded-xl bg-[#F4F0FF] px-3 py-2 text-xs font-bold text-[#4520B8] hover:bg-[#EAE4FF]"
+                    >
+                      More · See all notifications →
+                    </Link>
                   </div>
                 </div>
               )}

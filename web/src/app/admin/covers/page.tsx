@@ -111,6 +111,13 @@ interface VisitRow {
   amount_inr?: number | null;
   visit_number?: number;
   visits_in_plan?: number;
+  patient_lat?: number | null;
+  patient_lng?: number | null;
+  nurse_phone?: string;
+  nurse_email?: string;
+  receipt_number?: string;
+  gateway_payment_id?: string;
+  unassigned_reason?: string;
 }
 
 type TabKey = "needs_cover" | "all_visits" | "nurse_requests" | "covered" | "manual";
@@ -253,7 +260,7 @@ export default function AdminCoversPage() {
   const [areaFilter, setAreaFilter] = useState<string>("all");
   const [page, setPage] = useState(1);
   const [weekStart, setWeekStart] = useState<Date>(() => startOfWeekSunday(new Date()));
-  const [selectedDate, setSelectedDate] = useState<string>("");
+  const [selectedDate, setSelectedDate] = useState<string>(() => toIsoDate(new Date()));
   const [infoOpen, setInfoOpen] = useState(false);
 
   const [overrideVisit, setOverrideVisit] = useState<VisitRow | null>(null);
@@ -283,31 +290,42 @@ export default function AdminCoversPage() {
     tone: "success",
   });
 
-  const loadAll = useCallback(async (token: string) => {
-    setLoading(true);
+  const loadAll = useCallback(async (token: string, silent = false) => {
+    if (!silent) setLoading(true);
     try {
-      const [repRes, nRes, vRes] = await Promise.all([
+      const [repRes, nRes] = await Promise.all([
         fetch(`${API_URL}/admin/replacements`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_URL}/admin/nurses`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/admin/visits`, { headers: { Authorization: `Bearer ${token}` } }),
       ]);
       if (repRes.status === 401 || repRes.status === 403) {
         clearSessionAndRedirect(router);
         return;
       }
+      let repData: any = null;
+      let nursesData: any = null;
       if (repRes.ok) {
-        const d = await repRes.json();
-        setNeedsNurse(d.needs_nurse || []);
-        setAllVisits(d.all_visits || []);
-        setAreaAlerts(d.area_alerts || []);
-        setCoverRequests(d.cover_requests || []);
-        setCovered(d.covered || []);
-        setManual(d.manually_reassigned || []);
+        repData = await repRes.json();
+        setNeedsNurse(repData.needs_nurse || []);
+        setAllVisits(repData.all_visits || []);
+        setAreaAlerts(repData.area_alerts || []);
+        setCoverRequests(repData.cover_requests || []);
+        setCovered(repData.covered || []);
+        setManual(repData.manually_reassigned || []);
       }
-      if (nRes.ok) setNurses(await nRes.json());
-      if (vRes.ok) setVisits(await vRes.json());
+      if (nRes.ok) {
+        nursesData = await nRes.json();
+        setNurses(nursesData);
+      }
+      if (repData || nursesData) {
+        try {
+          sessionStorage.setItem(
+            "vq_admin_covers_cache",
+            JSON.stringify({ rep: repData, nurses: nursesData }),
+          );
+        } catch {}
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [router]);
 
@@ -318,7 +336,31 @@ export default function AdminCoversPage() {
       return;
     }
     setUserName(session.name);
-    loadAll(session.token);
+    let hasCached = false;
+    try {
+      const raw = sessionStorage.getItem("vq_admin_covers_cache");
+      if (raw) {
+        const cached = JSON.parse(raw);
+        if (cached?.rep) {
+          setNeedsNurse(cached.rep.needs_nurse || []);
+          setAllVisits(cached.rep.all_visits || []);
+          setAreaAlerts(cached.rep.area_alerts || []);
+          setCoverRequests(cached.rep.cover_requests || []);
+          setCovered(cached.rep.covered || []);
+          setManual(cached.rep.manually_reassigned || []);
+          hasCached = true;
+        }
+        if (Array.isArray(cached?.nurses)) {
+          setNurses(cached.nurses);
+        }
+        if (hasCached) setLoading(false);
+      }
+    } catch {}
+    loadAll(session.token, hasCached);
+    const timer = window.setInterval(() => {
+      loadAll(session.token, true);
+    }, 15_000);
+    return () => window.clearInterval(timer);
   }, [loadAll, router]);
 
   useEffect(() => {
@@ -1735,12 +1777,24 @@ export default function AdminCoversPage() {
 
             <div className="grid grid-cols-1 gap-3 rounded-2xl border border-[#E4DFF5] bg-[#FAF8FF] p-4 text-sm sm:grid-cols-2">
               <div>
-                <div className="text-[11px] font-semibold uppercase text-[#667085]">Patient</div>
-                <div className="font-bold text-[#17143A]">{detailVisit.patient_name}</div>
+                <div className="text-[11px] font-semibold uppercase text-[#667085]">Patient Details</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pid = detailVisit.patient_id;
+                    setDetailVisit(null);
+                    router.push(`/admin/patients/${pid}`);
+                  }}
+                  className="cursor-pointer font-bold text-[#4520B8] hover:underline"
+                >
+                  {detailVisit.patient_name}
+                </button>
                 {detailVisit.patient_phone ? (
-                  <a href={`tel:${detailVisit.patient_phone}`} className="text-xs font-semibold text-[#4520B8] hover:underline">
-                    {detailVisit.patient_phone}
-                  </a>
+                  <div>
+                    <a href={`tel:${detailVisit.patient_phone}`} className="text-xs font-semibold text-[#17143A] hover:underline">
+                      {detailVisit.patient_phone}
+                    </a>
+                  </div>
                 ) : null}
                 {detailVisit.patient_email ? (
                   <div className="text-xs text-[#667085]">{detailVisit.patient_email}</div>
@@ -1749,30 +1803,90 @@ export default function AdminCoversPage() {
 
               <div>
                 <div className="text-[11px] font-semibold uppercase text-[#667085]">Assigned Nurse</div>
-                <div className="font-bold text-[#17143A]">
-                  {detailVisit.nurse_name || (detailVisit.nurse_id ? `Nurse #${detailVisit.nurse_id}` : "Unassigned")}
+                <div className={`font-bold ${detailVisit.nurse_id ? "text-[#18845B]" : "text-[#B42318]"}`}>
+                  {detailVisit.nurse_name || (detailVisit.nurse_id ? `Nurse #${detailVisit.nurse_id}` : "Unassigned (Needs Nurse)")}
                 </div>
+                {detailVisit.nurse_phone ? (
+                  <div className="text-xs font-semibold text-[#17143A]">{detailVisit.nurse_phone}</div>
+                ) : null}
+                {detailVisit.nurse_email ? (
+                  <div className="text-xs text-[#667085]">{detailVisit.nurse_email}</div>
+                ) : null}
                 <div className="text-xs text-[#667085]">
                   Schedule: {detailVisit.visit_date} · {detailVisit.visit_time}
                 </div>
                 {detailVisit.visit_number && detailVisit.visits_in_plan ? (
-                  <div className="text-xs text-[#667085]">
+                  <div className="text-xs font-semibold text-[#4520B8]">
                     Visit {detailVisit.visit_number} of {detailVisit.visits_in_plan}
                   </div>
                 ) : null}
               </div>
 
+              {(detailVisit.latest_alert?.reason || (!detailVisit.nurse_id && detailVisit.unassigned_reason)) && (
+                <div className="sm:col-span-2 rounded-xl border border-[#FECDCA] bg-[#FEF2F2] p-3">
+                  <div className="text-[11px] font-bold uppercase text-[#B42318]">
+                    Why Nurse Is Not Assigned / Problem Reason
+                  </div>
+                  <div className="mt-0.5 text-xs font-semibold text-[#991B1B]">
+                    {detailVisit.latest_alert?.reason || detailVisit.unassigned_reason}
+                  </div>
+                </div>
+              )}
+
               <div className="sm:col-span-2">
                 <div className="text-[11px] font-semibold uppercase text-[#667085]">Full Location / Address</div>
-                <div className="text-xs font-medium text-[#17143A]">
-                  {detailVisit.patient_address || detailVisit.area || "—"}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#17143A]">
+                  <span>{detailVisit.patient_address || detailVisit.area || "—"}</span>
+                  {detailVisit.patient_lat && detailVisit.patient_lng ? (
+                    <a
+                      href={`https://maps.google.com/?q=${detailVisit.patient_lat},${detailVisit.patient_lng}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-full bg-[#EAE4FF] px-2.5 py-0.5 text-[11px] font-bold text-[#4520B8] hover:bg-[#DDD6F3]"
+                    >
+                      Open in Maps
+                    </a>
+                  ) : null}
                 </div>
               </div>
 
               <div className="sm:col-span-2">
-                <div className="text-[11px] font-semibold uppercase text-[#667085]">Visit Benefit &amp; Care Details</div>
+                <div className="text-[11px] font-semibold uppercase text-[#667085]">Visit Type &amp; Care Details</div>
                 <div className="text-xs font-medium text-[#17143A]">
                   {detailVisit.visit_benefit || "Standard home nursing visit"}
+                </div>
+              </div>
+
+              <div className="sm:col-span-2 rounded-xl border border-[#E4DFF5] bg-white p-3">
+                <div className="text-[11px] font-semibold uppercase text-[#667085]">Payment Details</div>
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-[#17143A]">
+                      Status:{" "}
+                      {detailVisit.payment_status === "paid"
+                        ? "Paid"
+                        : detailVisit.payment_status === "plan_covered"
+                          ? "Included in Care Plan"
+                          : (detailVisit.payment_status || "Pending").replace(/_/g, " ")}
+                      {detailVisit.amount_inr ? ` · ₹${detailVisit.amount_inr}` : ""}
+                    </div>
+                    {detailVisit.receipt_number ? (
+                      <div className="text-[#667085]">Receipt: {detailVisit.receipt_number}</div>
+                    ) : null}
+                    {detailVisit.gateway_payment_id ? (
+                      <div className="text-[#667085]">Payment Ref: {detailVisit.gateway_payment_id}</div>
+                    ) : null}
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setDetailVisit(null);
+                      router.push("/admin/payments");
+                    }}
+                  >
+                    View Payments
+                  </Button>
                 </div>
               </div>
             </div>

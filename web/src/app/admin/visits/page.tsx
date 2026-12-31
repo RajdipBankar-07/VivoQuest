@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Calendar, ChevronDown, ChevronUp, Download, FileText, Search, UserCheck } from "lucide-react";
+import { Calendar, ChevronDown, ChevronUp, Clock, Download, FileText, MapPin, Search, Stethoscope, User, UserCheck } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -35,6 +35,7 @@ interface DischargeVisitRow {
   patient_id: number;
   patient_short_name: string;
   plan_id: number | null;
+  care_request_id?: number | null;
   care_case_id?: number | null;
   care_case_number?: string | null;
   visit_number: number | null;
@@ -169,6 +170,7 @@ export default function AdminVisitsPage() {
   const [cityFilter, setCityFilter] = useState("all");
   const [areaFilter, setAreaFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const visitsListRef = useRef<HTMLDivElement | null>(null);
   const [staffTypeFilter, setStaffTypeFilter] = useState("all");
   const [nurseFilter, setNurseFilter] = useState("all");
   const [doctorFilter, setDoctorFilter] = useState("all");
@@ -934,26 +936,32 @@ export default function AdminVisitsPage() {
             </div>
           ) : (
             <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-              <div className="rounded-2xl bg-[#FAF8FF] p-3.5">
-                <div className="text-xs font-semibold text-[#667085]">Total</div>
-                <div className="mt-1 text-2xl font-extrabold text-[#17143A]">{ds?.total ?? 0}</div>
-              </div>
-              <div className="rounded-2xl bg-[#ECFDF5] p-3.5">
-                <div className="text-xs font-semibold text-[#18845B]">Completed</div>
-                <div className="mt-1 text-2xl font-extrabold text-[#18845B]">{ds?.completed ?? 0}</div>
-              </div>
-              <div className="rounded-2xl bg-[#F3EFFE] p-3.5">
-                <div className="text-xs font-semibold text-[#4520B8]">Ongoing now</div>
-                <div className="mt-1 text-2xl font-extrabold text-[#4520B8]">{ds?.ongoing ?? 0}</div>
-              </div>
-              <div className="rounded-2xl bg-[#FFFBEB] p-3.5">
-                <div className="text-xs font-semibold text-[#8A4B00]">Remaining</div>
-                <div className="mt-1 text-2xl font-extrabold text-[#8A4B00]">{ds?.remaining ?? 0}</div>
-              </div>
-              <div className="rounded-2xl bg-[#FEF2F2] p-3.5">
-                <div className="text-xs font-semibold text-[#B42318]">Needs nurse</div>
-                <div className="mt-1 text-2xl font-extrabold text-[#B42318]">{ds?.needs_nurse ?? 0}</div>
-              </div>
+              {[
+                { key: "all", label: "Total", count: ds?.total ?? 0, bg: "bg-[#FAF8FF]", text: "text-[#667085]", num: "text-[#17143A]", ring: "ring-[#4520B8]" },
+                { key: "Completed", label: "Completed", count: ds?.completed ?? 0, bg: "bg-[#ECFDF5]", text: "text-[#18845B]", num: "text-[#18845B]", ring: "ring-[#18845B]" },
+                { key: "Ongoing", label: "Ongoing now", count: ds?.ongoing ?? 0, bg: "bg-[#F3EFFE]", text: "text-[#4520B8]", num: "text-[#4520B8]", ring: "ring-[#4520B8]" },
+                { key: "Confirmed", label: "Remaining", count: ds?.remaining ?? 0, bg: "bg-[#FFFBEB]", text: "text-[#8A4B00]", num: "text-[#8A4B00]", ring: "ring-[#D97706]" },
+                { key: "problems", label: "Needs nurse / Problems", count: Math.max(ds?.needs_nurse ?? 0, (ds?.total ?? 0) - (ds?.completed ?? 0) - (ds?.ongoing ?? 0) - (ds?.remaining ?? 0)), bg: "bg-[#FEF2F2]", text: "text-[#B42318]", num: "text-[#B42318]", ring: "ring-[#D92D20]" },
+              ].map((card) => {
+                const active = statusFilter === card.key;
+                return (
+                  <button
+                    key={card.key}
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter(card.key);
+                      setPage(1);
+                      visitsListRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }}
+                    className={`rounded-2xl ${card.bg} p-3.5 text-left transition hover:shadow-sm cursor-pointer ${
+                      active ? `ring-2 ${card.ring}` : ""
+                    }`}
+                  >
+                    <div className={`text-xs font-semibold ${card.text}`}>{card.label}</div>
+                    <div className={`mt-1 text-2xl font-extrabold ${card.num}`}>{card.count}</div>
+                  </button>
+                );
+              })}
             </div>
           )}
           {/* Balanced 12-col Analytics Row: Recharts 14-Day Chart (8 cols) + Yesterday & Totals (4 cols) */}
@@ -968,10 +976,14 @@ export default function AdminVisitsPage() {
                     <BarChart
                       data={chartDays}
                       onClick={(state: any) => {
-                        const clickedDate = state?.activePayload?.[0]?.payload?.date;
+                        const clickedDate =
+                          state?.activePayload?.[0]?.payload?.date ||
+                          chartDays.find((d) => d.label === state?.activeLabel)?.date;
                         if (clickedDate) {
                           setDateStr((prev) => (prev === clickedDate ? "" : clickedDate));
+                          setStatusFilter("all");
                           setPage(1);
+                          visitsListRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
                         }
                       }}
                     >
@@ -987,6 +999,35 @@ export default function AdminVisitsPage() {
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
+                {chartDays.some((d) => d.total > 0) && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#EFEAFF] pt-2.5">
+                    <span className="text-[11px] font-bold text-[#667085] mr-1">Dates in chart:</span>
+                    {chartDays
+                      .filter((d) => d.total > 0)
+                      .map((d) => {
+                        const active = dateStr === d.date;
+                        return (
+                          <button
+                            key={d.date}
+                            type="button"
+                            onClick={() => {
+                              setDateStr(active ? "" : d.date);
+                              setStatusFilter("all");
+                              setPage(1);
+                              visitsListRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                            }}
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold transition cursor-pointer ${
+                              active
+                                ? "bg-[#4520B8] text-white"
+                                : "border border-[#E4DFF5] bg-[#FAF8FF] text-[#17143A] hover:border-[#4520B8]"
+                            }`}
+                          >
+                            {d.label} ({d.total})
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
               </ChartCard>
             </div>
 
@@ -1050,6 +1091,35 @@ export default function AdminVisitsPage() {
       {/* Unified Filter Card */}
       {dayTab !== "to_schedule" && summary && (
         <Card className="mb-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#EFEAFF] pb-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-[#667085]">Showing visits for:</span>
+              <span className="rounded-full bg-[#EAE4FF] px-3 py-1 text-xs font-bold text-[#4520B8]">
+                {dateStr
+                  ? `${fmtChipDate(dateStr)} (${dateStr})`
+                  : dayTab === "today"
+                    ? `Today (${fmtChipDate(summary.today_ist || "")})`
+                    : dayTab.replace(/_/g, " ").toUpperCase()}
+              </span>
+              {statusFilter !== "all" && (
+                <span className="rounded-full bg-[#FEF2F2] px-2.5 py-1 text-[11px] font-bold text-[#B42318]">
+                  Status: {statusFilter === "problems" ? "Needs nurse / Problems" : statusFilter}
+                </span>
+              )}
+            </div>
+            {dateStr && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDateStr("");
+                  setPage(1);
+                }}
+                className="rounded-full border border-[#D7CCF7] bg-white px-3 py-1 text-[11px] font-bold text-[#4520B8] hover:bg-[#F4F0FF]"
+              >
+                Clear date (show {dayTab})
+              </button>
+            )}
+          </div>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold text-[#667085]">Region / City:</span>
@@ -1178,6 +1248,7 @@ export default function AdminVisitsPage() {
               <option value="Visit done / report pending">Visit done / report pending</option>
               <option value="Completed">Completed</option>
               <option value="Needs nurse">Needs nurse</option>
+              <option value="problems">Needs nurse / Problems</option>
               <option value="Not completed">Not completed</option>
               <option value="Cancelled">Cancelled</option>
             </select>
@@ -1262,7 +1333,7 @@ export default function AdminVisitsPage() {
         dayTab !== "to_schedule" && (
           <div className="space-y-4">
             {/* Full-Width Collapsible City Groups */}
-            <div className="space-y-4">
+            <div ref={visitsListRef} className="space-y-4">
               {groupedByCity.length === 0 ? (
                 <Card>
                   <EmptyState
@@ -1299,59 +1370,110 @@ export default function AdminVisitsPage() {
                       </button>
 
                       {!isCollapsed && (
-                        <div className="mt-3 divide-y divide-[#EFEAFF]">
+                        <div className="mt-4 flex flex-col gap-3">
                           {cVisits.map((v) => (
                             <div
                               key={v.id}
-                              className="flex flex-wrap items-center justify-between gap-3 py-3"
+                              className="rounded-2xl border border-[#E4DFF5] bg-[#FAF8FF]/70 p-4 transition hover:border-[#4520B8]/40 hover:bg-white hover:shadow-sm"
                             >
-                              <div className="flex min-w-0 items-center gap-4">
-                                <span className="w-16 shrink-0 text-xs font-bold text-[#17143A]">
-                                  {v.visit_time}
-                                </span>
-                                <div className="min-w-0">
-                                  <div className="text-sm font-bold text-[#17143A]">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFEAFF] pb-2.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EAE4FF] text-[#4520B8]">
+                                    <User className="h-3.5 w-3.5" />
+                                  </span>
+                                  <Link
+                                    href={`/admin/patients/${v.patient_id}`}
+                                    className="text-sm font-extrabold text-[#17143A] hover:text-[#4520B8] hover:underline"
+                                    title="Open patient profile & location"
+                                  >
                                     {v.patient_short_name}
-                                  </div>
-                                  <div className="text-xs text-[#667085]">
-                                    {v.service_area || v.service_city}
-                                    {v.visit_number && v.visits_in_plan
-                                      ? ` · Visit ${v.visit_number} of ${v.visits_in_plan}`
-                                      : ""}
-                                    {v.care_case_id && v.care_case_number ? (
-                                      <>
-                                        {" · "}
-                                        <Link
-                                          href={`/admin/care-cases?case=${v.care_case_id}`}
-                                          className="font-semibold text-[#4520B8] hover:underline"
-                                        >
-                                          {v.care_case_number}
-                                        </Link>
-                                      </>
-                                    ) : null}
-                                  </div>
+                                  </Link>
+                                  <span className="rounded-full bg-[#EAE4FF] px-2 py-0.5 text-[11px] font-bold text-[#4520B8]">
+                                    Visit #{v.id}
+                                  </span>
+                                  <StatusChip status={v.display_status} />
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="rounded-full border border-[#E4DFF5] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#4B5565]">
+                                    {v.care_request_id ? "Extra Care" : "Home Care"}
+                                  </span>
+                                  {v.staff_type && (
+                                    <span className="rounded-full border border-[#E4DFF5] bg-white px-2.5 py-0.5 text-[11px] font-semibold capitalize text-[#4B5565]">
+                                      {v.staff_type.replace("_", " ")}
+                                    </span>
+                                  )}
+                                  {v.care_case_id && v.care_case_number && (
+                                    <Link
+                                      href={`/admin/care-cases?case=${v.care_case_id}`}
+                                      className="rounded-full bg-[#F4F0FF] px-2.5 py-0.5 text-[11px] font-bold text-[#4520B8] hover:bg-[#EAE4FF]"
+                                    >
+                                      {v.care_case_number}
+                                    </Link>
+                                  )}
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-3">
-                                <span
-                                  className={`text-xs font-semibold ${
-                                    v.nurse_short_name ? "text-[#17143A]" : "text-[#B42318]"
-                                  }`}
-                                >
-                                  {v.nurse_short_name || "Not assigned"}
-                                </span>
-                                <StatusChip status={v.display_status} />
-                                <Button
-                                  variant={v.display_status === "Needs nurse" ? "primary" : "secondary"}
-                                  size="sm"
+                              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[1.15fr_1.25fr_1.25fr_auto] lg:items-center">
+                                <div className="flex items-center gap-2.5 rounded-xl border border-[#EFEAFF] bg-white px-3 py-2">
+                                  <Clock className="h-4 w-4 shrink-0 text-[#4520B8]" />
+                                  <div className="min-w-0">
+                                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#667085]">Date &amp; Time</div>
+                                    <div className="text-xs font-bold text-[#17143A]">{v.visit_date} · {v.visit_time}</div>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2.5 rounded-xl border border-[#EFEAFF] bg-white px-3 py-2">
+                                  <MapPin className="h-4 w-4 shrink-0 text-[#4520B8]" />
+                                  <div className="min-w-0">
+                                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#667085]">Location</div>
+                                    <div className="truncate text-xs font-bold text-[#17143A]">
+                                      {v.service_area && v.service_city && v.service_area !== v.service_city
+                                        ? `${v.service_area}, ${v.service_city}`
+                                        : v.service_area || v.service_city}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
                                   onClick={() => {
                                     setDetailVisit(v);
                                     setAssignNurseId(v.nurse_id ? String(v.nurse_id) : "");
                                   }}
+                                  className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition ${
+                                    v.nurse_short_name
+                                      ? "border-[#D1FADF] bg-[#ECFDF5]/70 hover:bg-[#ECFDF5]"
+                                      : "border-[#FECDCA] bg-[#FEF2F2]/80 hover:bg-[#FEF2F2]"
+                                  }`}
+                                  title="View or reassign nurse"
                                 >
-                                  {v.display_status === "Needs nurse" ? "Assign" : "View"}
-                                </Button>
+                                  <Stethoscope className={`h-4 w-4 shrink-0 ${v.nurse_short_name ? "text-[#18845B]" : "text-[#B42318]"}`} />
+                                  <div className="min-w-0">
+                                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#667085]">Assigned Nurse</div>
+                                    <div className={`truncate text-xs font-bold ${v.nurse_short_name ? "text-[#18845B]" : "text-[#B42318]"}`}>
+                                      {v.nurse_short_name || "Needs nurse"}
+                                    </div>
+                                  </div>
+                                </button>
+
+                                <div className="flex items-center justify-end gap-2">
+                                  <Link href={`/admin/patients/${v.patient_id}`}>
+                                    <Button variant="secondary" size="sm">
+                                      Profile
+                                    </Button>
+                                  </Link>
+                                  <Button
+                                    variant={v.display_status === "Needs nurse" ? "primary" : "secondary"}
+                                    size="sm"
+                                    onClick={() => {
+                                      setDetailVisit(v);
+                                      setAssignNurseId(v.nurse_id ? String(v.nurse_id) : "");
+                                    }}
+                                  >
+                                    {v.display_status === "Needs nurse" ? "Assign" : "View"}
+                                  </Button>
+                                </div>
                               </div>
                             </div>
                           ))}

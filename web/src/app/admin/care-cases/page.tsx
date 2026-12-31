@@ -6,12 +6,15 @@ import {
   ArrowLeft,
   Download,
   ExternalLink,
+  HelpCircle,
   History,
   Lock,
   MessageCircle,
   Phone,
   Search,
+  Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import {
@@ -147,6 +150,33 @@ interface NurseOption {
   city: string;
   service_zones: string[];
   staff_type: string;
+  matches_location?: boolean;
+  is_free?: boolean;
+  availability_label?: string;
+}
+
+function unpackDailyRoutine(raw: string): { medicines: string; workout: string; tasks: string } {
+  const txt = (raw || "").trim();
+  if (!txt) return { medicines: "", workout: "", tasks: "" };
+  const medMatch = txt.match(/\[Daily Medicines\]\s*([\s\S]*?)(?=\n\[Daily Workout\]|\n\[Extra Tasks\]|$)/i);
+  const workMatch = txt.match(/\[Daily Workout\]\s*([\s\S]*?)(?=\n\[Extra Tasks\]|$)/i);
+  const taskMatch = txt.match(/\[Extra Tasks\]\s*([\s\S]*?)$/i);
+  if (medMatch || workMatch || taskMatch) {
+    return {
+      medicines: (medMatch?.[1] || "").trim(),
+      workout: (workMatch?.[1] || "").trim(),
+      tasks: (taskMatch?.[1] || "").trim(),
+    };
+  }
+  return { medicines: "", workout: "", tasks: txt };
+}
+
+function packDailyRoutine(medicines: string, workout: string, tasks: string): string {
+  const parts: string[] = [];
+  if (medicines.trim()) parts.push(`[Daily Medicines]\n${medicines.trim()}`);
+  if (workout.trim()) parts.push(`[Daily Workout]\n${workout.trim()}`);
+  if (tasks.trim()) parts.push(`[Extra Tasks]\n${tasks.trim()}`);
+  return parts.join("\n\n");
 }
 
 const TABS = [
@@ -244,7 +274,6 @@ export default function AdminCareCasesPage() {
   const [tab, setTab] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
   const [counts, setCounts] = useState<Record<string, number>>({});
-  const [paymentTestMode, setPaymentTestMode] = useState(false);
   const [items, setItems] = useState<CareCaseSummary[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -266,8 +295,11 @@ export default function AdminCareCasesPage() {
   // Section 1: Care plan
   const [doctorHospital, setDoctorHospital] = useState("");
   const [first36Hours, setFirst36Hours] = useState("");
+  const [dailyMedicines, setDailyMedicines] = useState("");
+  const [dailyWorkout, setDailyWorkout] = useState("");
   const [dailyRoutine, setDailyRoutine] = useState("");
   const [nutrition, setNutrition] = useState("");
+  const [extractingDoc, setExtractingDoc] = useState(false);
   const [serviceArea, setServiceArea] = useState("");
   const [serviceType, setServiceType] = useState<"nursing" | "non_nursing">("nursing");
   const [patientNameInput, setPatientNameInput] = useState("");
@@ -302,19 +334,25 @@ export default function AdminCareCasesPage() {
   const [showRefund, setShowRefund] = useState(false);
   const [refundReason, setRefundReason] = useState("");
   const [showReleaseConfirm, setShowReleaseConfirm] = useState(false);
+  const [showHowItWorks, setShowHowItWorks] = useState(false);
+  const [howItWorksTab, setHowItWorksTab] = useState<"current" | "future">("current");
 
   const isAdmin = sessionInfo?.role === "admin";
   const isStaffEditor = sessionInfo?.role === "admin" || sessionInfo?.role === "care_coordinator";
   const isLockedLinkSent = detail?.status === "link_sent";
   const isEditableStatus = detail?.status === "inquiry" || detail?.status === "plan_ready";
-  const canEditPlan = isStaffEditor && isEditableStatus;
+  const isLiveReleased = detail?.status === "released" || detail?.status === "active";
+  const canEditPlan = (isStaffEditor && isEditableStatus) || (isAdmin && isLiveReleased);
 
   const syncDetailState = useCallback((data: CareCaseDetail) => {
     setDetail(data);
     setNotesDraft(data.notes || "");
     setDoctorHospital(data.doctor_hospital || "");
     setFirst36Hours(data.first_36_hours || "");
-    setDailyRoutine(data.daily_routine || "");
+    const unpacked = unpackDailyRoutine(data.daily_routine || "");
+    setDailyMedicines(unpacked.medicines);
+    setDailyWorkout(unpacked.workout);
+    setDailyRoutine(unpacked.tasks);
     setNutrition(data.nutrition || "");
     setServiceArea(data.service_area || "");
     setServiceType(data.service_type || "nursing");
@@ -349,7 +387,6 @@ export default function AdminCareCasesPage() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setCounts(data.counts || {});
-      setPaymentTestMode(Boolean(data.payment_test_mode));
       const list: CareCaseSummary[] = data.items || [];
       setItems(list);
       setSelectedId((prev) => {
@@ -370,7 +407,12 @@ export default function AdminCareCasesPage() {
   useEffect(() => {
     const session = getAdminSession();
     if (!session || (session.role !== "admin" && session.role !== "care_coordinator")) return;
-    fetch(`${API_URL}/admin/care-cases/nurses`, {
+    const params = new URLSearchParams();
+    if (detail?.city) params.set("city", detail.city);
+    if (serviceArea) params.set("area", serviceArea);
+    if (startDate) params.set("visit_date", startDate);
+    if (visitTime) params.set("visit_time", visitTime);
+    fetch(`${API_URL}/admin/care-cases/nurses?${params.toString()}`, {
       headers: { Authorization: `Bearer ${session.token}` },
     })
       .then((r) => (r.ok ? r.json() : null))
@@ -381,7 +423,7 @@ export default function AdminCareCasesPage() {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [detail?.city, serviceArea, startDate, visitTime]);
 
   const loadDetail = useCallback(
     async (id: number) => {
@@ -443,6 +485,42 @@ export default function AdminCareCasesPage() {
     }
   };
 
+  const handleExtractFromDoc = async () => {
+    if (!detail) return;
+    const session = getAdminSession();
+    if (!session) return;
+    setExtractingDoc(true);
+    setPlanMsg(null);
+    try {
+      const res = await fetch(`${API_URL}/admin/care-cases/${detail.id}/extract`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session.token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPlanMsg({ ok: false, text: data.detail || "Could not read document." });
+        return;
+      }
+      if (data.doctor_hospital) setDoctorHospital(data.doctor_hospital);
+      if (data.first_36_hours) setFirst36Hours(data.first_36_hours);
+      if (data.daily_medicines) setDailyMedicines(data.daily_medicines);
+      if (data.daily_workout) setDailyWorkout(data.daily_workout);
+      if (data.nutrition) setNutrition(data.nutrition);
+      if (data.suggested_visit_count) setVisitCount(Number(data.suggested_visit_count) || 5);
+      setPlanMsg({
+        ok: true,
+        text:
+          data.source === "pdf_text"
+            ? "Auto-filled from discharge summary! Please review and click Save care plan."
+            : "Filled starter template from document. Please verify details against the PDF and click Save care plan.",
+      });
+    } catch {
+      setPlanMsg({ ok: false, text: "Network error while reading document." });
+    } finally {
+      setExtractingDoc(false);
+    }
+  };
+
   const handleSavePlan = async () => {
     if (!detail) return;
     const session = getAdminSession();
@@ -450,20 +528,34 @@ export default function AdminCareCasesPage() {
     setSavingPlan(true);
     setPlanMsg(null);
     try {
-      const res = await fetch(`${API_URL}/admin/care-cases/${detail.id}/plan`, {
-        method: "POST",
+      const packedRoutine = packDailyRoutine(dailyMedicines, dailyWorkout, dailyRoutine);
+      const isLive = detail.status === "released" || detail.status === "active";
+      const url = isLive
+        ? `${API_URL}/admin/care-cases/${detail.id}/active-plan`
+        : `${API_URL}/admin/care-cases/${detail.id}/plan`;
+      const res = await fetch(url, {
+        method: isLive ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
-        body: JSON.stringify({
-          doctor_hospital: doctorHospital,
-          first_36_hours: first36Hours,
-          daily_routine: dailyRoutine,
-          nutrition,
-          service_area: serviceArea,
-          service_type: serviceType,
-          patient_name: patientNameInput,
-          patient_phone: patientPhoneInput,
-          patient_email: patientEmailInput,
-        }),
+        body: JSON.stringify(
+          isLive
+            ? {
+                doctor_hospital: doctorHospital,
+                first_36_hours: first36Hours,
+                daily_routine: packedRoutine,
+                nutrition,
+              }
+            : {
+                doctor_hospital: doctorHospital,
+                first_36_hours: first36Hours,
+                daily_routine: packedRoutine,
+                nutrition,
+                service_area: serviceArea,
+                service_type: serviceType,
+                patient_name: patientNameInput,
+                patient_phone: patientPhoneInput,
+                patient_email: patientEmailInput,
+              },
+        ),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -471,9 +563,41 @@ export default function AdminCareCasesPage() {
         return;
       }
       syncDetailState(data);
-      setPlanMsg({ ok: true, text: `Saved version v${data.plan_version}.` });
+      setPlanMsg({
+        ok: true,
+        text: isLive
+          ? `Live plan updated in Patient App (v${data.plan_version}).`
+          : `Saved version v${data.plan_version}.`,
+      });
     } catch {
       setPlanMsg({ ok: false, text: "Network error while saving plan." });
+    } finally {
+      setSavingPlan(false);
+    }
+  };
+
+  const handleDeleteLivePlan = async () => {
+    if (!detail) return;
+    if (!window.confirm("Delete this active care plan from the Patient App and cancel upcoming visits?")) return;
+    const session = getAdminSession();
+    if (!session) return;
+    setSavingPlan(true);
+    setPlanMsg(null);
+    try {
+      const res = await fetch(`${API_URL}/admin/care-cases/${detail.id}/active-plan`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${session.token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPlanMsg({ ok: false, text: data.detail || "Failed to delete active plan." });
+        return;
+      }
+      syncDetailState(data);
+      await loadList();
+      setPlanMsg({ ok: true, text: "Active care plan deleted from Patient App." });
+    } catch {
+      setPlanMsg({ ok: false, text: "Network error while deleting plan." });
     } finally {
       setSavingPlan(false);
     }
@@ -816,11 +940,14 @@ export default function AdminCareCasesPage() {
           title="Care cases"
           subtitle="From the uploaded document to the first visit, in one place."
           action={
-            paymentTestMode ? (
-              <span className="rounded-full bg-[#FFE7A8] px-3 py-1 text-xs font-bold text-[#8A5A00]">
-                Test mode
-              </span>
-            ) : undefined
+            <button
+              type="button"
+              onClick={() => setShowHowItWorks(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#D8D2EC] bg-white px-3.5 py-2 text-xs font-semibold text-[#1E1636] shadow-xs hover:bg-[#FAF9FF]"
+            >
+              <HelpCircle className="h-4 w-4 text-[#4520B8]" />
+              How it works
+            </button>
           }
         />
 
@@ -1058,19 +1185,32 @@ export default function AdminCareCasesPage() {
                     <div>
                       <h3 className="text-sm font-bold text-[#1E1636]">1. Care plan from the document</h3>
                       <p className="text-xs text-[#4B5565]">
-                        Copy from the document. The patient sees this only after you confirm.
+                        Click Auto-Fill to read the uploaded document, or fill in medicines, nutrition &amp; workout below.
                       </p>
                     </div>
-                    {detail.plan_version > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowVersions((v) => !v)}
-                        className="inline-flex items-center gap-1 rounded-full bg-[#EAE4FF] px-3 py-1 text-[11px] font-semibold text-[#4520B8]"
-                      >
-                        <History className="h-3 w-3" />
-                        v{detail.plan_version} ({detail.plan_versions.length})
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canEditPlan && detail.documents.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleExtractFromDoc}
+                          disabled={extractingDoc}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[#4520B8] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#361797] disabled:opacity-60"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          {extractingDoc ? "Reading PDF..." : "Auto-Fill from Document"}
+                        </button>
+                      )}
+                      {detail.plan_version > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowVersions((v) => !v)}
+                          className="inline-flex items-center gap-1 rounded-full bg-[#EAE4FF] px-3 py-1 text-[11px] font-semibold text-[#4520B8]"
+                        >
+                          <History className="h-3 w-3" />
+                          v{detail.plan_version} ({detail.plan_versions.length})
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {detail.for_whom === "family" && (
@@ -1179,32 +1319,59 @@ export default function AdminCareCasesPage() {
                     />
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wide text-[#4B5565] mb-1">
-                      Daily routine
-                    </label>
-                    <textarea
-                      rows={2}
-                      disabled={!canEditPlan}
-                      value={dailyRoutine}
-                      onChange={(e) => setDailyRoutine(e.target.value)}
-                      placeholder="[Routine from the document]"
-                      className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wide text-[#4B5565] mb-1">
-                      Nutrition
-                    </label>
-                    <textarea
-                      rows={2}
-                      disabled={!canEditPlan}
-                      value={nutrition}
-                      onChange={(e) => setNutrition(e.target.value)}
-                      placeholder="[Diet from the document]"
-                      className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
-                    />
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wide text-[#4B5565] mb-1">
+                        Daily medicines
+                      </label>
+                      <textarea
+                        rows={3}
+                        disabled={!canEditPlan}
+                        value={dailyMedicines}
+                        onChange={(e) => setDailyMedicines(e.target.value)}
+                        placeholder="- Paracetamol 500mg (1 tab after lunch & dinner)"
+                        className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wide text-[#4B5565] mb-1">
+                        Daily nutrition
+                      </label>
+                      <textarea
+                        rows={3}
+                        disabled={!canEditPlan}
+                        value={nutrition}
+                        onChange={(e) => setNutrition(e.target.value)}
+                        placeholder="- High-protein soft diet, 2L water daily"
+                        className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wide text-[#4B5565] mb-1">
+                        Daily workout &amp; exercises
+                      </label>
+                      <textarea
+                        rows={2}
+                        disabled={!canEditPlan}
+                        value={dailyWorkout}
+                        onChange={(e) => setDailyWorkout(e.target.value)}
+                        placeholder="- 10 min assisted walk, deep breathing exercises"
+                        className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wide text-[#4B5565] mb-1">
+                        Extra daily tasks / routine
+                      </label>
+                      <textarea
+                        rows={2}
+                        disabled={!canEditPlan}
+                        value={dailyRoutine}
+                        onChange={(e) => setDailyRoutine(e.target.value)}
+                        placeholder="- Check BP & sugar morning/evening, wound dressing"
+                        className="w-full rounded-xl border border-[#D8D2EC] bg-[#FAF9FF] px-3 py-2 text-xs text-[#1E1636] disabled:opacity-60"
+                      />
+                    </div>
                   </div>
 
                   {planMsg && (
@@ -1214,9 +1381,18 @@ export default function AdminCareCasesPage() {
                   )}
 
                   {canEditPlan && (
-                    <div className="flex justify-end">
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {isLiveReleased && isAdmin && (
+                        <Button variant="secondary" onClick={handleDeleteLivePlan} disabled={savingPlan}>
+                          Delete Plan from Patient App
+                        </Button>
+                      )}
                       <Button onClick={handleSavePlan} disabled={savingPlan}>
-                        {savingPlan ? "Saving..." : "Save care plan"}
+                        {savingPlan
+                          ? "Saving..."
+                          : isLiveReleased
+                            ? "Update Live Plan in App"
+                            : "Save care plan"}
                       </Button>
                     </div>
                   )}
@@ -1281,7 +1457,8 @@ export default function AdminCareCasesPage() {
                           <option value="">Unassigned nurse</option>
                           {nurses.map((n) => (
                             <option key={n.id} value={n.id}>
-                              {n.full_name} ({n.city})
+                              {n.matches_location && n.is_free ? "✓ " : !n.is_free ? "⚠ " : ""}
+                              {n.full_name} ({n.availability_label || n.city})
                             </option>
                           ))}
                         </select>
@@ -1375,7 +1552,8 @@ export default function AdminCareCasesPage() {
                               <option value="">Unassigned</option>
                               {nurses.map((n) => (
                                 <option key={n.id} value={n.id}>
-                                  {n.full_name}
+                                  {n.matches_location && n.is_free ? "✓ " : !n.is_free ? "⚠ " : ""}
+                                  {n.full_name} ({n.availability_label || n.city})
                                 </option>
                               ))}
                             </select>
@@ -1775,6 +1953,128 @@ export default function AdminCareCasesPage() {
           </div>
         </div>
       </div>
+
+      {showHowItWorks && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setShowHowItWorks(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[85vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-[#E6E0F5] pb-4">
+              <div>
+                <h2 className="text-lg font-bold text-[#1E1636]">Care Cases Guide</h2>
+                <p className="text-xs text-[#4B5565]">
+                  How the current workflow runs and how to handle high volume in the future.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHowItWorks(false)}
+                className="rounded-lg p-1.5 text-[#4B5565] hover:bg-[#FAF9FF]"
+                aria-label="Close"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setHowItWorksTab("current")}
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold ${
+                  howItWorksTab === "current"
+                    ? "bg-[#4520B8] text-white"
+                    : "border border-[#D8D2EC] bg-[#FAF9FF] text-[#4B5565]"
+                }`}
+              >
+                How It Works (Current Flow)
+              </button>
+              <button
+                type="button"
+                onClick={() => setHowItWorksTab("future")}
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold ${
+                  howItWorksTab === "future"
+                    ? "bg-[#4520B8] text-white"
+                    : "border border-[#D8D2EC] bg-[#FAF9FF] text-[#4B5565]"
+                }`}
+              >
+                In Future Plan: How to Handle This
+              </button>
+            </div>
+
+            {howItWorksTab === "current" ? (
+              <div className="space-y-3 text-xs text-[#1E1636]">
+                <div className="rounded-xl border border-[#E6E0F5] bg-[#FAF9FF] p-3.5">
+                  <div className="font-bold text-[#4520B8]">Step 1 · Patient / Family Uploads Document</div>
+                  <p className="mt-1 text-[#4B5565]">
+                    Patient or family submits full name, phone, email, address, city/area, and discharge summary PDF/photo on the landing page.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#E6E0F5] bg-[#FAF9FF] p-3.5">
+                  <div className="font-bold text-[#4520B8]">Step 2 · Auto-Fill &amp; Review Care Plan</div>
+                  <p className="mt-1 text-[#4B5565]">
+                    Click <strong>Auto-Fill from Document</strong> to extract Doctor/Hospital, First 36 Hours, Daily Medicines, Daily Nutrition, and Daily Workout. If handwriting is unclear, zoom the document or call the family, then save.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#E6E0F5] bg-[#FAF9FF] p-3.5">
+                  <div className="font-bold text-[#4520B8]">Step 3 · Region &amp; Date-Wise Free Nurse Assignment</div>
+                  <p className="mt-1 text-[#4B5565]">
+                    Pick the service area and start date. The nurse list automatically prioritizes nurses in that city/zone who are free on that date (marked with ✓ Free).
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#E6E0F5] bg-[#FAF9FF] p-3.5">
+                  <div className="font-bold text-[#4520B8]">Step 4 · Razorpay Payment &amp; Release to App</div>
+                  <p className="mt-1 text-[#4B5565]">
+                    Send the Razorpay payment link via WhatsApp/Email. Once paid, click <strong>Confirm and send</strong> to activate the Patient &amp; Family accounts and notify the assigned nurse.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#E6E0F5] bg-[#FAF9FF] p-3.5">
+                  <div className="font-bold text-[#4520B8]">Step 5 · Live Edit or Delete Anytime</div>
+                  <p className="mt-1 text-[#4B5565]">
+                    Even after release, Admin can update medicines, nutrition, or workout (<strong>Update Live Plan in App</strong>) or remove an active plan (<strong>Delete Plan from Patient App</strong>). Changes sync immediately.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs text-[#1E1636]">
+                <div className="rounded-xl border border-[#E6E0F5] bg-[#FAF9FF] p-3.5">
+                  <div className="font-bold text-[#4520B8]">1 · Region-Wise Care Coordinators (Admin Workload)</div>
+                  <p className="mt-1 text-[#4B5565]">
+                    When daily uploads grow, assign <code>care_coordinator</code> accounts per city/region (e.g., Mumbai West, Pune). Coordinators read summaries and schedule local nurses, while Admin handles final payment &amp; release.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#E6E0F5] bg-[#FAF9FF] p-3.5">
+                  <div className="font-bold text-[#4520B8]">2 · Location &amp; Nurse Zone Discipline</div>
+                  <p className="mt-1 text-[#4B5565]">
+                    Keep each nurse&apos;s city, service zones, and leave calendar updated in <strong>Accounts &amp; Profiles</strong> so region-wise free-nurse filtering stays accurate with zero double-bookings.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#E6E0F5] bg-[#FAF9FF] p-3.5">
+                  <div className="font-bold text-[#4520B8]">3 · Storage Scaling (Cloud Object Storage + Retention)</div>
+                  <p className="mt-1 text-[#4B5565]">
+                    Move uploaded PDFs/images from local disk to <strong>AWS S3 or Cloudflare R2</strong> so server disk never fills up. Keep the built-in <strong>Document Retention Cleanup</strong> active to auto-purge expired files.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#E6E0F5] bg-[#FAF9FF] p-3.5">
+                  <div className="font-bold text-[#4520B8]">4 · Server &amp; Database Load Handling</div>
+                  <p className="mt-1 text-[#4B5565]">
+                    Offload PDF extraction, emails, and push notifications to a <strong>Redis + Background Worker</strong> queue, use <strong>PostgreSQL Connection Pooling (PgBouncer)</strong>, and scale <code>vivoquest-api</code> horizontally behind a Load Balancer.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#E6E0F5] bg-[#FAF9FF] p-3.5">
+                  <div className="font-bold text-[#4520B8]">5 · Patient Data Security (AI &amp; Files)</div>
+                  <p className="mt-1 text-[#4B5565]">
+                    Never send unmasked patient PII to free AI APIs. Use <strong>on-server local OCR</strong> or mask name/phone/address before calling a paid Zero-Data-Retention API. Keep all documents behind short-lived signed URLs.
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }

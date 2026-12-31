@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Download, FileUp, ShieldAlert, UploadCloud } from "lucide-react";
+import { ArrowLeft, ClipboardList, Clock, Download, FileText, FileUp, Mail, MapPin, Phone, ShieldAlert, Stethoscope, UploadCloud, User } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import PatientExtrasAndWoundsSection from "@/components/PatientExtrasAndWoundsSection";
 import SectionErrorBoundary from "@/components/SectionErrorBoundary";
@@ -30,11 +30,17 @@ interface PatientDetail {
   year_of_birth?: number;
   phone: string;
   address: string;
+  city?: string;
+  service_zone?: string;
   patient_user_id?: number | null;
+  patient_user_email?: string | null;
   assigned_nurse_id?: number | null;
+  assigned_nurse_name?: string | null;
+  assigned_nurse_phone?: string | null;
   price_per_visit?: number | null;
   total_price?: number | null;
   template_ids?: number[];
+  location?: { home_lat?: number; home_lng?: number; label?: string } | null;
 }
 
 interface PatientFile {
@@ -514,12 +520,15 @@ export default function AdminPatientDetailPage() {
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <Link href="/admin/accounts">
-              <Button variant="secondary" size="sm">
-                <ArrowLeft className="h-4 w-4" />
-                Patients
-              </Button>
-            </Link>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => (window.history.length > 1 ? router.back() : router.push("/admin/visits"))}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ArrowLeft className="h-4 w-4 shrink-0" />
+              <span>Back</span>
+            </Button>
             {patient?.care_patient_id && (
               <Badge tone="neutral">CARE ID: {patient.care_patient_id.slice(0, 8)}…</Badge>
             )}
@@ -543,41 +552,147 @@ export default function AdminPatientDetailPage() {
           </Card>
         ) : (
           <>
-            <Tabs
-              tabs={[
+            {/* VivoQuest Patient Profile Hero Card */}
+            <div className="rounded-2xl border border-[#E4DFF5] bg-gradient-to-r from-[#4520B8] via-[#5A32D6] to-[#6D44E8] p-5 text-white shadow-lg shadow-[#4520B8]/15">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                <div className="flex items-start gap-4">
+                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 text-xl font-extrabold text-white backdrop-blur-sm">
+                    {(patient?.name || "P").trim().slice(0, 2).toUpperCase()}
+                  </div>
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h1 className="text-xl font-extrabold tracking-tight text-white">
+                        {patient?.name || `Patient #${patientId}`}
+                      </h1>
+                      {patient?.sex && (
+                        <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-white">
+                          {patient.sex}{patient.year_of_birth ? ` · ${new Date().getFullYear() - patient.year_of_birth} yrs` : ""}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-white/90">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Phone className="h-3.5 w-3.5" />
+                        {patient?.phone || "No phone"}
+                      </span>
+                      {patient?.patient_user_email && (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Mail className="h-3.5 w-3.5" />
+                          {patient.patient_user_email}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1.5">
+                        <MapPin className="h-3.5 w-3.5" />
+                        {patient?.address || patient?.city || "Location not set"}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white">
+                        <Stethoscope className="h-3.5 w-3.5" />
+                        Assigned Nurse:{" "}
+                        {patient?.assigned_nurse_name
+                          ? `${patient.assigned_nurse_name}${patient.assigned_nurse_phone ? ` (${patient.assigned_nurse_phone})` : ""}`
+                          : "Not assigned yet"}
+                      </span>
+                      {patient?.location?.home_lat && patient?.location?.home_lng && (
+                        <a
+                          href={`https://maps.google.com/?q=${patient.location.home_lat},${patient.location.home_lng}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1 text-xs font-bold text-[#4520B8] hover:bg-[#FAF8FF]"
+                        >
+                          <MapPin className="h-3 w-3" />
+                          Open Map
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:shrink-0">
+                  {[
+                    { label: "Visits", val: visits.length },
+                    { label: "Files", val: files.length },
+                    { label: "Plans", val: plans.length },
+                    { label: "Per Visit", val: patient?.price_per_visit ? `₹${patient.price_per_visit}` : "—" },
+                  ].map((s) => (
+                    <div key={s.label} className="rounded-xl bg-white/12 px-3.5 py-2 text-center backdrop-blur-sm">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-white/75">{s.label}</div>
+                      <div className="mt-0.5 text-base font-extrabold text-white">{s.val}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Sleek VivoQuest Pill Tabs */}
+            <div className="flex flex-wrap gap-1.5 rounded-2xl border border-[#E4DFF5] bg-[#FAF8FF] p-1.5">
+              {[
                 { key: "overview", label: "Overview" },
                 { key: "files", label: `Discharge Files (${files.length})` },
                 { key: "plan", label: `Care Plan (${plans.length})` },
                 { key: "visits", label: `Visits (${visits.length})` },
                 { key: "family", label: "Family & Login" },
                 { key: "pricing", label: "Pricing" },
-              ]}
-              activeKey={activeTab}
-              onChange={setActiveTab}
-            />
+              ].map((t) => {
+                const active = activeTab === t.key;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setActiveTab(t.key)}
+                    className={`rounded-xl px-4 py-2 text-xs font-bold transition cursor-pointer ${
+                      active
+                        ? "bg-[#4520B8] text-white shadow-sm"
+                        : "text-[#4B5565] hover:bg-white hover:text-[#4520B8]"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
 
             {activeTab === "overview" && (
               <SectionErrorBoundary title="Overview">
                 <div className="grid gap-6 lg:grid-cols-2">
-                  <Card title="Patient Details">
-                    <dl className="space-y-2.5 text-[15px]">
-                      <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
-                        <dt className="text-slate-500">Name</dt>
-                        <dd className="font-semibold text-slate-900">{patient?.name || "—"}</dd>
+                  <Card title="Patient & Location Details" subtitle="Verified contact, home location & assigned nurse">
+                    <dl className="space-y-3 text-sm">
+                      <div className="flex items-center justify-between gap-4 rounded-xl bg-[#FAF8FF] px-3.5 py-2.5">
+                        <dt className="inline-flex items-center gap-2 text-xs font-semibold text-[#667085]">
+                          <User className="h-3.5 w-3.5 text-[#4520B8]" /> Full Name
+                        </dt>
+                        <dd className="font-bold text-[#17143A]">{patient?.name || "—"}</dd>
                       </div>
-                      <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
-                        <dt className="text-slate-500">Sex / Birth Year</dt>
-                        <dd className="font-medium capitalize text-slate-900">
-                          {patient?.sex || "—"} / {patient?.year_of_birth ?? "—"}
+                      <div className="flex items-center justify-between gap-4 rounded-xl bg-[#FAF8FF] px-3.5 py-2.5">
+                        <dt className="inline-flex items-center gap-2 text-xs font-semibold text-[#667085]">
+                          <Phone className="h-3.5 w-3.5 text-[#4520B8]" /> Phone
+                        </dt>
+                        <dd className="font-semibold text-[#17143A]">{patient?.phone || "—"}</dd>
+                      </div>
+                      <div className="flex items-center justify-between gap-4 rounded-xl bg-[#FAF8FF] px-3.5 py-2.5">
+                        <dt className="inline-flex items-center gap-2 text-xs font-semibold text-[#667085]">
+                          <Mail className="h-3.5 w-3.5 text-[#4520B8]" /> Email
+                        </dt>
+                        <dd className="font-semibold text-[#17143A]">{patient?.patient_user_email || "—"}</dd>
+                      </div>
+                      <div className="flex items-start justify-between gap-4 rounded-xl bg-[#FAF8FF] px-3.5 py-2.5">
+                        <dt className="inline-flex items-center gap-2 text-xs font-semibold text-[#667085]">
+                          <MapPin className="h-3.5 w-3.5 text-[#4520B8]" /> Address / Location
+                        </dt>
+                        <dd className="text-right font-semibold text-[#17143A]">
+                          {patient?.address || patient?.city || "—"}
                         </dd>
                       </div>
-                      <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
-                        <dt className="text-slate-500">Phone</dt>
-                        <dd className="font-medium text-slate-900">{patient?.phone || "—"}</dd>
-                      </div>
-                      <div className="flex justify-between gap-4">
-                        <dt className="text-slate-500">Address</dt>
-                        <dd className="text-right font-medium text-slate-900">{patient?.address || "—"}</dd>
+                      <div className="flex items-center justify-between gap-4 rounded-xl border border-[#E4DFF5] bg-[#F4F0FF] px-3.5 py-2.5">
+                        <dt className="inline-flex items-center gap-2 text-xs font-bold text-[#4520B8]">
+                          <Stethoscope className="h-3.5 w-3.5" /> Assigned Nurse
+                        </dt>
+                        <dd className="font-bold text-[#4520B8]">
+                          {patient?.assigned_nurse_name
+                            ? `${patient.assigned_nurse_name}${patient.assigned_nurse_phone ? ` · ${patient.assigned_nurse_phone}` : ""}`
+                            : "Not assigned"}
+                        </dd>
                       </div>
                     </dl>
                   </Card>
@@ -673,14 +788,22 @@ export default function AdminPatientDetailPage() {
                     {files.length === 0 ? (
                       <EmptyState title="No files uploaded" description="Upload a discharge summary above to get started." />
                     ) : (
-                      <ul className="divide-y divide-slate-200">
+                      <div className="space-y-3">
                         {files.map((f) => (
-                          <li key={f.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                            <div>
-                              <div className="font-semibold text-slate-900">{f.file_name}</div>
-                              <div className="text-xs text-slate-500">
-                                {f.mime_type} • {Math.round(f.size_bytes / 1024)} KB •{" "}
-                                {new Date(f.created_at).toLocaleString()}
+                          <div
+                            key={f.id}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E4DFF5] bg-[#FAF8FF]/70 p-4 transition hover:border-[#4520B8]/40 hover:bg-white"
+                          >
+                            <div className="flex items-center gap-3">
+                              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAE4FF] text-[#4520B8]">
+                                <FileText className="h-5 w-5" />
+                              </span>
+                              <div>
+                                <div className="text-sm font-bold text-[#17143A]">{f.file_name}</div>
+                                <div className="text-xs text-[#667085]">
+                                  {f.mime_type} • {Math.round(f.size_bytes / 1024)} KB •{" "}
+                                  {new Date(f.created_at).toLocaleString()}
+                                </div>
                               </div>
                             </div>
                             <div className="flex items-center gap-2">
@@ -698,9 +821,9 @@ export default function AdminPatientDetailPage() {
                                 Create Draft Plan
                               </Button>
                             </div>
-                          </li>
+                          </div>
                         ))}
-                      </ul>
+                      </div>
                     )}
                   </Card>
                 </div>
@@ -716,24 +839,34 @@ export default function AdminPatientDetailPage() {
                       description="Go to the Discharge Files tab and click Create Draft Plan on an uploaded file."
                     />
                   ) : (
-                    <ul className="divide-y divide-slate-200">
+                    <div className="space-y-3">
                       {plans.map((pl) => (
-                        <li key={pl.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                        <div
+                          key={pl.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E4DFF5] bg-[#FAF8FF]/70 p-4 transition hover:border-[#4520B8]/40 hover:bg-white"
+                        >
                           <div className="flex items-center gap-3">
-                            <span className="font-semibold text-slate-900">Plan #{pl.id}</span>
-                            <StatusChip status={pl.status} />
-                            <span className="text-xs text-slate-500">
-                              Created {new Date(pl.created_at).toLocaleString()}
+                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAE4FF] text-[#4520B8]">
+                              <ClipboardList className="h-5 w-5" />
                             </span>
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-extrabold text-[#17143A]">Plan #{pl.id}</span>
+                                <StatusChip status={pl.status} />
+                              </div>
+                              <div className="text-xs text-[#667085]">
+                                Created {new Date(pl.created_at).toLocaleString()}
+                              </div>
+                            </div>
                           </div>
                           <Link href={`/doctor/plans/${pl.id}`}>
                             <Button variant="secondary" size="sm">
                               Doctor Review Link
                             </Button>
                           </Link>
-                        </li>
+                        </div>
                       ))}
-                    </ul>
+                    </div>
                   )}
                 </Card>
               </SectionErrorBoundary>
@@ -767,24 +900,38 @@ export default function AdminPatientDetailPage() {
                       }
                     />
                   ) : (
-                    <ul className="divide-y divide-slate-200">
+                    <div className="space-y-3">
                       {visits.map((v) => (
-                        <li key={v.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                          <div>
-                            <span className="font-semibold text-slate-900">
-                              Visit #{v.id} — {v.visit_date} at {v.visit_time}
+                        <div
+                          key={v.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E4DFF5] bg-[#FAF8FF]/70 p-4 transition hover:border-[#4520B8]/40 hover:bg-white"
+                        >
+                          <div className="flex items-center gap-3">
+                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAE4FF] text-[#4520B8]">
+                              <Clock className="h-5 w-5" />
                             </span>
-                            <div className="text-sm text-slate-500">
-                              Nurse: {v.nurse_name || "Unassigned"}
-                              {v.status === "COMPLETED" && v.completed_at
-                                ? ` • Completed ${new Date(v.completed_at).toLocaleDateString()}`
-                                : ""}
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-extrabold text-[#17143A]">
+                                  Visit #{v.id}
+                                </span>
+                                <span className="text-xs font-bold text-[#4520B8]">
+                                  {v.visit_date} at {v.visit_time}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 inline-flex items-center gap-1.5 text-xs text-[#667085]">
+                                <Stethoscope className="h-3.5 w-3.5 text-[#18845B]" />
+                                <span>Nurse: {v.nurse_name || "Unassigned"}</span>
+                                {v.status === "COMPLETED" && v.completed_at
+                                  ? ` • Completed ${new Date(v.completed_at).toLocaleDateString()}`
+                                  : ""}
+                              </div>
                             </div>
                           </div>
                           <StatusChip status={v.status} />
-                        </li>
+                        </div>
                       ))}
-                    </ul>
+                    </div>
                   )}
                 </Card>
               </SectionErrorBoundary>

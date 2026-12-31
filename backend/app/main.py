@@ -832,24 +832,38 @@ _SIDEBAR_BADGES_CACHE: tuple[float, dict] | None = None
 
 @app.get("/admin/sidebar-badges")
 def admin_sidebar_badges(
+    fresh: bool = Query(False),
     _admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    """Admin-only: integer counts for sidebar action badges (60s cache, no patient details)."""
+    """Admin-only: integer counts for sidebar action badges (5s cache, bypassable with fresh=true)."""
     global _SIDEBAR_BADGES_CACHE
     now_mono = time.monotonic()
-    if _SIDEBAR_BADGES_CACHE and (now_mono - _SIDEBAR_BADGES_CACHE[0]) < 60.0:
+    if not fresh and _SIDEBAR_BADGES_CACHE and (now_mono - _SIDEBAR_BADGES_CACHE[0]) < 5.0:
         return _SIDEBAR_BADGES_CACHE[1]
 
+    unread_notifs = (
+        db.query(Notification)
+        .filter(
+            Notification.user_id == _admin.id,
+            Notification.is_read.is_(False),
+            Notification.is_dismissed.is_(False),
+        )
+        .count()
+    )
     payload = {
         "support_queue": db.query(SupportRequest).filter(SupportRequest.status == "OPEN").count(),
         "extra_care_requests": db.query(CareRequest)
         .filter(CareRequest.status.in_(("paid", "matching", "unmatched")))
         .count(),
+        "care_cases": db.query(CareCase)
+        .filter(CareCase.status.in_(("inquiry", "paid")))
+        .count(),
         "cover_requests": db.query(CoverRequest).filter(CoverRequest.status == "PENDING").count(),
         "patient_support": db.query(SupportThread).filter(SupportThread.status == "OPEN").count(),
         "concerns": db.query(ConcernReport).filter(func.lower(ConcernReport.status) == "open").count(),
         "service_leads": db.query(ServiceLead).filter(ServiceLead.status == "new").count(),
+        "unread_notifications": unread_notifs,
     }
     _SIDEBAR_BADGES_CACHE = (now_mono, payload)
     return payload
@@ -1494,6 +1508,24 @@ def get_patient_detail(
         or (linked_user.phone if linked_user and linked_user.phone else "")
         or (getattr(row, "emergency_contact_phone", "") or "")
     )
+    raw_care_name = (care_data.get("name") or "").strip()
+    resolved_name = (
+        raw_care_name
+        if raw_care_name and raw_care_name != "(CARE unavailable)"
+        else (linked_user.full_name if linked_user and linked_user.full_name else f"Patient #{row.id}")
+    )
+    loc_parts = [
+        p.strip()
+        for p in [
+            pat_loc.label if pat_loc and pat_loc.label else "",
+            getattr(row, "service_zone", "") or "",
+            getattr(row, "city", "") or "",
+            getattr(row, "state", "") or "",
+        ]
+        if p and p.strip()
+    ]
+    resolved_addr = (care_data.get("address") or "").strip() or ", ".join(dict.fromkeys(loc_parts))
+    assigned_nurse_u = _resolve_assigned_nurse_for_patient(db, row)
     return {
         "id": row.id,
         "care_patient_id": row.care_patient_id,
@@ -1502,16 +1534,18 @@ def get_patient_detail(
         "patient_user_id": row.patient_user_id,
         "patient_user_email": linked_user.email if linked_user else None,
         "patient_user_name": linked_user.full_name if linked_user else None,
-        "assigned_nurse_id": row.assigned_nurse_id,
+        "assigned_nurse_id": assigned_nurse_u.id if assigned_nurse_u else row.assigned_nurse_id,
+        "assigned_nurse_name": assigned_nurse_u.full_name if assigned_nurse_u else None,
+        "assigned_nurse_phone": assigned_nurse_u.phone if assigned_nurse_u else None,
         "price_per_visit": row.price_per_visit,
         "total_price": row.total_price,
         "visit_count": visit_count,
         "template_ids": json.loads(row.template_ids_json or "[]"),
-        "name": care_data.get("name", "") or (linked_user.full_name if linked_user else ""),
+        "name": resolved_name,
         "sex": care_data.get("gender", ""),
         "year_of_birth": care_data.get("year_of_birth"),
         "phone": phone_val,
-        "address": care_data.get("address", ""),
+        "address": resolved_addr,
         "city": getattr(row, "city", "Mumbai") or "Mumbai",
         "state": getattr(row, "state", "Maharashtra") or "Maharashtra",
         "service_zone": getattr(row, "service_zone", "") or "",
@@ -3664,7 +3698,7 @@ def list_notifications(
         db.query(Notification)
         .filter(Notification.user_id == user.id, Notification.is_dismissed.is_(False))
         .order_by(Notification.id.desc())
-        .limit(50)
+        .limit(200)
         .all()
     )
     return [
@@ -3686,11 +3720,13 @@ def mark_notification_read(
     db: Session = Depends(get_db),
 ):
     """Mark a notification as read."""
+    global _SIDEBAR_BADGES_CACHE
     n = db.query(Notification).filter(Notification.id == notif_id, Notification.user_id == user.id).first()
     if not n:
         raise HTTPException(status_code=404, detail="Notification not found")
     n.is_read = True
     db.commit()
+    _SIDEBAR_BADGES_CACHE = None
     return {"id": n.id, "is_read": n.is_read}
 
 
@@ -3700,6 +3736,7 @@ def mark_all_notifications_read(
     db: Session = Depends(get_db),
 ):
     """Mark all active notifications for the logged-in user as read."""
+    global _SIDEBAR_BADGES_CACHE
     updated = (
         db.query(Notification)
         .filter(
@@ -3710,6 +3747,7 @@ def mark_all_notifications_read(
         .update({"is_read": True}, synchronize_session=False)
     )
     db.commit()
+    _SIDEBAR_BADGES_CACHE = None
     return {"marked_read": updated}
 
 
@@ -3720,12 +3758,14 @@ def dismiss_notification(
     db: Session = Depends(get_db),
 ):
     """Dismiss a notification from the active notification list."""
+    global _SIDEBAR_BADGES_CACHE
     n = db.query(Notification).filter(Notification.id == notif_id, Notification.user_id == user.id).first()
     if not n:
         raise HTTPException(status_code=404, detail="Notification not found")
     n.is_dismissed = True
     n.is_read = True
     db.commit()
+    _SIDEBAR_BADGES_CACHE = None
     return {"id": n.id, "is_dismissed": True}
 
 
@@ -5471,6 +5511,29 @@ def _find_active_cover_for_nurse_patient(db: Session, nurse_id: int, patient_id:
     return None
 
 
+def _resolve_assigned_nurse_for_patient(db: Session, patient: Patient) -> User | None:
+    """Return the patient's primary assigned nurse, or the nurse from an active Extra Care request."""
+    assigned_nurse = (
+        db.query(User).filter(User.id == patient.assigned_nurse_id).first()
+        if patient.assigned_nurse_id
+        else None
+    )
+    if not assigned_nurse:
+        active_cr = (
+            db.query(CareRequest)
+            .filter(
+                CareRequest.patient_id == patient.id,
+                CareRequest.assigned_nurse_id.isnot(None),
+                CareRequest.status.in_(("accepted", "in_progress", "completed")),
+            )
+            .order_by(CareRequest.id.desc())
+            .first()
+        )
+        if active_cr and active_cr.assigned_nurse_id:
+            assigned_nurse = db.query(User).filter(User.id == active_cr.assigned_nurse_id).first()
+    return assigned_nurse
+
+
 def _resolve_care_circle_chat_access(
     db: Session,
     user: User,
@@ -5482,20 +5545,7 @@ def _resolve_care_circle_chat_access(
         patient = db.query(Patient).filter(Patient.patient_user_id == user.id).first()
         if not patient:
             raise HTTPException(status_code=403, detail="No linked patient record")
-        assigned_nurse = db.query(User).filter(User.id == patient.assigned_nurse_id).first() if patient.assigned_nurse_id else None
-        if not assigned_nurse:
-            active_cr = (
-                db.query(CareRequest)
-                .filter(
-                    CareRequest.patient_id == patient.id,
-                    CareRequest.assigned_nurse_id.isnot(None),
-                    CareRequest.status.in_(("accepted", "in_progress", "completed")),
-                )
-                .order_by(CareRequest.id.desc())
-                .first()
-            )
-            if active_cr and active_cr.assigned_nurse_id:
-                assigned_nurse = db.query(User).filter(User.id == active_cr.assigned_nurse_id).first()
+        assigned_nurse = _resolve_assigned_nurse_for_patient(db, patient)
         return patient, user, assigned_nurse, None, None
 
     if role == "family":
@@ -5515,7 +5565,7 @@ def _resolve_care_circle_chat_access(
         if not patient:
             raise HTTPException(status_code=404, detail="Patient not found")
         pat_user = db.query(User).filter(User.id == patient.patient_user_id).first() if patient.patient_user_id else None
-        assigned_nurse = db.query(User).filter(User.id == patient.assigned_nurse_id).first() if patient.assigned_nurse_id else None
+        assigned_nurse = _resolve_assigned_nurse_for_patient(db, patient)
         since = getattr(consent, "chat_joined_at", None) or consent.created_at
         return patient, pat_user, assigned_nurse, since, None
 
@@ -7167,10 +7217,9 @@ def get_family_home(
             patient_condition = diag
 
     assigned_nurse_name = ""
-    if patient.assigned_nurse_id:
-        nurse_u = db.query(User).filter(User.id == patient.assigned_nurse_id).first()
-        if nurse_u and nurse_u.full_name:
-            assigned_nurse_name = nurse_u.full_name.strip()
+    nurse_u = _resolve_assigned_nurse_for_patient(db, patient)
+    if nurse_u and nurse_u.full_name:
+        assigned_nurse_name = nurse_u.full_name.strip()
 
     care_circle: list[str] = [first_name]
     if assigned_nurse_name:
@@ -12488,8 +12537,8 @@ def admin_list_replacements(
     all_active_visits = (
         db.query(Visit)
         .filter(Visit.status != "CANCELLED")
-        .order_by(Visit.visit_date.desc(), Visit.id.desc())
-        .limit(300)
+        .order_by(Visit.visit_date.asc(), Visit.visit_time.asc(), Visit.id.asc())
+        .limit(500)
         .all()
     )
     visit_ids_needed = {v.id for v in needs} | {cr.visit_id for cr in cover_reqs} | {v.id for v in all_active_visits}
@@ -12537,6 +12586,15 @@ def admin_list_replacements(
         p_email = (p_usr.email if p_usr and p_usr.email else "") or ""
         p_area = (getattr(pat, "service_zone", "") or getattr(pat, "city", "") or "Mumbai").strip() if pat else "Mumbai"
         p_addr = (ploc.label if ploc and ploc.label else "") or p_area
+        n_usr = users_by_id.get(v.nurse_id) if v.nurse_id else None
+        n_email = (n_usr.email if n_usr and n_usr.email else "") or ""
+        n_phone = (n_usr.phone if n_usr and n_usr.phone else "") or ""
+        unassigned_reason = ""
+        if not v.nurse_id:
+            if getattr(v, "needs_nurse", False):
+                unassigned_reason = "No matching nurse available in area or previous nurse declined/timed out."
+            else:
+                unassigned_reason = "Nurse not yet assigned for this scheduled visit."
 
         cr_id = getattr(v, "care_request_id", None)
         cr_row = crs_by_id.get(cr_id) if cr_id else None
@@ -12552,16 +12610,32 @@ def admin_list_replacements(
                 benefit += f" — {note_lbl}"
             amt_paise = getattr(cr_row, "price_total_paise", None)
             amt_inr = (amt_paise // 100) if amt_paise else getattr(cr_row, "price_total", None)
+            ec_pay = (
+                db.query(ExtraCarePayment)
+                .filter(ExtraCarePayment.care_request_id == cr_row.id)
+                .order_by(ExtraCarePayment.id.desc())
+                .first()
+            )
+            pay_st = getattr(cr_row, "payment_status", None) or "pending"
+            if not v.nurse_id and pay_st != "paid":
+                unassigned_reason = f"Payment status is '{pay_st}' — nurse assignment waits until payment is confirmed."
             return {
                 "staff_type": getattr(v, "staff_type", None) or cr_row.staff_type or "nursing",
                 "patient_email": p_email,
                 "patient_address": p_addr,
+                "patient_lat": ploc.home_lat if ploc else None,
+                "patient_lng": ploc.home_lng if ploc else None,
+                "nurse_email": n_email,
+                "nurse_phone": n_phone,
                 "visit_kind": "extra_care",
                 "visit_kind_label": "Extra Care Visit",
                 "care_request_id": cr_row.id,
                 "visit_benefit": benefit,
-                "payment_status": (getattr(cr_row, "payment_status", None) or "pending"),
+                "payment_status": pay_st,
                 "amount_inr": amt_inr,
+                "receipt_number": ec_pay.receipt_number if ec_pay else "",
+                "gateway_payment_id": ec_pay.gateway_payment_id if ec_pay else "",
+                "unassigned_reason": unassigned_reason,
             }
 
         plan_row = plans_by_id.get(v.plan_id) if getattr(v, "plan_id", None) else None
@@ -12583,31 +12657,38 @@ def admin_list_replacements(
             "staff_type": getattr(v, "staff_type", None) or "nursing",
             "patient_email": p_email,
             "patient_address": p_addr,
+            "patient_lat": ploc.home_lat if ploc else None,
+            "patient_lng": ploc.home_lng if ploc else None,
+            "nurse_email": n_email,
+            "nurse_phone": n_phone,
             "visit_kind": "regular",
             "visit_kind_label": "Regular Home Care",
             "care_request_id": None,
             "visit_benefit": benefit,
             "payment_status": "plan_covered",
-            "amount_inr": None,
+            "amount_inr": (getattr(v, "price_total_paise", None) // 100) if getattr(v, "price_total_paise", None) else None,
+            "receipt_number": "",
+            "gateway_payment_id": "",
+            "unassigned_reason": unassigned_reason,
         }
 
+    pat_contact_cache: dict[int, tuple[str, str, str]] = {}
+
     def _pat_contact(patient_id: int) -> tuple[str, str, str]:
+        if patient_id in pat_contact_cache:
+            return pat_contact_cache[patient_id]
         pat = patients_by_id.get(patient_id)
         if not pat:
-            return f"Patient #{patient_id}", "", "Mumbai"
+            res = (f"Patient #{patient_id}", "", "Mumbai")
+            pat_contact_cache[patient_id] = res
+            return res
         area = (getattr(pat, "service_zone", "") or getattr(pat, "city", "") or "Mumbai").strip()
         p_usr = users_by_id.get(pat.patient_user_id) if pat.patient_user_id else None
         phone = (p_usr.phone if p_usr and p_usr.phone else "") or (getattr(pat, "emergency_contact_phone", "") or "")
         name = (p_usr.full_name if p_usr and p_usr.full_name else "") or f"Patient #{patient_id}"
-        try:
-            m_name, m_phone = get_patient_meta(pat)
-            if m_name and not m_name.startswith("Patient #"):
-                name = m_name
-            if m_phone:
-                phone = m_phone
-        except Exception:
-            pass
-        return name, phone, area
+        res = (name, phone, area)
+        pat_contact_cache[patient_id] = res
+        return res
 
     area_alerts: list[dict] = []
     latest_alert_by_visit: dict[int, dict] = {}
@@ -15397,13 +15478,25 @@ def _build_patient_profile_response(db: Session, user: User, patient: Patient) -
             pending_map[pr.change_type] = pr.new_value
 
     phone_val = user.phone or care_pat.get("phone_number") or ""
+    addr_obj = _parse_care_address(care_pat.get("address", ""), care_pat.get("pincode"))
+    if not addr_obj.get("line") and not addr_obj.get("city"):
+        ploc = db.query(PatientLocation).filter(PatientLocation.patient_id == patient.id).order_by(PatientLocation.id.desc()).first()
+        lbl = (ploc.label if ploc and ploc.label else "").strip()
+        parts = [p.strip() for p in lbl.split(",") if p.strip()]
+        pin_guess = parts[-1] if parts and parts[-1].isdigit() and len(parts[-1]) in (5, 6) else ""
+        addr_obj = {
+            "line": parts[0] if parts else "",
+            "city": (getattr(patient, "city", "") or "").strip() or (parts[1] if len(parts) > 1 else ""),
+            "state": (getattr(patient, "state", "") or "").strip() or (parts[2] if len(parts) > 2 else ""),
+            "pincode": pin_guess,
+        }
     return {
         "patient_id": patient.id,
         "full_name": care_pat.get("name") or user.full_name,
         "email": user.email,
         "phone": phone_val,
         "role": user.role.name,
-        "address": _parse_care_address(care_pat.get("address", ""), care_pat.get("pincode")),
+        "address": addr_obj,
         "date_of_birth": care_pat.get("date_of_birth") or "",
         "gender": care_pat.get("gender") or "",
         "emergency_contact_name": patient.emergency_contact_name or "",
@@ -15447,14 +15540,28 @@ def update_patient_profile(
         changed_fields.append("full_name")
 
     if body.address is not None:
-        city_state = ", ".join(x for x in [body.address.city.strip(), body.address.state.strip()] if x)
-        addr_lines = "\n".join(x for x in [body.address.line.strip(), city_state] if x)
-        care_patch["address"] = addr_lines
+        city_val = body.address.city.strip()
+        state_val = body.address.state.strip()
+        line_val = body.address.line.strip()
         pin = body.address.pincode.strip()
+        city_state = ", ".join(x for x in [city_val, state_val] if x)
+        addr_lines = "\n".join(x for x in [line_val, city_state] if x)
+        care_patch["address"] = addr_lines
         if pin:
             if not pin.isdigit() or len(pin) not in (5, 6):
                 raise HTTPException(status_code=422, detail="Invalid pincode format")
             care_patch["pincode"] = int(pin)
+        if city_val:
+            patient.city = city_val
+        if state_val:
+            patient.state = state_val
+        full_label = ", ".join(x for x in [line_val, city_val, state_val, pin] if x)
+        if full_label:
+            ploc = db.query(PatientLocation).filter(PatientLocation.patient_id == patient.id).order_by(PatientLocation.id.desc()).first()
+            if ploc:
+                ploc.label = full_label
+            else:
+                db.add(PatientLocation(patient_id=patient.id, label=full_label, home_lat=0.0, home_lng=0.0))
         changed_fields.append("address")
 
     if body.date_of_birth is not None:
@@ -15487,8 +15594,8 @@ def update_patient_profile(
     if care_patch:
         try:
             care_client.update_patient(patient.care_patient_id, care_patch)
-        except httpx.HTTPError:
-            raise HTTPException(status_code=502, detail="Could not update demographics in CARE EMR")
+        except httpx.HTTPError as exc:
+            logging.getLogger("vivoquest").warning("CARE EMR demographics sync skipped for patient %s: %s", patient.id, exc)
 
     verification_info: dict[str, dict] = {}
     if body.email is not None and body.email.lower() != user.email.lower():
@@ -24266,7 +24373,7 @@ def admin_discharge_visits_summary(
     week_end_d = today_d + timedelta(days=7)
     month_prefix = today_d.strftime("%Y-%m")
 
-    base_q = db.query(Visit).filter(Visit.care_request_id.is_(None))
+    base_q = db.query(Visit)
     all_visits = base_q.order_by(Visit.visit_date.asc(), Visit.visit_time.asc(), Visit.id.asc()).all()
 
     visit_ids = [v.id for v in all_visits]
@@ -24539,8 +24646,13 @@ def admin_discharge_visits_summary(
             continue
         if area != "all" and r["service_area"].lower() != area.lower():
             continue
-        if status_filter != "all" and r["display_status"].lower() != status_filter.lower():
-            continue
+        if status_filter != "all":
+            sf = status_filter.lower()
+            if sf == "problems":
+                if r["display_status"] not in ("Needs nurse", "Not completed"):
+                    continue
+            elif r["display_status"].lower() != sf:
+                continue
         if staff_type != "all" and (r.get("staff_type") or "nursing").lower() != staff_type.lower():
             continue
         if nurse_id is not None and r["nurse_id"] != nurse_id:

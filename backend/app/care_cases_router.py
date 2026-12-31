@@ -740,12 +740,84 @@ def admin_list_care_cases(
     }
 
 
+def _extract_pdf_text_lightweight(raw: bytes) -> str:
+    """Best-effort pure-Python PDF text extractor for uncompressed/FlateDecode streams."""
+    import zlib
+
+    chunks: list[str] = []
+    # Check raw text strings first
+    for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, flags=re.DOTALL):
+        stream_bytes = m.group(1)
+        text_bytes = stream_bytes
+        try:
+            text_bytes = zlib.decompress(stream_bytes)
+        except Exception:
+            pass
+        # Extract PDF literal strings (...) inside Tj / TJ operators
+        for sm in re.finditer(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)", text_bytes):
+            s = sm.group(1).replace(rb"\(", b"(").replace(rb"\)", b")").replace(rb"\\", b"\\")
+            decoded = s.decode("latin-1", errors="ignore").strip()
+            if decoded:
+                chunks.append(decoded)
+    return " ".join(chunks).strip()
+
+
+def _parse_discharge_text_sections(text: str) -> dict[str, str]:
+    """Extract structured care fields from plain discharge summary text."""
+    clean = re.sub(r"\s+", " ", text or "").strip()
+    if len(clean) < 20:
+        return {}
+
+    def _grab(patterns: list[str]) -> str:
+        for pat in patterns:
+            m = re.search(pat, clean, flags=re.IGNORECASE)
+            if m and m.group(1).strip():
+                return m.group(1).strip(" :-;,.")
+        return ""
+
+    doc = _grab([
+        r"(?:doctor|consultant|dr\.?)\s*[:\-]?\s*([A-Za-z.\s]{3,60}?)(?=\s+(?:hospital|patient|diagnosis|date|age|medications|medicines|diet|nutrition|exercise|workout|visits)\b|$)",
+    ])
+    hosp = _grab([
+        r"(?:hospital|clinic|centre|center)\s*[:\-]?\s*([A-Za-z0-9,.\s]{3,70}?)(?=\s+(?:patient|doctor|diagnosis|date|medications|medicines|diet|nutrition|first\s*36)\b|$)",
+    ])
+    doctor_hospital = " — ".join(p for p in [f"Dr. {doc}" if doc and not doc.lower().startswith("dr") else doc, hosp] if p)
+
+    medicines = _grab([
+        r"(?:medications?|medicines?|rx|prescribed)\s*[:\-]\s*(.+?)(?=\s+(?:diet|nutrition|exercise|workout|physiotherapy|follow[\s\-]?up|visits|instructions|advice)\b|$)",
+    ])
+    nutrition = _grab([
+        r"(?:diet|nutrition|food)\s*(?:advice|plan)?\s*[:\-]\s*(.+?)(?=\s+(?:exercise|workout|physiotherapy|follow[\s\-]?up|visits|medications?|medicines?)\b|$)",
+    ])
+    workout = _grab([
+        r"(?:exercise|workout|physiotherapy|mobility|rehab)\s*(?:plan|advice)?\s*[:\-]\s*(.+?)(?=\s+(?:follow[\s\-]?up|visits|diet|nutrition|medications?|medicines?)\b|$)",
+    ])
+    first_36 = _grab([
+        r"(?:first\s*36\s*hours|immediate\s*care|post[\s\-]?discharge\s*instructions?|care\s*instructions?)\s*[:\-]\s*(.+?)(?=\s+(?:medications?|medicines?|diet|nutrition|exercise|workout|follow[\s\-]?up)\b|$)",
+    ])
+
+    if not any([doctor_hospital, medicines, nutrition, workout, first_36]):
+        return {}
+
+    return {
+        "doctor_hospital": doctor_hospital,
+        "first_36_hours": first_36,
+        "daily_medicines": medicines,
+        "daily_workout": workout,
+        "nutrition": nutrition,
+    }
+
+
 @router.get("/admin/care-cases/nurses")
 def admin_list_care_case_nurses(
+    city: str = Query("", max_length=64),
+    area: str = Query("", max_length=64),
+    visit_date: str = Query("", max_length=20),
+    visit_time: str = Query("10:00 AM", max_length=24),
     actor: User = Depends(require_roles("admin", "care_coordinator")),
     db: Session = Depends(get_db),
 ):
-    """List active nurses with city and service zones for CareCase visit scheduling."""
+    """List active nurses with city, service zones, and optional date/location availability."""
     _ = actor
     rows = (
         db.query(User, NurseProfile)
@@ -755,20 +827,125 @@ def admin_list_care_case_nurses(
         .order_by(User.full_name.asc())
         .all()
     )
+
+    check_window: tuple[datetime, datetime, datetime] | None = None
+    if visit_date.strip():
+        try:
+            check_window = compute_visit_window_utc(visit_date.strip(), visit_time.strip() or "10:00 AM")
+        except ValueError:
+            check_window = None
+
     items = []
     for u, prof in rows:
         if prof and not prof.is_active:
             continue
+        n_city = (prof.city if prof and prof.city else "Mumbai").strip()
+        n_zones = list(prof.service_zones or []) if prof else []
+        zones_lower = {z.strip().lower() for z in n_zones if z}
+
+        matches_city = (not city.strip()) or (n_city.lower() == city.strip().lower())
+        matches_area = (not area.strip()) or (not zones_lower) or (area.strip().lower() in zones_lower)
+        matches_location = matches_city and matches_area
+
+        is_free = True
+        busy_reason = ""
+        if check_window is not None:
+            start_utc, _, end_buf_utc = check_window
+            c_visit, c_req = find_nurse_conflict(db, u.id, start_utc, end_buf_utc)
+            unavail = find_nurse_unavailability_conflict(db, u.id, start_utc, end_buf_utc)
+            if unavail:
+                is_free = False
+                busy_reason = "On leave"
+            elif c_visit or c_req:
+                is_free = False
+                busy_reason = f"Busy on {visit_date.strip()}"
+
+        if not matches_location:
+            loc_label = f"Other area ({n_city})"
+        elif not is_free:
+            loc_label = busy_reason
+        else:
+            zone_hint = area.strip() if (area.strip() and matches_area) else n_city
+            loc_label = f"Free · {zone_hint}" if check_window is not None else zone_hint
+
         items.append(
             {
                 "id": u.id,
                 "full_name": u.full_name,
-                "city": prof.city if prof else "Mumbai",
-                "service_zones": list(prof.service_zones or []) if prof else [],
+                "city": n_city,
+                "service_zones": n_zones,
                 "staff_type": prof.staff_type if prof else "nursing",
+                "matches_location": matches_location,
+                "is_free": is_free,
+                "availability_label": loc_label,
             }
         )
+
+    items.sort(key=lambda x: (not x["matches_location"], not x["is_free"], x["full_name"].lower()))
     return {"items": items, "areas_by_city": LOCATION_CATALOG.get("Maharashtra", {})}
+
+
+@router.post("/admin/care-cases/{case_id}/extract")
+def admin_extract_care_case_document(
+    case_id: int,
+    actor: User = Depends(require_roles("admin", "care_coordinator")),
+    db: Session = Depends(get_db),
+):
+    """Read uploaded discharge summary and return structured fields for Admin to review & save."""
+    _ = actor
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if not case.documents:
+        raise HTTPException(status_code=404, detail="No documents uploaded for this case")
+
+    parsed: dict[str, str] = {}
+    source = "template_fallback"
+    base_dir = _docs_base_dir()
+
+    for doc in case.documents:
+        fpath = base_dir / doc.storage_path
+        if not fpath.is_file():
+            continue
+        raw = fpath.read_bytes()
+        if doc.mime_type == "application/pdf":
+            txt = _extract_pdf_text_lightweight(raw)
+            if txt:
+                parsed = _parse_discharge_text_sections(txt)
+                if parsed:
+                    source = "pdf_text"
+                    break
+
+    if not parsed:
+        from app.extractor import extract_plan
+
+        first_doc = case.documents[0]
+        fpath = base_dir / first_doc.storage_path
+        raw = fpath.read_bytes() if fpath.is_file() else b""
+        plan_data = extract_plan(raw, first_doc.original_filename, first_doc.mime_type)
+        meds = [
+            f"- {m.get('name', '')} ({m.get('dose', '')}, {m.get('timing', '')}, {m.get('duration', '')})"
+            for m in (plan_data.get("medicines") or [])
+        ]
+        nut = [f"- {line}" for line in (plan_data.get("nutrition_advice") or [])]
+        fu = plan_data.get("follow_up") or {}
+        parsed = {
+            "doctor_hospital": f"{fu.get('doctor', 'Attending Doctor')}".strip(),
+            "first_36_hours": fu.get("notes") or "Monitor vitals twice daily and ensure medication adherence.",
+            "daily_medicines": "\n".join(meds),
+            "daily_workout": "- Gentle assisted walking 10 mins twice daily\n- Deep breathing exercises",
+            "nutrition": "\n".join(nut),
+        }
+
+    return {
+        "source": source,
+        "doctor_hospital": parsed.get("doctor_hospital", ""),
+        "first_36_hours": parsed.get("first_36_hours", ""),
+        "daily_medicines": parsed.get("daily_medicines", ""),
+        "daily_workout": parsed.get("daily_workout", ""),
+        "nutrition": parsed.get("nutrition", ""),
+        "suggested_visit_count": 5,
+    }
 
 
 @router.get("/admin/care-cases/{case_id}")
@@ -1516,6 +1693,150 @@ def admin_send_care_case_payment_link(
     out = _serialize_case_detail(case, actor.id, db=db)
     out["email_sent"] = email_sent
     return out
+
+
+class ActiveCarePlanUpdateBody(BaseModel):
+    doctor_hospital: str = Field("", max_length=500)
+    first_36_hours: str = Field("", max_length=4000)
+    daily_routine: str = Field("", max_length=4000)
+    nutrition: str = Field("", max_length=4000)
+
+
+@router.patch("/admin/care-cases/{case_id}/active-plan")
+def admin_update_active_care_plan(
+    case_id: int,
+    body: ActiveCarePlanUpdateBody,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: edit a released/active CareCase plan so changes reflect immediately in the Patient App."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status not in ("released", "active"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only released or active care plans can be live-edited (current status: {case.status}).",
+        )
+
+    now = datetime.now(timezone.utc)
+    case.doctor_hospital = (body.doctor_hospital or "").strip()
+    case.first_36_hours = (body.first_36_hours or "").strip()
+    case.daily_routine = (body.daily_routine or "").strip()
+    case.nutrition = (body.nutrition or "").strip()
+    case.plan_version = (case.plan_version or 0) + 1
+    case.updated_at = now
+
+    db.add(
+        CareCasePlanVersion(
+            care_case_id=case.id,
+            version_number=case.plan_version,
+            doctor_hospital=case.doctor_hospital,
+            first_36_hours=case.first_36_hours,
+            daily_routine=case.daily_routine,
+            nutrition=case.nutrition,
+            edited_by_id=actor.id,
+        )
+    )
+
+    if case.care_plan_id:
+        cp = db.query(CarePlan).filter(CarePlan.id == case.care_plan_id).first()
+        if cp:
+            cp.plan_json = json.dumps({
+                "doctor_hospital": case.doctor_hospital,
+                "first_36_hours": case.first_36_hours,
+                "daily_routine": case.daily_routine,
+                "nutrition": case.nutrition,
+                "care_case_number": case.case_number,
+            })
+
+    if case.patient_id:
+        pat = db.query(Patient).filter(Patient.id == case.patient_id).first()
+        if pat and pat.patient_user_id:
+            db.add(Notification(user_id=pat.patient_user_id, text="Your care plan (medicines, nutrition, or routine) was updated by VivoQuest."))
+        if case.care_plan_id:
+            nurse_ids = {
+                v.nurse_id
+                for v in db.query(Visit).filter(Visit.plan_id == case.care_plan_id, Visit.nurse_id.isnot(None), Visit.status != "CANCELLED").all()
+            }
+            for nid in nurse_ids:
+                db.add(Notification(user_id=nid, text=f"Care plan updated for {case.case_number}. Please check latest medicines & routine."))
+
+    db.commit()
+    db.refresh(case)
+    log_audit(
+        db,
+        action="care_case_active_plan_updated",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"version={case.plan_version}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+@router.delete("/admin/care-cases/{case_id}/active-plan")
+def admin_delete_active_care_plan(
+    case_id: int,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: delete/cancel an active CarePlan from the Patient App while preserving completed visit audit history."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status not in ("released", "active"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only released or active care plans can be deleted from the app (current status: {case.status}).",
+        )
+
+    now = datetime.now(timezone.utc)
+    notified_nurses: set[int] = set()
+    if case.care_plan_id:
+        cp = db.query(CarePlan).filter(CarePlan.id == case.care_plan_id).first()
+        if cp:
+            cp.status = "CANCELLED"
+        open_visits = (
+            db.query(Visit)
+            .filter(
+                Visit.plan_id == case.care_plan_id,
+                Visit.status.notin_(("COMPLETED", "CANCELLED")),
+            )
+            .all()
+        )
+        for v in open_visits:
+            if v.nurse_id:
+                notified_nurses.add(v.nurse_id)
+            v.status = "CANCELLED"
+
+    case.doctor_hospital = ""
+    case.first_36_hours = ""
+    case.daily_routine = ""
+    case.nutrition = ""
+    case.status = "cancelled"
+    case.updated_at = now
+
+    if case.patient_id:
+        pat = db.query(Patient).filter(Patient.id == case.patient_id).first()
+        if pat and pat.patient_user_id:
+            db.add(Notification(user_id=pat.patient_user_id, text="Your current care plan was removed by VivoQuest Admin."))
+    for nid in notified_nurses:
+        db.add(Notification(user_id=nid, text=f"Care plan {case.case_number} was cancelled by Admin."))
+
+    db.commit()
+    db.refresh(case)
+    log_audit(
+        db,
+        action="care_case_active_plan_deleted",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
 
 
 def _finalize_care_case_paid(
@@ -2333,6 +2654,150 @@ def admin_release_care_case(
     return out
 
 
+class ActiveCarePlanUpdateBody(BaseModel):
+    doctor_hospital: str = Field("", max_length=500)
+    first_36_hours: str = Field("", max_length=4000)
+    daily_routine: str = Field("", max_length=4000)
+    nutrition: str = Field("", max_length=4000)
+
+
+@router.patch("/admin/care-cases/{case_id}/active-plan")
+def admin_update_active_care_plan(
+    case_id: int,
+    body: ActiveCarePlanUpdateBody,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: edit a released/active CareCase plan so changes reflect immediately in the Patient App."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status not in ("released", "active"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only released or active care plans can be live-edited (current status: {case.status}).",
+        )
+
+    now = datetime.now(timezone.utc)
+    case.doctor_hospital = (body.doctor_hospital or "").strip()
+    case.first_36_hours = (body.first_36_hours or "").strip()
+    case.daily_routine = (body.daily_routine or "").strip()
+    case.nutrition = (body.nutrition or "").strip()
+    case.plan_version = (case.plan_version or 0) + 1
+    case.updated_at = now
+
+    db.add(
+        CareCasePlanVersion(
+            care_case_id=case.id,
+            version_number=case.plan_version,
+            doctor_hospital=case.doctor_hospital,
+            first_36_hours=case.first_36_hours,
+            daily_routine=case.daily_routine,
+            nutrition=case.nutrition,
+            edited_by_id=actor.id,
+        )
+    )
+
+    if case.care_plan_id:
+        cp = db.query(CarePlan).filter(CarePlan.id == case.care_plan_id).first()
+        if cp:
+            cp.plan_json = json.dumps({
+                "doctor_hospital": case.doctor_hospital,
+                "first_36_hours": case.first_36_hours,
+                "daily_routine": case.daily_routine,
+                "nutrition": case.nutrition,
+                "care_case_number": case.case_number,
+            })
+
+    if case.patient_id:
+        pat = db.query(Patient).filter(Patient.id == case.patient_id).first()
+        if pat and pat.patient_user_id:
+            db.add(Notification(user_id=pat.patient_user_id, text="Your care plan (medicines, nutrition, or routine) was updated by VivoQuest."))
+        if case.care_plan_id:
+            nurse_ids = {
+                v.nurse_id
+                for v in db.query(Visit).filter(Visit.plan_id == case.care_plan_id, Visit.nurse_id.isnot(None), Visit.status != "CANCELLED").all()
+            }
+            for nid in nurse_ids:
+                db.add(Notification(user_id=nid, text=f"Care plan updated for {case.case_number}. Please check latest medicines & routine."))
+
+    db.commit()
+    db.refresh(case)
+    log_audit(
+        db,
+        action="care_case_active_plan_updated",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"version={case.plan_version}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+@router.delete("/admin/care-cases/{case_id}/active-plan")
+def admin_delete_active_care_plan(
+    case_id: int,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: delete/cancel an active CarePlan from the Patient App while preserving completed visit audit history."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status not in ("released", "active"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only released or active care plans can be deleted from the app (current status: {case.status}).",
+        )
+
+    now = datetime.now(timezone.utc)
+    notified_nurses: set[int] = set()
+    if case.care_plan_id:
+        cp = db.query(CarePlan).filter(CarePlan.id == case.care_plan_id).first()
+        if cp:
+            cp.status = "CANCELLED"
+        open_visits = (
+            db.query(Visit)
+            .filter(
+                Visit.plan_id == case.care_plan_id,
+                Visit.status.notin_(("COMPLETED", "CANCELLED")),
+            )
+            .all()
+        )
+        for v in open_visits:
+            if v.nurse_id:
+                notified_nurses.add(v.nurse_id)
+            v.status = "CANCELLED"
+
+    case.doctor_hospital = ""
+    case.first_36_hours = ""
+    case.daily_routine = ""
+    case.nutrition = ""
+    case.status = "cancelled"
+    case.updated_at = now
+
+    if case.patient_id:
+        pat = db.query(Patient).filter(Patient.id == case.patient_id).first()
+        if pat and pat.patient_user_id:
+            db.add(Notification(user_id=pat.patient_user_id, text="Your current care plan was removed by VivoQuest Admin."))
+    for nid in notified_nurses:
+        db.add(Notification(user_id=nid, text=f"Care plan {case.case_number} was cancelled by Admin."))
+
+    db.commit()
+    db.refresh(case)
+    log_audit(
+        db,
+        action="care_case_active_plan_deleted",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
 @router.post("/admin/care-cases/{case_id}/resend-app-link")
 def admin_resend_care_case_app_link(
     case_id: int,
@@ -2371,6 +2836,150 @@ def admin_resend_care_case_app_link(
     return out
 
 
+class ActiveCarePlanUpdateBody(BaseModel):
+    doctor_hospital: str = Field("", max_length=500)
+    first_36_hours: str = Field("", max_length=4000)
+    daily_routine: str = Field("", max_length=4000)
+    nutrition: str = Field("", max_length=4000)
+
+
+@router.patch("/admin/care-cases/{case_id}/active-plan")
+def admin_update_active_care_plan(
+    case_id: int,
+    body: ActiveCarePlanUpdateBody,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: edit a released/active CareCase plan so changes reflect immediately in the Patient App."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status not in ("released", "active"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only released or active care plans can be live-edited (current status: {case.status}).",
+        )
+
+    now = datetime.now(timezone.utc)
+    case.doctor_hospital = (body.doctor_hospital or "").strip()
+    case.first_36_hours = (body.first_36_hours or "").strip()
+    case.daily_routine = (body.daily_routine or "").strip()
+    case.nutrition = (body.nutrition or "").strip()
+    case.plan_version = (case.plan_version or 0) + 1
+    case.updated_at = now
+
+    db.add(
+        CareCasePlanVersion(
+            care_case_id=case.id,
+            version_number=case.plan_version,
+            doctor_hospital=case.doctor_hospital,
+            first_36_hours=case.first_36_hours,
+            daily_routine=case.daily_routine,
+            nutrition=case.nutrition,
+            edited_by_id=actor.id,
+        )
+    )
+
+    if case.care_plan_id:
+        cp = db.query(CarePlan).filter(CarePlan.id == case.care_plan_id).first()
+        if cp:
+            cp.plan_json = json.dumps({
+                "doctor_hospital": case.doctor_hospital,
+                "first_36_hours": case.first_36_hours,
+                "daily_routine": case.daily_routine,
+                "nutrition": case.nutrition,
+                "care_case_number": case.case_number,
+            })
+
+    if case.patient_id:
+        pat = db.query(Patient).filter(Patient.id == case.patient_id).first()
+        if pat and pat.patient_user_id:
+            db.add(Notification(user_id=pat.patient_user_id, text="Your care plan (medicines, nutrition, or routine) was updated by VivoQuest."))
+        if case.care_plan_id:
+            nurse_ids = {
+                v.nurse_id
+                for v in db.query(Visit).filter(Visit.plan_id == case.care_plan_id, Visit.nurse_id.isnot(None), Visit.status != "CANCELLED").all()
+            }
+            for nid in nurse_ids:
+                db.add(Notification(user_id=nid, text=f"Care plan updated for {case.case_number}. Please check latest medicines & routine."))
+
+    db.commit()
+    db.refresh(case)
+    log_audit(
+        db,
+        action="care_case_active_plan_updated",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"version={case.plan_version}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
+@router.delete("/admin/care-cases/{case_id}/active-plan")
+def admin_delete_active_care_plan(
+    case_id: int,
+    request: Request,
+    actor: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: delete/cancel an active CarePlan from the Patient App while preserving completed visit audit history."""
+    case = db.query(CareCase).filter(CareCase.id == case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Care case not found")
+    if case.status not in ("released", "active"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only released or active care plans can be deleted from the app (current status: {case.status}).",
+        )
+
+    now = datetime.now(timezone.utc)
+    notified_nurses: set[int] = set()
+    if case.care_plan_id:
+        cp = db.query(CarePlan).filter(CarePlan.id == case.care_plan_id).first()
+        if cp:
+            cp.status = "CANCELLED"
+        open_visits = (
+            db.query(Visit)
+            .filter(
+                Visit.plan_id == case.care_plan_id,
+                Visit.status.notin_(("COMPLETED", "CANCELLED")),
+            )
+            .all()
+        )
+        for v in open_visits:
+            if v.nurse_id:
+                notified_nurses.add(v.nurse_id)
+            v.status = "CANCELLED"
+
+    case.doctor_hospital = ""
+    case.first_36_hours = ""
+    case.daily_routine = ""
+    case.nutrition = ""
+    case.status = "cancelled"
+    case.updated_at = now
+
+    if case.patient_id:
+        pat = db.query(Patient).filter(Patient.id == case.patient_id).first()
+        if pat and pat.patient_user_id:
+            db.add(Notification(user_id=pat.patient_user_id, text="Your current care plan was removed by VivoQuest Admin."))
+    for nid in notified_nurses:
+        db.add(Notification(user_id=nid, text=f"Care plan {case.case_number} was cancelled by Admin."))
+
+    db.commit()
+    db.refresh(case)
+    log_audit(
+        db,
+        action="care_case_active_plan_deleted",
+        user_id=actor.id,
+        resource=f"care_case:{case.id}",
+        details=f"case_number={case.case_number}",
+        ip_address=_real_ip(request),
+    )
+    return _serialize_case_detail(case, actor.id, db=db)
+
+
 @router.get("/patient/care-case")
 def patient_get_care_case(
     user: User = Depends(require_roles("patient")),
@@ -2389,6 +2998,9 @@ def patient_get_care_case(
     )
     if not case:
         return {"locked": False, "has_care_case": False}
+
+    if case.status in ("cancelled", "refunded"):
+        return {"locked": False, "has_care_case": False, "deleted": True}
 
     first_name = (user.full_name or case.full_name or "there").strip().split(" ")[0]
     if patient.account_status == "pending_payment" or case.status not in ("released", "active", "completed"):

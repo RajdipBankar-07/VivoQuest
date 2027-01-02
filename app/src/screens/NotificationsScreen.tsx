@@ -1,6 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { AlertTriangle, Bell, Calendar, CheckCheck, ChevronRight, ClipboardList, Pill } from "lucide-react-native";
+import {
+  AlertCircle,
+  AlertTriangle,
+  Bell,
+  Calendar,
+  CheckCheck,
+  CheckCircle,
+  ChevronRight,
+  ClipboardList,
+  FileCheck,
+  FileUp,
+  Landmark,
+  Pill,
+  ShieldCheck,
+  Wallet,
+} from "lucide-react-native";
 import {
   dismissNotification,
   fetchNotifications,
@@ -14,11 +29,11 @@ import { PatientAppHeader } from "../components/PatientAppHeader";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { getFriendlyStatusLabel, StatusBadge } from "../components/StatusBadge";
 import { SwipeableRow } from "../components/SwipeableRow";
-import { AppLang, getNurseStr } from "../i18n";
+import { AppLang, getInsuranceNotifStr, getNurseStr } from "../i18n";
 import { nurseTheme, theme } from "../theme";
 import { formatFriendlyDate, formatFriendlyDateTime } from "../utils/dateFormat";
 
-type NotifTarget = "visits" | "reports" | "plan" | "charges" | "extra_care";
+type NotifTarget = "visits" | "reports" | "plan" | "charges" | "extra_care" | "insurance";
 
 type GroupedNotif = {
   groupKey: string;
@@ -42,8 +57,17 @@ const RAW_STATUS_RE =
   /\b(PATIENT_ACCEPTED|NURSE_ACCEPTED|COMPLETED|CONFIRMED|PROPOSED|PENDING|CANCELLED|REJECTED|MISSED|APPROVED|DRAFT|UNASSIGNED)\b/g;
 
 function inferTarget(
-  text: string
+  item: NotificationItem
 ): { target: NotifTarget; label: string; visitId?: number; visitDate?: string } | null {
+  if (item.category === "insurance" || (item.navigation_target || "").startsWith("insurance_")) {
+    return {
+      target: "insurance",
+      label: "View Details",
+      visitId: item.entity_id ?? undefined,
+      visitDate: item.navigation_target || "insurance_dashboard",
+    };
+  }
+  const text = item.text || "";
   const low = text.toLowerCase();
   if (low.includes("extra care")) {
     return { target: "extra_care", label: "Review Request" };
@@ -287,6 +311,19 @@ function buildNotificationSections(
   return sections;
 }
 
+function getInsuranceIcon(eventType?: string) {
+  const ev = (eventType || "").toLowerCase();
+  if (ev.includes("refund.processed")) return CheckCircle;
+  if (ev.includes("refund.failed") || ev.includes("reconciliation_required") || ev.includes("rejected")) return AlertTriangle;
+  if (ev.includes("refund")) return Wallet;
+  if (ev.includes("settlement")) return Landmark;
+  if (ev.includes("additional_required") || ev.includes("query_received")) return AlertCircle;
+  if (ev.includes("document.verified")) return FileCheck;
+  if (ev.includes("document")) return FileUp;
+  if (ev.includes("claim")) return ClipboardList;
+  return ShieldCheck;
+}
+
 export default function NotificationsScreen({
   token,
   patientName = "VivoQuest",
@@ -304,6 +341,9 @@ export default function NotificationsScreen({
 }) {
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [patientNames, setPatientNames] = useState<Record<number, string>>({});
+  const [filterTab, setFilterTab] = useState<"all" | "insurance" | "unread">("all");
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -316,7 +356,12 @@ export default function NotificationsScreen({
       setError("");
       try {
         const [notifs, patientsRes, visitsRes] = await Promise.all([
-          fetchNotifications(token),
+          fetchNotifications(token, {
+            category: filterTab === "insurance" ? "insurance" : undefined,
+            unreadOnly: filterTab === "unread",
+            limit: 40,
+            offset: 0,
+          }),
           isNurse ? fetchNursePatients(token).catch(() => []) : Promise.resolve([]),
           isNurse ? fetchNurseVisits(token).catch(() => []) : Promise.resolve([]),
         ]);
@@ -331,6 +376,7 @@ export default function NotificationsScreen({
         }
         setPatientNames(nameMap);
         setItems(notifs);
+        setHasMore(notifs.length >= 40);
       } catch (e: unknown) {
         setError(e instanceof Error ? e.message : "Could not load notifications");
       } finally {
@@ -338,8 +384,26 @@ export default function NotificationsScreen({
         setRefreshing(false);
       }
     },
-    [token, isNurse]
+    [token, isNurse, filterTab]
   );
+
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const more = await fetchNotifications(token, {
+        category: filterTab === "insurance" ? "insurance" : undefined,
+        unreadOnly: filterTab === "unread",
+        limit: 40,
+        offset: items.length,
+      });
+      setItems((prev) => [...prev, ...more]);
+      setHasMore(more.length >= 40);
+    } catch {
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     load(false);
@@ -385,7 +449,7 @@ export default function NotificationsScreen({
       setItems((prev) => prev.map((x) => (ids.has(x.id) ? { ...x, is_read: true } : x)));
       Promise.all(unreadItems.map((i) => markNotificationRead(token, i.id))).catch(() => {});
     }
-    const nav = inferTarget(group.items[0].text);
+    const nav = inferTarget(group.items[0]);
     if (nav && onNavigateTab) {
       onNavigateTab(nav.target, nav.visitId, nav.visitDate);
     }
@@ -403,6 +467,40 @@ export default function NotificationsScreen({
         contentContainerStyle={{ padding: 16, paddingBottom: 28 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />}
       >
+        {!isNurse ? (
+          <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}>
+            {(["all", "insurance", "unread"] as const).map((tab) => {
+              const active = filterTab === tab;
+              const labelKey =
+                tab === "all" ? "notifTabAll" : tab === "insurance" ? "notifTabInsurance" : "notifTabUnread";
+              return (
+                <TouchableOpacity
+                  key={tab}
+                  onPress={() => setFilterTab(tab)}
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    borderRadius: nurseTheme.radii.pill,
+                    backgroundColor: active ? nurseTheme.colors.primary : nurseTheme.colors.surface,
+                    borderWidth: 1,
+                    borderColor: active ? nurseTheme.colors.primary : nurseTheme.colors.line,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: "700",
+                      color: active ? "#FFFFFF" : nurseTheme.colors.ink,
+                    }}
+                  >
+                    {getInsuranceNotifStr(lang, labelKey)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        ) : null}
+
         {items.length > 0 ? (
           <View
             style={{
@@ -448,8 +546,12 @@ export default function NotificationsScreen({
         ) : items.length === 0 ? (
           <EmptyState
             icon={<Bell size={26} color={nurseTheme.colors.primary} strokeWidth={2} />}
-            title={getNurseStr(lang, "noNotifications")}
-            description={getNurseStr(lang, "noNotificationsDesc")}
+            title={
+              filterTab === "insurance"
+                ? getInsuranceNotifStr(lang, "notifEmptyInsurance")
+                : getNurseStr(lang, "noNotifications")
+            }
+            description={filterTab === "insurance" ? "" : getNurseStr(lang, "noNotificationsDesc")}
           />
         ) : (
           sections.map((section) => (
@@ -469,14 +571,34 @@ export default function NotificationsScreen({
               </Text>
 
               {section.groups.map((group) => {
-                const nav = inferTarget(group.items[0].text);
-                const IconComp = group.isUrgent
+                const firstRaw = group.items[0];
+                const isIns = firstRaw.category === "insurance";
+                const nav = inferTarget(firstRaw);
+                const IconComp = isIns
+                  ? getInsuranceIcon(firstRaw.event_type)
+                  : group.isUrgent
                   ? AlertTriangle
                   : nav?.target === "reports"
                   ? ClipboardList
                   : nav?.target === "plan"
                   ? Pill
                   : Calendar;
+                const displayTitle = isIns
+                  ? getInsuranceNotifStr(
+                      lang,
+                      firstRaw.title_key || "",
+                      firstRaw.template_params,
+                      firstRaw.title || group.title
+                    )
+                  : group.title;
+                const displaySubtitle = isIns
+                  ? getInsuranceNotifStr(
+                      lang,
+                      firstRaw.message_key || "",
+                      firstRaw.template_params,
+                      firstRaw.text || ""
+                    )
+                  : group.subtitle || "";
 
                 return (
                   <SwipeableRow
@@ -579,12 +701,12 @@ export default function NotificationsScreen({
                           lineHeight: 22,
                         }}
                       >
-                        {group.title}
+                        {displayTitle}
                       </Text>
 
-                      {group.subtitle ? (
+                      {displaySubtitle ? (
                         <Text
-                          numberOfLines={2}
+                          numberOfLines={3}
                           style={{
                             fontSize: 13.5,
                             color: nurseTheme.colors.muted,
@@ -592,7 +714,20 @@ export default function NotificationsScreen({
                             lineHeight: 19,
                           }}
                         >
-                          {group.subtitle}
+                          {displaySubtitle}
+                        </Text>
+                      ) : null}
+
+                      {isIns && nav && onNavigateTab ? (
+                        <Text
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: "700",
+                            color: nurseTheme.colors.primary,
+                            marginTop: 8,
+                          }}
+                        >
+                          {getInsuranceNotifStr(lang, "notifViewDetails")} →
                         </Text>
                       ) : null}
                     </TouchableOpacity>
@@ -602,6 +737,26 @@ export default function NotificationsScreen({
             </View>
           ))
         )}
+        {hasMore ? (
+          <TouchableOpacity
+            onPress={loadMore}
+            disabled={loadingMore}
+            style={{
+              alignSelf: "center",
+              paddingHorizontal: 18,
+              paddingVertical: 10,
+              borderRadius: nurseTheme.radii.pill,
+              backgroundColor: nurseTheme.colors.lavender,
+              marginTop: 6,
+            }}
+          >
+            <Text style={{ fontSize: 13, fontWeight: "700", color: nurseTheme.colors.primary }}>
+              {loadingMore
+                ? getInsuranceNotifStr(lang, "notifUpdating")
+                : getInsuranceNotifStr(lang, "notifLoadMore")}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </ScrollView>
     </View>
   );

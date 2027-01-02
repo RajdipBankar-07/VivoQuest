@@ -1558,6 +1558,7 @@ def admin_cancel_care_case_link(
         CareCasePayment.care_case_id == case.id,
         CareCasePayment.status == "active",
     ).all()
+
     gw = get_payment_gateway()
     for al in active_links:
         if al.gateway_link_id:
@@ -1612,6 +1613,7 @@ def admin_send_care_case_payment_link(
         raise HTTPException(status_code=422, detail="Save a valid total before sending a payment link.")
 
     now = datetime.now(timezone.utc)
+
     gw = get_payment_gateway()
     old_active = db.query(CareCasePayment).filter(
         CareCasePayment.care_case_id == case.id,
@@ -1975,6 +1977,7 @@ def admin_refund_care_case(
         db.query(CareCasePayment)
         .filter(CareCasePayment.care_case_id == case.id, CareCasePayment.status == "paid")
         .order_by(CareCasePayment.id.desc())
+        .with_for_update()
         .first()
     )
     if not pay:
@@ -1998,6 +2001,25 @@ def admin_refund_care_case(
                     break
         except Exception:
             refund_paise = pay.amount_paise
+
+    from app.models import InsuranceRefund
+    ins_committed = int(
+        db.query(func.coalesce(func.sum(InsuranceRefund.refund_amount_paise), 0))
+        .filter(
+            InsuranceRefund.source_payment_type == "care_case",
+            InsuranceRefund.source_payment_id == pay.id,
+            InsuranceRefund.status.in_(
+                ("completed", "processed", "pending_approval", "approved_for_processing", "reserved", "initiating", "processing", "reconciliation_required")
+            ),
+        )
+        .scalar()
+        or 0
+    )
+    if refund_paise > max(0, int(pay.amount_paise or 0) - ins_committed):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot process cancellation refund: payment balance is already refunded or reserved by an active insurance refund.",
+        )
 
     gw = get_payment_gateway()
     if gw.provider_name == "razorpay" and pay.gateway_payment_id and not pay.gateway_payment_id.startswith("manual_"):
@@ -2456,6 +2478,7 @@ def handle_care_case_payment_link_webhook(
 
 def reconcile_unpaid_care_case_links(db: Session) -> dict:
     """Poll gateway for active unpaid payment links in case a webhook was missed."""
+
     gw = get_payment_gateway()
     active_links = (
         db.query(CareCasePayment)

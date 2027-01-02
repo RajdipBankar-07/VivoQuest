@@ -65,6 +65,15 @@ class Settings(BaseSettings):
     cors_origins: str = ""
     care_case_doc_retention_days: int = 365
     service_lead_retention_days: int = 180
+    insurance_financial_execution_enabled: bool = False
+    insurance_financial_step_up_required: bool = False
+    insurance_financial_step_up_ttl_minutes: int = 10
+    clamav_enabled: bool = True
+    clamav_max_signature_age_days: int = 7
+    clamav_host: str = "localhost"
+    clamav_port: int = 3310
+    clamav_timeout_seconds: float = 15.0
+    clamav_max_scan_bytes: int = 10 * 1024 * 1024
 
 
 settings = Settings()

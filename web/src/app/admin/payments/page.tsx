@@ -114,6 +114,12 @@ export default function AdminPaymentsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  const [reconciliation, setReconciliation] = useState<{
+    total_settlement_received_paise?: number;
+    direct_to_patient_settlement_paise?: number;
+    total_refunded_paise?: number;
+    reserved_refund_paise?: number;
+  } | null>(null);
   const [sourceTab, setSourceTab] = useState<SourceTab>("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [chartPeriod, setChartPeriod] = useState<ChartPeriod>("daily");
@@ -125,9 +131,10 @@ export default function AdminPaymentsPage() {
       setLoading(true);
       setError("");
       try {
-        const res = await fetch(`${API_URL}/admin/payments`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const [res, insRes] = await Promise.all([
+          fetch(`${API_URL}/admin/payments`, { headers: { Authorization: `Bearer ${token}` } }),
+          fetch(`${API_URL}/admin/insurance/reports`, { headers: { Authorization: `Bearer ${token}` } }),
+        ]);
         if (res.status === 401 || res.status === 403) {
           clearSessionAndRedirect(router);
           return;
@@ -140,6 +147,7 @@ export default function AdminPaymentsPage() {
         setItems(d.items || []);
         if (d.summary) setSummary(d.summary);
         if (d.charts) setCharts(d.charts);
+        if (insRes.ok) setReconciliation(await insRes.json());
       } catch {
         setError("Could not reach backend.");
       } finally {
@@ -264,6 +272,9 @@ export default function AdminPaymentsPage() {
         subtitle="All Razorpay INR streams — Scheduled Visits, Extra Care, Store Purchases, and Extra Charges — with Refunds automatically subtracted."
         action={
           <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" onClick={() => router.push("/admin/insurance")}>
+              Insurance Management →
+            </Button>
             <Button variant="secondary" onClick={() => router.push("/admin/refund-policy")}>
               <RotateCcw className="h-4 w-4 mr-1.5" />
               Refund Policy
@@ -284,6 +295,37 @@ export default function AdminPaymentsPage() {
             if (s) load(s.token);
           }}
         />
+      ) : null}
+
+      {reconciliation ? (
+        <Card className="mb-4 p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#667085]">
+              Insurance Settlement &amp; Refund Reconciliation (Separate from Healthcare Revenue)
+            </span>
+            <Button variant="secondary" size="sm" onClick={() => router.push("/admin/insurance/settlements")}>
+              Open Settlements
+            </Button>
+          </div>
+          <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+            <div className="rounded-xl bg-[#FAF8FF] p-3">
+              <div className="text-[#667085]">Verified Insurer Settlements</div>
+              <div className="mt-1 text-base font-extrabold text-[#17143A]">{formatInrFromPaise(reconciliation.total_settlement_received_paise || 0)}</div>
+            </div>
+            <div className="rounded-xl bg-[#FAF8FF] p-3">
+              <div className="text-[#667085]">Direct-to-Patient Settlements</div>
+              <div className="mt-1 text-base font-extrabold text-[#4520B8]">{formatInrFromPaise(reconciliation.direct_to_patient_settlement_paise || 0)}</div>
+            </div>
+            <div className="rounded-xl bg-[#FAF8FF] p-3">
+              <div className="text-[#667085]">Insurance Patient Refunds</div>
+              <div className="mt-1 text-base font-extrabold text-[#1B6E3C]">{formatInrFromPaise(reconciliation.total_refunded_paise || 0)}</div>
+            </div>
+            <div className="rounded-xl bg-[#FAF8FF] p-3">
+              <div className="text-[#667085]">Reserved Refund Amounts</div>
+              <div className="mt-1 text-base font-extrabold text-[#D97706]">{formatInrFromPaise(reconciliation.reserved_refund_paise || 0)}</div>
+            </div>
+          </div>
+        </Card>
       ) : null}
 
       {loading ? (

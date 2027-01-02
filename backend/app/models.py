@@ -36,6 +36,7 @@ class User(Base):
     phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
     preferred_language: Mapped[str] = mapped_column(String(8), default="en", nullable=False)
     token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    insurance_permissions: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
     role: Mapped["Role"] = relationship(back_populates="users")
@@ -308,14 +309,25 @@ class CareTemplate(Base):
 
 
 class Notification(Base):
-    """In-app notification for visit proposals, acceptances, and time changes."""
+    """In-app notification for visit proposals, acceptances, time changes, and insurance updates."""
 
     __tablename__ = "notifications"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(String(32), default="general", nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    title: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    title_key: Mapped[str] = mapped_column(String(96), default="", nullable=False)
+    message_key: Mapped[str] = mapped_column(String(96), default="", nullable=False)
+    template_params_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(48), default="", nullable=False)
+    entity_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    navigation_target: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    dedup_key: Mapped[str] = mapped_column(String(180), default="", nullable=False, index=True)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_dismissed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 
@@ -696,6 +708,35 @@ class NotificationPreference(Base):
     daily_checkin_reminder: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     daily_checkin_reminder_time: Mapped[str] = mapped_column(String(8), default="09:00", nullable=False)
     chat_muted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    insurance_in_app: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    insurance_email: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    insurance_push: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    preferred_language: Mapped[str] = mapped_column(String(8), default="en", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class InsuranceNotificationOutbox(Base):
+    """Transactional outbox for durable email & push delivery of insurance notifications."""
+
+    __tablename__ = "insurance_notification_outbox"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    notification_id: Mapped[int | None] = mapped_column(ForeignKey("notifications.id"), nullable=True, index=True)
+    recipient_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    recipient_role: Mapped[str] = mapped_column(String(24), default="patient", nullable=False)
+    channel: Mapped[str] = mapped_column(String(16), nullable=False)  # email | push
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    event_ref: Mapped[str] = mapped_column(String(128), nullable=False)
+    dedup_key: Mapped[str] = mapped_column(String(180), unique=True, nullable=False, index=True)
+    language: Mapped[str] = mapped_column(String(8), default="en", nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False, index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    next_retry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 
@@ -1502,3 +1543,310 @@ class VisitRateCard(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class InsurancePolicy(Base):
+    """Patient-registered health insurance policy with explicit consent & verification state."""
+
+    __tablename__ = "insurance_policies"
+    __table_args__ = (
+        UniqueConstraint("patient_id", "insurer_name", "policy_number_hash", name="uq_insurance_policy_patient_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    created_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    insurer_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    policy_number_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    policy_number_last4: Mapped[str] = mapped_column(String(8), nullable=False)
+    policy_number_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    policyholder_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    policy_type: Mapped[str] = mapped_column(String(32), default="individual", nullable=False)  # individual | family_floater
+    relationship_to_patient: Mapped[str] = mapped_column(String(64), default="self", nullable=False)
+    sum_insured_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    start_date: Mapped[str] = mapped_column(String(16), nullable=False)
+    expiry_date: Mapped[str] = mapped_column(String(16), nullable=False)
+    verification_status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False, index=True)
+    verification_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    verified_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consent_given: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    consent_text_version: Mapped[str] = mapped_column(String(32), default="v1", nullable=False)
+    consent_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consent_withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consent_ip: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class InsuranceDocument(Base):
+    """Uploaded or reused clinical/insurance documents stored behind backend proxy."""
+
+    __tablename__ = "insurance_documents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    policy_id: Mapped[int | None] = mapped_column(ForeignKey("insurance_policies.id"), nullable=True, index=True)
+    claim_id: Mapped[int | None] = mapped_column(ForeignKey("insurance_claims.id"), nullable=True, index=True)
+    doc_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), default="uploaded", nullable=False)  # uploaded | reused_care_case_doc | reused_patient_file
+    reused_care_case_doc_id: Mapped[int | None] = mapped_column(ForeignKey("care_case_documents.id"), nullable=True)
+    reused_patient_file_id: Mapped[int | None] = mapped_column(ForeignKey("patient_files.id"), nullable=True)
+    care_file_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    local_storage_key: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sha256_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    uploaded_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    previous_document_id: Mapped[int | None] = mapped_column(ForeignKey("insurance_documents.id"), nullable=True)
+    is_current_version: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    verification_status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False, index=True)
+    rejection_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    verified_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    malware_scan_status: Mapped[str] = mapped_column(String(32), default="pending_scan", nullable=False, index=True)
+    malware_scan_engine: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    malware_signature: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    malware_scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    malware_scan_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    malware_last_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    quarantine_storage_key: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class InsuranceDocumentScanJob(Base):
+    """Durable malware scan job bound to an immutable document version & SHA-256 hash."""
+
+    __tablename__ = "insurance_document_scan_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("insurance_documents.id"), nullable=False, index=True)
+    sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending_scan", nullable=False, index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    next_retry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class InsuranceClaim(Base):
+    """Insurance reimbursement claim with 4 independent lifecycle tracks."""
+
+    __tablename__ = "insurance_claims"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    claim_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    policy_id: Mapped[int] = mapped_column(ForeignKey("insurance_policies.id"), nullable=False, index=True)
+    created_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    source_payment_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)  # care_case | extra_care | visit_extra
+    source_payment_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    total_service_fee_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    patient_paid_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    requested_claim_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    approved_amount_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    settlement_received_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    eligible_refund_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    patient_out_of_pocket_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    doc_verification_status: Mapped[str] = mapped_column(String(32), default="submitted", nullable=False, index=True)
+    claim_status: Mapped[str] = mapped_column(String(32), default="draft", nullable=False, index=True)
+    settlement_status: Mapped[str] = mapped_column(String(32), default="not_applicable", nullable=False, index=True)
+    refund_status: Mapped[str] = mapped_column(String(32), default="not_eligible", nullable=False, index=True)
+    settlement_receiver: Mapped[str] = mapped_column(String(24), default="none", nullable=False)  # none | vivoquest | patient
+    insurer_reference_no: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    tpa_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    tpa_reference_no: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    service_category: Mapped[str] = mapped_column(String(48), default="home_nursing_visits", nullable=False)
+    coverage_status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
+    submission_method: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    submission_channel: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    submitted_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    submission_evidence: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    disallowed_amount_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    decision_date: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    decision_evidence: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    package_ready: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    package_manifest_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    withdrawal_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawal_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    rejection_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    admin_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class InsuranceClaimStatusHistory(Base):
+    """Immutable timestamped audit trail for each track transition on an insurance claim."""
+
+    __tablename__ = "insurance_claim_status_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    claim_id: Mapped[int] = mapped_column(ForeignKey("insurance_claims.id"), nullable=False, index=True)
+    track: Mapped[str] = mapped_column(String(24), nullable=False)  # document | claim | settlement | refund
+    from_status: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    to_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class InsuranceSettlement(Base):
+    """Recorded insurance settlement installment (received by VivoQuest or paid directly to patient)."""
+
+    __tablename__ = "insurance_settlements"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    settlement_ref: Mapped[str] = mapped_column(String(48), default="", nullable=False, index=True)
+    claim_id: Mapped[int] = mapped_column(ForeignKey("insurance_claims.id"), nullable=False, index=True)
+    insurer_name: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    tpa_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    external_claim_ref: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    receiver_type: Mapped[str] = mapped_column(String(24), nullable=False)  # vivoquest | patient
+    payment_method: Mapped[str] = mapped_column(String(32), default="neft", nullable=False)
+    received_amount_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    allocated_amount_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    utr_or_reference: Mapped[str] = mapped_column(String(120), default="", nullable=False, index=True)
+    settlement_date: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    settlement_evidence: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    verification_status: Mapped[str] = mapped_column(String(32), default="verification_pending", nullable=False, index=True)
+    recorded_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    verified_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class InsuranceRefund(Base):
+    """Durable, idempotent patient refund intent issued only after verified settlement receipt by VivoQuest."""
+
+    __tablename__ = "insurance_refunds"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    refund_ref: Mapped[str] = mapped_column(String(48), default="", nullable=False, index=True)
+    claim_id: Mapped[int] = mapped_column(ForeignKey("insurance_claims.id"), nullable=False, index=True)
+    settlement_id: Mapped[int | None] = mapped_column(ForeignKey("insurance_settlements.id"), nullable=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    source_payment_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_payment_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    original_payment_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    refund_amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending_approval", nullable=False, index=True)
+    gateway_refund_id: Mapped[str] = mapped_column(String(128), default="", nullable=False, index=True)
+    gateway_status: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failure_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    initiated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    approved_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reserved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class InsuranceWebhookEvent(Base):
+    """Deduplicated Razorpay refund webhook event log for insurance refunds."""
+
+    __tablename__ = "insurance_webhook_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    event_id: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    gateway_refund_id: Mapped[str] = mapped_column(String(128), default="", nullable=False, index=True)
+    gateway_payment_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    amount_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class InsuranceDocumentRequest(Base):
+    """Admin-to-patient request for additional or corrected insurance documents."""
+
+    __tablename__ = "insurance_document_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    policy_id: Mapped[int | None] = mapped_column(ForeignKey("insurance_policies.id"), nullable=True, index=True)
+    claim_id: Mapped[int | None] = mapped_column(ForeignKey("insurance_claims.id"), nullable=True, index=True)
+    doc_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    instructions: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="open", nullable=False, index=True)  # open | resubmitted | resolved
+    requested_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class InsuranceConsentRecord(Base):
+    """Versioned audit record of explicit patient consent and withdrawal."""
+
+    __tablename__ = "insurance_consent_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    policy_id: Mapped[int | None] = mapped_column(ForeignKey("insurance_policies.id"), nullable=True, index=True)
+    claim_id: Mapped[int | None] = mapped_column(ForeignKey("insurance_claims.id"), nullable=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(64), default="insurance_claim_assistance", nullable=False)
+    consent_text_version: Mapped[str] = mapped_column(String(32), default="v2", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="active", nullable=False, index=True)  # active | withdrawn
+    consented_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    representative_info: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+
+
+class InsuranceInsurerQuery(Base):
+    """Insurer request for additional information or documents during claim review."""
+
+    __tablename__ = "insurance_insurer_queries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    claim_id: Mapped[int] = mapped_column(ForeignKey("insurance_claims.id"), nullable=False, index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False, index=True)
+    query_reference: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    received_date: Mapped[str] = mapped_column(String(16), nullable=False)
+    requested_info: Mapped[str] = mapped_column(Text, nullable=False)
+    requested_doc_type: Mapped[str] = mapped_column(String(48), default="", nullable=False)
+    response_deadline: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="open", nullable=False, index=True)  # open | patient_responded | submitted_to_insurer | resolved
+    supporting_evidence: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    patient_instructions: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    response_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    recorded_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+
+
+
+
+
+class FinancialStepUpGrant(Base):
+    """Server-verified short-lived privileged re-authentication grant for financial actions."""
+
+    __tablename__ = "financial_step_up_grants"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    jti: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    auth_method: Mapped[str] = mapped_column(String(32), default="password", nullable=False)
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False)

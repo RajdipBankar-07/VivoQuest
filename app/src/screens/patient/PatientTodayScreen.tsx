@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Modal,
+  PixelRatio,
   Platform,
   Pressable,
   RefreshControl,
   ScrollView,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -26,6 +28,7 @@ import {
   MessageCircle,
   MoreVertical,
   Pill,
+  ShieldCheck,
   ShoppingBag,
   Smile,
   Stethoscope,
@@ -226,6 +229,7 @@ export default function PatientTodayScreen({
   onOpenFeeling,
   onOpenWeekMeds,
   onOpenExtraCare,
+  onOpenInsuranceAssist,
   unreadMessagesCount = 0,
   unreadAlertsCount = 0,
   unreadSupportCount = 0,
@@ -252,6 +256,7 @@ export default function PatientTodayScreen({
   onOpenFeeling: () => void;
   onOpenWeekMeds: () => void;
   onOpenExtraCare: () => void;
+  onOpenInsuranceAssist?: () => void;
   unreadMessagesCount?: number;
   unreadAlertsCount?: number;
   unreadSupportCount?: number;
@@ -285,7 +290,8 @@ export default function PatientTodayScreen({
   const [btnSize, setBtnSize] = useState({ width: 0, height: 0 });
 
   const t = STRINGS[lang];
-  const { s } = useTextScale();
+  const { s, factor: textScaleFactor } = useTextScale();
+  const { width: winWidth } = useWindowDimensions();
 
   useEffect(() => {
     AsyncStorage.getItem(MENU_TIP_STORAGE_KEY)
@@ -1375,14 +1381,22 @@ export default function PatientTodayScreen({
                 ) : null}
               </View>
 
-              {/* 4. Quick Actions Card (4 round icons in one row) */}
+              {/* 4. Quick Actions Card (4 equal columns or 2x2 grid on narrow/scaled screens) */}
+              {(() => {
+                const scaleFactor = Math.max(PixelRatio.getFontScale(), textScaleFactor);
+                const useTwoByTwo = winWidth < 360 || scaleFactor > 1.25;
+                const tileStyle = useTwoByTwo
+                  ? { width: "50%" as const, alignItems: "center" as const, paddingHorizontal: 4, paddingVertical: 6, minHeight: 44 }
+                  : { flex: 1, alignItems: "center" as const, paddingHorizontal: 3, minHeight: 44 };
+                return (
               <View
                 style={{
                   backgroundColor: COLORS.cardBg,
                   borderRadius: 26,
-                  paddingVertical: 16,
+                  paddingVertical: 14,
                   paddingHorizontal: 8,
                   flexDirection: "row",
+                  flexWrap: useTwoByTwo ? "wrap" : "nowrap",
                   alignItems: "flex-start",
                   ...CARD_SHADOW,
                 }}
@@ -1392,13 +1406,13 @@ export default function PatientTodayScreen({
                   accessibilityRole="button"
                   accessibilityLabel={`${t.tileLastVisit} ${lastVisitHighlight}`}
                   onPress={onOpenLastVisit}
-                  style={{ flex: 1, alignItems: "center", paddingHorizontal: 3, minHeight: 44 }}
+                  style={tileStyle}
                 >
                   <View
                     style={{
-                      width: 48,
-                      height: 48,
-                      borderRadius: 24,
+                      width: 46,
+                      height: 46,
+                      borderRadius: 23,
                       backgroundColor: COLORS.lightPurple,
                       alignItems: "center",
                       justifyContent: "center",
@@ -1449,18 +1463,18 @@ export default function PatientTodayScreen({
                   </Text>
                 </TouchableOpacity>
 
-                {/* Action 3: This Week's Medicines */}
+                {/* Action 2: This Week's Medicines */}
                 <TouchableOpacity
                   accessibilityRole="button"
                   accessibilityLabel={`${t.tileWeekMeds} ${care.scheduledMedsDoneCount} of ${care.scheduledMedsTotalCount}`}
                   onPress={onOpenWeekMeds}
-                  style={{ flex: 1, alignItems: "center", paddingHorizontal: 3, minHeight: 44 }}
+                  style={tileStyle}
                 >
                   <View
                     style={{
-                      width: 48,
-                      height: 48,
-                      borderRadius: 24,
+                      width: 46,
+                      height: 46,
+                      borderRadius: 23,
                       backgroundColor: COLORS.lightPurple,
                       alignItems: "center",
                       justifyContent: "center",
@@ -1500,18 +1514,18 @@ export default function PatientTodayScreen({
                   </Text>
                 </TouchableOpacity>
 
-                {/* Action 4: Need Extra Care */}
+                {/* Action 3: Need Extra Care */}
                 <TouchableOpacity
                   accessibilityRole="button"
                   accessibilityLabel={`${t.tileExtraCare} ${openCareReq ? openCareReq.status : ""}`}
                   onPress={onOpenExtraCare}
-                  style={{ flex: 1, alignItems: "center", paddingHorizontal: 3, minHeight: 44 }}
+                  style={tileStyle}
                 >
                   <View
                     style={{
-                      width: 48,
-                      height: 48,
-                      borderRadius: 24,
+                      width: 46,
+                      height: 46,
+                      borderRadius: 23,
                       backgroundColor: COLORS.lightPurple,
                       alignItems: "center",
                       justifyContent: "center",
@@ -1550,7 +1564,56 @@ export default function PatientTodayScreen({
                     {openCareReq ? (openCareReq.status === "ASSIGNED" ? "Assigned" : "Requested") : "Request"}
                   </Text>
                 </TouchableOpacity>
+
+                {/* Action 4: Insurance Assist */}
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.tileInsurance} ${t.tileInsuranceSub}`}
+                  onPress={onOpenInsuranceAssist}
+                  style={tileStyle}
+                >
+                  <View
+                    style={{
+                      width: 46,
+                      height: 46,
+                      borderRadius: 23,
+                      backgroundColor: COLORS.lightPurple,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <ShieldCheck size={20} color={COLORS.btnEnd} strokeWidth={2.1} />
+                  </View>
+                  <Text
+                    style={{
+                      fontFamily: FONT_FAMILY,
+                      fontSize: 11.5,
+                      fontWeight: "700",
+                      color: COLORS.text,
+                      textAlign: "center",
+                      marginTop: 8,
+                      lineHeight: 15,
+                    }}
+                  >
+                    {t.tileInsurance}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontFamily: FONT_FAMILY,
+                      fontSize: 11,
+                      fontWeight: "600",
+                      color: COLORS.btnEnd,
+                      textAlign: "center",
+                      marginTop: 2,
+                    }}
+                  >
+                    {t.tileInsuranceSub}
+                  </Text>
+                </TouchableOpacity>
               </View>
+                );
+              })()}
 
               {/* 5. Care Team Card */}
               {assignedNurseName || doctorName ? (

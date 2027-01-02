@@ -18,7 +18,10 @@ services:
       retries: 5
 
   api:
-    build: .
+    build:
+      context: .
+      args:
+        INSTALL_DEV: "${INSTALL_DEV:-true}"
     container_name: vivoquest-api
     restart: unless-stopped
     env_file:
@@ -27,14 +30,42 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://vivoquest:vivoquest_dev@db:5432/vivoquest
       CARE_BASE_URL: ${DOCKER_CARE_BASE_URL:-http://host.docker.internal:9000}
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
     volumes:
       - vivoquest_private_uploads:/app/private_uploads
     ports:
       - "8000:8000"
+    networks:
+      - default
+      - vivoquest_internal
     depends_on:
       db:
         condition: service_healthy
 
+  clamav:
+    image: clamav/clamav:1.4
+    container_name: vivoquest-clamav
+    restart: unless-stopped
+    networks:
+      - vivoquest_internal
+      - default
+    volumes:
+      - vivoquest_clamav_db:/var/lib/clamav
+    mem_limit: 2g
+    cpus: "1.0"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/clamdcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+networks:
+  vivoquest_internal:
+    internal: true
+
 volumes:
   vivoquest_pgdata:
   vivoquest_private_uploads:
+  vivoquest_clamav_db:

@@ -16,13 +16,18 @@ import { API_URL, clearSessionAndRedirect, getAdminSession } from "@/lib/adminAu
 
 interface NotifItem {
   id: number;
+  user_id?: number;
   text: string;
+  category?: string;
+  event_type?: string;
+  navigation_target?: string;
   is_read: boolean;
   created_at: string;
 }
 
 type TabKey =
   | "all"
+  | "insurance"
   | "support_queue"
   | "extra_care"
   | "care_cases"
@@ -33,8 +38,24 @@ type TabKey =
 
 const PAGE_SIZE = 20;
 
-function classifyNotif(text: string): { category: TabKey; href: string; label: string } {
-  const t = (text || "").toLowerCase();
+function classifyNotif(item: NotifItem): { category: TabKey; href: string; label: string } {
+  const t = (item.text || "").toLowerCase();
+  if (item.category === "insurance" || (item.navigation_target || "").startsWith("/admin/insurance") || t.includes("insurance")) {
+    const safeHref = (item.navigation_target || "").startsWith("/admin/insurance")
+      ? (item.navigation_target as string)
+      : t.includes("settlement")
+      ? "/admin/insurance/settlements"
+      : t.includes("refund")
+      ? "/admin/insurance/refunds"
+      : t.includes("document") || t.includes("resubmitted")
+      ? "/admin/insurance/verification"
+      : t.includes("claim")
+      ? "/admin/insurance/claims"
+      : t.includes("policy")
+      ? "/admin/insurance/policies"
+      : "/admin/insurance";
+    return { category: "insurance", href: safeHref, label: "Insurance" };
+  }
   if (t.includes("care case") || t.includes("discharge")) {
     return { category: "care_cases", href: "/admin/care-cases", label: "Care Cases" };
   }
@@ -109,7 +130,7 @@ export default function AdminNotificationsPage() {
   }, [loadAll, router]);
 
   const categorized = useMemo(() => {
-    return notifs.map((n) => ({ ...n, ...classifyNotif(n.text) }));
+    return notifs.map((n) => ({ ...n, ...classifyNotif(n) }));
   }, [notifs]);
 
   const filtered = useMemo(() => {
@@ -127,8 +148,11 @@ export default function AdminNotificationsPage() {
   const pageIds = useMemo(() => paged.map((n) => n.id), [paged]);
   const allOnPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
 
+  const insuranceCount = useMemo(() => categorized.filter((n) => n.category === "insurance").length, [categorized]);
+
   const tabs: Array<{ key: TabKey; label: string; queueHref?: string; queueCount?: number }> = [
     { key: "all", label: `All (${categorized.length})` },
+    { key: "insurance", label: "Insurance", queueHref: "/admin/insurance", queueCount: insuranceCount },
     { key: "support_queue", label: "Support Queue", queueHref: "/admin/support-requests", queueCount: badges.support_queue || 0 },
     { key: "extra_care", label: "Extra Care", queueHref: "/admin/care-requests", queueCount: badges.extra_care_requests || 0 },
     { key: "care_cases", label: "Care Cases", queueHref: "/admin/care-cases", queueCount: badges.care_cases || 0 },

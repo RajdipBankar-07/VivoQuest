@@ -189,6 +189,115 @@ export type TranslationDict = {
   woundPhotosTitle: string;
   previousLabel: string;
   latestLabel: string;
+  tileInsurance: string;
+  tileInsuranceSub: string;
+  moreInsuranceTitle: string;
+  moreInsuranceSub: string;
+  insDashboardTitle: string;
+  insIntroNotice: string;
+  insPoliciesCountLabel: string;
+  insActiveClaimsLabel: string;
+  insRefundedTotalLabel: string;
+  insMyPolicies: string;
+  insMyPoliciesSub: string;
+  insAddPolicy: string;
+  insAddPolicySub: string;
+  insRaiseClaim: string;
+  insRaiseClaimSub: string;
+  insTrackClaims: string;
+  insTrackClaimsSub: string;
+  insPaymentsRefunds: string;
+  insPaymentsRefundsSub: string;
+  insClaimHistory: string;
+  insClaimHistorySub: string;
+  insSupport: string;
+  insSupportSub: string;
+  insStepDetails: string;
+  insStepDocuments: string;
+  insStepReview: string;
+  insCompanyLabel: string;
+  insPolicyNumberLabel: string;
+  insPolicyholderLabel: string;
+  insPolicyTypeLabel: string;
+  insIndividual: string;
+  insFamilyFloater: string;
+  insRelationshipLabel: string;
+  insSumInsuredLabel: string;
+  insStartDateLabel: string;
+  insExpiryDateLabel: string;
+  insNextDocuments: string;
+  insNextReview: string;
+  insSubmitPolicy: string;
+  insConsentLabel: string;
+  insConsentRequiredErr: string;
+  insPolicyValidationErr: string;
+  insPolicySavedMsg: string;
+  insNoPoliciesTitle: string;
+  insNoPoliciesDesc: string;
+  insNoClaimsTitle: string;
+  insNoClaimsDesc: string;
+  insUploadDoc: string;
+  insReuseDoc: string;
+  insMaxFileNote: string;
+  insDocTypeCard: string;
+  insDocTypePolicy: string;
+  insDocTypeIdentity: string;
+  insDocTypePrescription: string;
+  insDocTypeDischarge: string;
+  insDocTypeOther: string;
+  insSelectPolicyLabel: string;
+  insSelectPaymentLabel: string;
+  insRequestedAmountLabel: string;
+  insSubmitClaimBtn: string;
+  insNoEligiblePayments: string;
+  insTrackDocLabel: string;
+  insTrackClaimLabel: string;
+  insTrackSettlementLabel: string;
+  insTrackRefundLabel: string;
+  insTimelineTitle: string;
+  insTotalFeeLabel: string;
+  insOriginalPaidLabel: string;
+  insApprovedLabel: string;
+  insSettlementReceivedLabel: string;
+  insCancellationRefundLabel: string;
+  insInsuranceRefundLabel: string;
+  insOutOfPocketLabel: string;
+  insDirectToPatientNote: string;
+  insRefundRefLabel: string;
+  insRetryBtn: string;
+  insBackBtn: string;
+  insChoosePdfDoc: string;
+  insChooseGallery: string;
+  insTakePhoto: string;
+  insReplaceDoc: string;
+  insRemoveDoc: string;
+  insViewDoc: string;
+  insRetryUpload: string;
+  insDocRequestsTitle: string;
+  insResubmitAction: string;
+  insWithdrawConsent: string;
+  insConsentWithdrawnLabel: string;
+  insConsentDisclosure: string;
+  insDocTypeClaimForm: string;
+  insDocTypeMedReport: string;
+  insDocTypeInvoice: string;
+  insDocTypeReceipt: string;
+  insDocTypeVisitReport: string;
+  insDocTypeSupporting: string;
+  insServiceCategoryLabel: string;
+  insRemainingClaimableLabel: string;
+  insExternalRefLabel: string;
+  insQueryTitle: string;
+  insWithdrawClaimBtn: string;
+  insWithdrawReasonPlaceholder: string;
+  insApprovalNotPaidNote: string;
+  insClaimSubmittedTitle: string;
+  insStatusAwaitingSettlement: string;
+  insStatusSettlementVerifying: string;
+  insStatusRefundEligible: string;
+  insStatusRefundProcessing: string;
+  insStatusRefundProcessed: string;
+  insStatusRefundReview: string;
 };
 
 const EN: TranslationDict = {
@@ -380,6 +489,115 @@ const EN: TranslationDict = {
   extraChargesNotedChip: "Extra charges noted",
   previousLabel: "Previous",
   latestLabel: "Latest",
+  tileInsurance: "Insurance Assist",
+  tileInsuranceSub: "Claim & Refund",
+  moreInsuranceTitle: "Insurance Assist",
+  moreInsuranceSub: "Manage insurance, claims & refunds",
+  insDashboardTitle: "Insurance Assist",
+  insIntroNotice: "Pay your healthcare fee upfront. VivoQuest helps you with insurance claims and eligible reimbursements.",
+  insPoliciesCountLabel: "Policies",
+  insActiveClaimsLabel: "Active Claims",
+  insRefundedTotalLabel: "Refunded",
+  insMyPolicies: "My Insurance Policies",
+  insMyPoliciesSub: "View registered policies & verification status",
+  insAddPolicy: "Add Insurance Policy",
+  insAddPolicySub: "3-step policy & document registration",
+  insRaiseClaim: "Raise Insurance Claim",
+  insRaiseClaimSub: "Submit claim for paid care services",
+  insTrackClaims: "Track Claim Status",
+  insTrackClaimsSub: "View 4-stage verification, settlement & refund",
+  insPaymentsRefunds: "Payments & Refunds",
+  insPaymentsRefundsSub: "Upfront payments, settlements & refund refs",
+  insClaimHistory: "Claim History",
+  insClaimHistorySub: "All submitted & past insurance claims",
+  insSupport: "Insurance Support",
+  insSupportSub: "Get help from our care team",
+  insStepDetails: "Details",
+  insStepDocuments: "Documents",
+  insStepReview: "Review",
+  insCompanyLabel: "Insurance Company *",
+  insPolicyNumberLabel: "Policy Number *",
+  insPolicyholderLabel: "Policyholder Name *",
+  insPolicyTypeLabel: "Policy Type",
+  insIndividual: "Individual",
+  insFamilyFloater: "Family Floater",
+  insRelationshipLabel: "Relationship with Patient *",
+  insSumInsuredLabel: "Sum Insured (INR)",
+  insStartDateLabel: "Policy Start Date (YYYY-MM-DD) *",
+  insExpiryDateLabel: "Policy Valid Till (YYYY-MM-DD) *",
+  insNextDocuments: "Next: Upload Documents",
+  insNextReview: "Next: Review & Consent",
+  insSubmitPolicy: "Submit for Verification",
+  insConsentLabel: "I authorize VivoQuest to assist with insurance claim submission and share authorized documents with my insurer/TPA.",
+  insConsentRequiredErr: "Please accept the consent declaration before submitting.",
+  insPolicyValidationErr: "Please fill all required policy fields and ensure expiry date is on or after start date.",
+  insPolicySavedMsg: "Insurance policy registered for verification.",
+  insNoPoliciesTitle: "No insurance policies yet",
+  insNoPoliciesDesc: "Add your health insurance policy to raise reimbursement claims.",
+  insNoClaimsTitle: "No insurance claims yet",
+  insNoClaimsDesc: "Raise a claim after paying for your homecare or extra care service.",
+  insUploadDoc: "Upload File",
+  insReuseDoc: "Reuse Existing Clinical Document",
+  insMaxFileNote: "PDF, JPEG or PNG · Max 10 MB per file",
+  insDocTypeCard: "Insurance Card",
+  insDocTypePolicy: "Policy Document (PDF)",
+  insDocTypeIdentity: "Identity Document",
+  insDocTypePrescription: "Prescription",
+  insDocTypeDischarge: "Discharge Summary",
+  insDocTypeOther: "Other Insurer Document",
+  insSelectPolicyLabel: "Select Insurance Policy",
+  insSelectPaymentLabel: "Select Paid Healthcare Service",
+  insRequestedAmountLabel: "Requested Claim Amount (INR)",
+  insSubmitClaimBtn: "Submit Insurance Claim",
+  insNoEligiblePayments: "No paid services available for a new claim.",
+  insTrackDocLabel: "Document Verification",
+  insTrackClaimLabel: "Insurance Claim",
+  insTrackSettlementLabel: "Insurance Settlement",
+  insTrackRefundLabel: "Patient Refund",
+  insTimelineTitle: "Status Timeline",
+  insTotalFeeLabel: "Total Fee",
+  insOriginalPaidLabel: "Original Paid",
+  insApprovedLabel: "Approved",
+  insSettlementReceivedLabel: "Settlement Received",
+  insCancellationRefundLabel: "Cancellation Refund",
+  insInsuranceRefundLabel: "Insurance Refund",
+  insOutOfPocketLabel: "Final Out-of-Pocket",
+  insDirectToPatientNote: "Insurer paid you directly. No duplicate VivoQuest refund applies.",
+  insRefundRefLabel: "Refund Ref",
+  insRetryBtn: "Retry",
+  insBackBtn: "Back",
+  insChoosePdfDoc: "Choose PDF or Document",
+  insChooseGallery: "Choose from Gallery",
+  insTakePhoto: "Take Photo",
+  insReplaceDoc: "Replace",
+  insRemoveDoc: "Remove",
+  insViewDoc: "View",
+  insRetryUpload: "Retry Upload",
+  insDocRequestsTitle: "Additional Documents Required",
+  insResubmitAction: "Upload & Resubmit",
+  insWithdrawConsent: "Withdraw Consent",
+  insConsentWithdrawnLabel: "Consent Withdrawn",
+  insConsentDisclosure: "1. VivoQuest provides insurance claim assistance only.\n2. You pay 100% of healthcare fees upfront.\n3. Claim approval depends on your insurer and policy terms.\n4. Document verification does not guarantee claim approval.\n5. Authorized medical & insurance documents may be shared with your insurer/TPA.\n6. Refunds apply only after eligible settlement is received by VivoQuest.\n7. If your insurer pays you directly, no duplicate VivoQuest refund applies.",
+  insDocTypeClaimForm: "Claim Form",
+  insDocTypeMedReport: "Medical Report",
+  insDocTypeInvoice: "Service Invoice",
+  insDocTypeReceipt: "Payment Receipt",
+  insDocTypeVisitReport: "Visit Report",
+  insDocTypeSupporting: "Supporting Medical",
+  insServiceCategoryLabel: "Healthcare Service Category",
+  insRemainingClaimableLabel: "Remaining Claimable Balance",
+  insExternalRefLabel: "Insurer Reference",
+  insQueryTitle: "Insurer Query",
+  insWithdrawClaimBtn: "Withdraw Claim",
+  insWithdrawReasonPlaceholder: "Reason for withdrawing this claim...",
+  insApprovalNotPaidNote: "Approved amount is not a received payout yet. Refunds apply only after settlement is received by VivoQuest.",
+  insClaimSubmittedTitle: "Claim Submitted to VivoQuest",
+  insStatusAwaitingSettlement: "Awaiting insurance settlement",
+  insStatusSettlementVerifying: "Settlement received and under verification",
+  insStatusRefundEligible: "Refund eligible and awaiting processing",
+  insStatusRefundProcessing: "Refund processing",
+  insStatusRefundProcessed: "Refund processed by payment gateway",
+  insStatusRefundReview: "Refund requires review",
 };
 
 const HI: TranslationDict = {
@@ -571,6 +789,115 @@ const HI: TranslationDict = {
   extraChargesNotedChip: "अतिरिक्त शुल्क दर्ज",
   previousLabel: "पिछली",
   latestLabel: "नवीनतम",
+  tileInsurance: "बीमा सहायता",
+  tileInsuranceSub: "क्लेम और रिफंड",
+  moreInsuranceTitle: "बीमा सहायता",
+  moreInsuranceSub: "बीमा, क्लेम और रिफंड प्रबंधित करें",
+  insDashboardTitle: "बीमा सहायता",
+  insIntroNotice: "अपना स्वास्थ्य शुल्क पहले भुगतान करें। VivoQuest बीमा क्लेम और पात्र रिफंड में आपकी मदद करता है।",
+  insPoliciesCountLabel: "पॉलिसियां",
+  insActiveClaimsLabel: "सक्रिय क्लेम",
+  insRefundedTotalLabel: "रिफंड राशि",
+  insMyPolicies: "मेरी बीमा पॉलिसियां",
+  insMyPoliciesSub: "पंजीकृत पॉलिसियां और सत्यापन स्थिति देखें",
+  insAddPolicy: "बीमा पॉलिसी जोड़ें",
+  insAddPolicySub: "3-चरणीय पॉलिसी और दस्तावेज़ पंजीकरण",
+  insRaiseClaim: "बीमा क्लेम करें",
+  insRaiseClaimSub: "भुगतान की गई सेवाओं के लिए क्लेम जमा करें",
+  insTrackClaims: "क्लेम स्थिति ट्रैक करें",
+  insTrackClaimsSub: "4-चरणीय सत्यापन, निपटान और रिफंड देखें",
+  insPaymentsRefunds: "भुगतान और रिफंड",
+  insPaymentsRefundsSub: "अग्रिम भुगतान, निपटान और रिफंड संदर्भ",
+  insClaimHistory: "क्लेम इतिहास",
+  insClaimHistorySub: "सभी जमा किए गए और पिछले क्लेम",
+  insSupport: "बीमा सहायता",
+  insSupportSub: "हमारी केयर टीम से मदद लें",
+  insStepDetails: "विवरण",
+  insStepDocuments: "दस्तावेज़",
+  insStepReview: "समीक्षा",
+  insCompanyLabel: "बीमा कंपनी *",
+  insPolicyNumberLabel: "पॉलिसी नंबर *",
+  insPolicyholderLabel: "पॉलिसीधारक का नाम *",
+  insPolicyTypeLabel: "पॉलिसी प्रकार",
+  insIndividual: "व्यक्तिगत",
+  insFamilyFloater: "फैमिली फ्लोटर",
+  insRelationshipLabel: "रोगी से संबंध *",
+  insSumInsuredLabel: "बीमा राशि (INR)",
+  insStartDateLabel: "प्रारंभ तिथि (YYYY-MM-DD) *",
+  insExpiryDateLabel: "समाप्ति तिथि (YYYY-MM-DD) *",
+  insNextDocuments: "अगला: दस्तावेज़ अपलोड करें",
+  insNextReview: "अगला: समीक्षा और सहमति",
+  insSubmitPolicy: "सत्यापन के लिए जमा करें",
+  insConsentLabel: "मैं VivoQuest को बीमा क्लेम सहायता और अधिकृत दस्तावेज़ साझा करने की अनुमति देता/देती हूं।",
+  insConsentRequiredErr: "कृपया जमा करने से पहले सहमति स्वीकार करें।",
+  insPolicyValidationErr: "कृपया सभी आवश्यक पॉलिसी विवरण भरें और सही तिथियां दर्ज करें।",
+  insPolicySavedMsg: "बीमा पॉलिसी सत्यापन के लिए पंजीकृत हो गई।",
+  insNoPoliciesTitle: "अभी कोई बीमा पॉलिसी नहीं",
+  insNoPoliciesDesc: "रिफंड क्लेम करने के लिए अपनी स्वास्थ्य बीमा पॉलिसी जोड़ें।",
+  insNoClaimsTitle: "अभी कोई बीमा क्लेम नहीं",
+  insNoClaimsDesc: "होमकेयर या अतिरिक्त देखभाल के भुगतान के बाद क्लेम करें।",
+  insUploadDoc: "फ़ाइल अपलोड करें",
+  insReuseDoc: "मौजूदा क्लिनिकल दस्तावेज़ उपयोग करें",
+  insMaxFileNote: "PDF, JPEG या PNG · अधिकतम 10 MB प्रति फ़ाइल",
+  insDocTypeCard: "बीमा कार्ड",
+  insDocTypePolicy: "पॉलिसी दस्तावेज़ (PDF)",
+  insDocTypeIdentity: "पहचान दस्तावेज़",
+  insDocTypePrescription: "प्रिस्क्रिप्शन",
+  insDocTypeDischarge: "डिस्चार्ज समरी",
+  insDocTypeOther: "अन्य बीमा दस्तावेज़",
+  insSelectPolicyLabel: "बीमा पॉलिसी चुनें",
+  insSelectPaymentLabel: "भुगतान की गई सेवा चुनें",
+  insRequestedAmountLabel: "अनुरोधित क्लेम राशि (INR)",
+  insSubmitClaimBtn: "बीमा क्लेम जमा करें",
+  insNoEligiblePayments: "नए क्लेम के लिए कोई भुगतान की गई सेवा उपलब्ध नहीं है।",
+  insTrackDocLabel: "दस्तावेज़ सत्यापन",
+  insTrackClaimLabel: "बीमा क्लेम",
+  insTrackSettlementLabel: "बीमा निपटान",
+  insTrackRefundLabel: "रोगी रिफंड",
+  insTimelineTitle: "स्थिति समयरेखा",
+  insTotalFeeLabel: "कुल शुल्क",
+  insOriginalPaidLabel: "मूल भुगतान",
+  insApprovedLabel: "स्वीकृत राशि",
+  insSettlementReceivedLabel: "प्राप्त निपटान",
+  insCancellationRefundLabel: "रद्दीकरण रिफंड",
+  insInsuranceRefundLabel: "बीमा रिफंड",
+  insOutOfPocketLabel: "अंतिम खर्च",
+  insDirectToPatientNote: "बीमा कंपनी ने सीधे आपको भुगतान किया है। अतिरिक्त VivoQuest रिफंड लागू नहीं है।",
+  insRefundRefLabel: "रिफंड संदर्भ",
+  insRetryBtn: "पुनः प्रयास करें",
+  insBackBtn: "वापस",
+  insChoosePdfDoc: "PDF या दस्तावेज़ चुनें",
+  insChooseGallery: "गैलरी से चुनें",
+  insTakePhoto: "फ़ोटो लें",
+  insReplaceDoc: "बदलें",
+  insRemoveDoc: "हटाएं",
+  insViewDoc: "देखें",
+  insRetryUpload: "पुनः अपलोड करें",
+  insDocRequestsTitle: "अतिरिक्त दस्तावेज़ आवश्यक",
+  insResubmitAction: "अपलोड और पुनः जमा करें",
+  insWithdrawConsent: "सहमति वापस लें",
+  insConsentWithdrawnLabel: "सहमति वापस ली गई",
+  insConsentDisclosure: "1. VivoQuest केवल बीमा क्लेम सहायता प्रदान करता है।\n2. स्वास्थ्य सेवा शुल्क का 100% अग्रिम भुगतान आवश्यक है।\n3. क्लेम की मंजूरी बीमा कंपनी और पॉलिसी शर्तों पर निर्भर करती है।\n4. दस्तावेज़ सत्यापन क्लेम मंजूरी की गारंटी नहीं है।\n5. अधिकृत चिकित्सा और बीमा दस्तावेज़ बीमा कंपनी/TPA के साथ साझा किए जा सकते हैं।\n6. रिफंड केवल VivoQuest को पात्र निपटान राशि प्राप्त होने के बाद लागू होगा।\n7. यदि बीमा कंपनी सीधे आपको भुगतान करती है, तो VivoQuest से दोहरा रिफंड नहीं दिया जाएगा।",
+  insDocTypeClaimForm: "क्लेम फॉर्म",
+  insDocTypeMedReport: "मेडिकल रिपोर्ट",
+  insDocTypeInvoice: "सेवा चालान",
+  insDocTypeReceipt: "भुगतान रसीद",
+  insDocTypeVisitReport: "विज़िट रिपोर्ट",
+  insDocTypeSupporting: "सहायक चिकित्सा दस्तावेज़",
+  insServiceCategoryLabel: "स्वास्थ्य सेवा श्रेणी",
+  insRemainingClaimableLabel: "शेष क्लेम योग्य राशि",
+  insExternalRefLabel: "बीमा संदर्भ संख्या",
+  insQueryTitle: "बीमा कंपनी की पूछताछ",
+  insWithdrawClaimBtn: "क्लेम वापस लें",
+  insWithdrawReasonPlaceholder: "क्लेम वापस लेने का कारण...",
+  insApprovalNotPaidNote: "स्वीकृत राशि का अर्थ अभी प्राप्त भुगतान नहीं है। VivoQuest को निपटान राशि प्राप्त होने के बाद ही रिफंड लागू होगा।",
+  insClaimSubmittedTitle: "क्लेम VivoQuest को जमा हो गया",
+  insStatusAwaitingSettlement: "बीमा निपटान की प्रतीक्षा",
+  insStatusSettlementVerifying: "निपटान प्राप्त हुआ और सत्यापन जारी है",
+  insStatusRefundEligible: "रिफंड पात्र और प्रक्रिया की प्रतीक्षा में",
+  insStatusRefundProcessing: "रिफंड प्रक्रिया में है",
+  insStatusRefundProcessed: "पेमेंट गेटवे द्वारा रिफंड संसाधित",
+  insStatusRefundReview: "रिफंड की समीक्षा आवश्यक है",
 };
 
 const MR: TranslationDict = {
@@ -762,6 +1089,115 @@ const MR: TranslationDict = {
   extraChargesNotedChip: "अतिरिक्त शुल्क नोंदवले",
   previousLabel: "मागील",
   latestLabel: "नवीनतम",
+  tileInsurance: "विमा सहाय्य",
+  tileInsuranceSub: "क्लेम आणि परतावा",
+  moreInsuranceTitle: "विमा सहाय्य",
+  moreInsuranceSub: "विमा, क्लेम आणि परतावा व्यवस्थापित करा",
+  insDashboardTitle: "विमा सहाय्य",
+  insIntroNotice: "तुमचे आरोग्य सेवा शुल्क आगाऊ भरा. VivoQuest तुम्हाला विमा क्लेम आणि पात्र परताव्यासाठी मदत करते.",
+  insPoliciesCountLabel: "पॉलिसी",
+  insActiveClaimsLabel: "सक्रिय क्लेम",
+  insRefundedTotalLabel: "परतावा",
+  insMyPolicies: "माझ्या विमा पॉलिसी",
+  insMyPoliciesSub: "नोंदणीकृत पॉलिसी आणि पडताळणी स्थिती पहा",
+  insAddPolicy: "विमा पॉलिसी जोडा",
+  insAddPolicySub: "३-टप्प्यांची पॉलिसी आणि कागदपत्र नोंदणी",
+  insRaiseClaim: "विमा क्लेम नोंदवा",
+  insRaiseClaimSub: "भरलेल्या सेवांसाठी क्लेम सादर करा",
+  insTrackClaims: "क्लेम स्थिती पहा",
+  insTrackClaimsSub: "४-टप्प्यांची पडताळणी, सेटलमेंट आणि परतावा",
+  insPaymentsRefunds: "देयके आणि परतावा",
+  insPaymentsRefundsSub: "आगाऊ पेमेंट, सेटलमेंट आणि परतावा संदर्भ",
+  insClaimHistory: "क्लेम इतिहास",
+  insClaimHistorySub: "सर्व सादर केलेले व मागील क्लेम",
+  insSupport: "विमा सहाय्य मदत",
+  insSupportSub: "आमच्या केअर टीमकडून मदत घ्या",
+  insStepDetails: "तपशील",
+  insStepDocuments: "कागदपत्रे",
+  insStepReview: "पुनरावलोकन",
+  insCompanyLabel: "विमा कंपनी *",
+  insPolicyNumberLabel: "पॉलिसी क्रमांक *",
+  insPolicyholderLabel: "पॉलिसीधारकाचे नाव *",
+  insPolicyTypeLabel: "पॉलिसी प्रकार",
+  insIndividual: "वैयक्तिक",
+  insFamilyFloater: "फॅमिली फ्लोटर",
+  insRelationshipLabel: "रुग्णाशी नाते *",
+  insSumInsuredLabel: "विमा रक्कम (INR)",
+  insStartDateLabel: "सुरुवातीची तारीख (YYYY-MM-DD) *",
+  insExpiryDateLabel: "अंतिम तारीख (YYYY-MM-DD) *",
+  insNextDocuments: "पुढे: कागदपत्रे अपलोड करा",
+  insNextReview: "पुढे: पुनरावलोकन आणि संमती",
+  insSubmitPolicy: "पडताळणीसाठी पाठवा",
+  insConsentLabel: "मी VivoQuest ला विमा क्लेम सहाय्य आणि अधिकृत कागदपत्रे विमा कंपनीसोबत शेअर करण्याची संमती देतो/देते.",
+  insConsentRequiredErr: "कृपया सादर करण्यापूर्वी संमती निवडा.",
+  insPolicyValidationErr: "कृपया सर्व आवश्यक पॉलिसी तपशील भरा आणि वैध तारखा तपासा.",
+  insPolicySavedMsg: "विमा पॉलिसी पडताळणीसाठी नोंदवली गेली.",
+  insNoPoliciesTitle: "अद्याप कोणतीही विमा पॉलिसी नाही",
+  insNoPoliciesDesc: "परतावा क्लेम करण्यासाठी तुमची आरोग्य विमा पॉलिसी जोडा.",
+  insNoClaimsTitle: "अद्याप कोणताही विमा क्लेम नाही",
+  insNoClaimsDesc: "होमकेअर किंवा अतिरिक्त सेवा शुल्क भरल्यानंतर क्लेम नोंदवा.",
+  insUploadDoc: "फाइल अपलोड करा",
+  insReuseDoc: "पूर्वीची क्लिनिकल कागदपत्रे वापरा",
+  insMaxFileNote: "PDF, JPEG किंवा PNG · कमाल 10 MB प्रति फाइल",
+  insDocTypeCard: "विमा कार्ड",
+  insDocTypePolicy: "पॉलिसी दस्तऐवज (PDF)",
+  insDocTypeIdentity: "ओळखपत्र",
+  insDocTypePrescription: "प्रिस्क्रिप्शन",
+  insDocTypeDischarge: "डिस्चार्ज समरी",
+  insDocTypeOther: "इतर विमा कागदपत्रे",
+  insSelectPolicyLabel: "विमा पॉलिसी निवडा",
+  insSelectPaymentLabel: "भरलेली सेवा निवडा",
+  insRequestedAmountLabel: "मागितलेली क्लेम रक्कम (INR)",
+  insSubmitClaimBtn: "विमा क्लेम सादर करा",
+  insNoEligiblePayments: "नवीन क्लेमसाठी कोणतेही भरलेले पेमेंट उपलब्ध नाही.",
+  insTrackDocLabel: "कागदपत्र पडताळणी",
+  insTrackClaimLabel: "विमा क्लेम",
+  insTrackSettlementLabel: "विमा सेटलमेंट",
+  insTrackRefundLabel: "रुग्ण परतावा",
+  insTimelineTitle: "स्थिती टाइमलाइन",
+  insTotalFeeLabel: "एकूण शुल्क",
+  insOriginalPaidLabel: "मूळ भरलेली रक्कम",
+  insApprovedLabel: "मंजूर रक्कम",
+  insSettlementReceivedLabel: "मिळालेले सेटलमेंट",
+  insCancellationRefundLabel: "रद्द परतावा",
+  insInsuranceRefundLabel: "विमा परतावा",
+  insOutOfPocketLabel: "अंतिम खर्च",
+  insDirectToPatientNote: "विमा कंपनीने थेट तुम्हाला रक्कम दिली आहे. VivoQuest कडून दुहेरी परतावा लागू नाही.",
+  insRefundRefLabel: "परतावा संदर्भ",
+  insRetryBtn: "पुन्हा प्रयत्न करा",
+  insBackBtn: "मागे",
+  insChoosePdfDoc: "PDF किंवा दस्तऐवज निवडा",
+  insChooseGallery: "गॅलरीमधून निवडा",
+  insTakePhoto: "फोटो काढा",
+  insReplaceDoc: "बदला",
+  insRemoveDoc: "काढा",
+  insViewDoc: "पहा",
+  insRetryUpload: "पुन्हा अपलोड करा",
+  insDocRequestsTitle: "अतिरिक्त कागदपत्रे आवश्यक",
+  insResubmitAction: "अपलोड आणि पुन्हा पाठवा",
+  insWithdrawConsent: "संमती मागे घ्या",
+  insConsentWithdrawnLabel: "संमती मागे घेतली",
+  insConsentDisclosure: "१. VivoQuest फक्त विमा क्लेम सहाय्य प्रदान करते.\n२. आरोग्य सेवा शुल्काचे १००% आगाऊ पेमेंट आवश्यक आहे.\n३. क्लेम मंजुरी ही विमा कंपनी व पॉलिसी अटींवर अवलंबून असते.\n४. कागदपत्र पडताळणी म्हणजे क्लेम मंजुरीची हमी नाही.\n५. अधिकृत वैद्यकीय व विमा कागदपत्रे तुमच्या विमा कंपनी/TPA सोबत शेअर केली जाऊ शकतात.\n६. VivoQuest ला पात्र सेटलमेंट रक्कम मिळाल्यानंतरच परतावा लागू होतो.\n७. विमा कंपनीने थेट तुम्हाला पैसे दिल्यास VivoQuest कडून दुहेरी परतावा दिला जाणार नाही.",
+  insDocTypeClaimForm: "क्लेम फॉर्म",
+  insDocTypeMedReport: "वैद्यकीय अहवाल",
+  insDocTypeInvoice: "सेवा बिल",
+  insDocTypeReceipt: "पेमेंट पावती",
+  insDocTypeVisitReport: "भेट अहवाल",
+  insDocTypeSupporting: "पूरक वैद्यकीय कागदपत्रे",
+  insServiceCategoryLabel: "आरोग्य सेवा श्रेणी",
+  insRemainingClaimableLabel: "उर्वरित क्लेम पात्र रक्कम",
+  insExternalRefLabel: "विमा कंपनी संदर्भ",
+  insQueryTitle: "विमा कंपनीची विचारणा",
+  insWithdrawClaimBtn: "क्लेम मागे घ्या",
+  insWithdrawReasonPlaceholder: "क्लेम मागे घेण्याचे कारण...",
+  insApprovalNotPaidNote: "मंजूर रक्कम म्हणजे रक्कम मिळाली असे नाही. VivoQuest ला सेटलमेंट मिळाल्यानंतरच परतावा लागू होतो.",
+  insClaimSubmittedTitle: "क्लेम VivoQuest कडे सादर झाला",
+  insStatusAwaitingSettlement: "विमा सेटलमेंटची प्रतीक्षा",
+  insStatusSettlementVerifying: "सेटलमेंट प्राप्त झाले असून पडताळणी सुरू आहे",
+  insStatusRefundEligible: "परतावा पात्र व प्रक्रियेची प्रतीक्षा",
+  insStatusRefundProcessing: "परतावा प्रक्रिया सुरू आहे",
+  insStatusRefundProcessed: "पेमेंट गेटवेद्वारे परतावा प्रक्रिया पूर्ण",
+  insStatusRefundReview: "परताव्याचे पुनरावलोकन आवश्यक",
 };
 
 export const STRINGS: Record<AppLang, TranslationDict> = {
@@ -1734,6 +2170,202 @@ export function getNurseStr(
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       raw = raw.replace(`{${k}}`, String(v));
+    }
+  }
+  return raw;
+}
+
+const INSURANCE_NOTIF_STRINGS: Record<AppLang, Record<string, string>> = {
+  en: {
+    notifTabAll: "All",
+    notifTabInsurance: "Insurance",
+    notifTabUnread: "Unread",
+    notifViewDetails: "View Details",
+    notifReadLabel: "Read",
+    notifUnreadLabel: "Unread",
+    notifLoadMore: "Load More",
+    notifEmptyInsurance: "No insurance notifications yet.",
+    notifUpdating: "Updating...",
+    prefInsuranceInApp: "Insurance In-App Alerts",
+    prefInsuranceEmail: "Insurance Email Updates",
+    prefInsurancePush: "Insurance Push Notifications",
+    insNotifPolicyAddedTitle: "Insurance Policy Added",
+    insNotifPolicyAddedBody: "Your insurance policy has been submitted to VivoQuest for verification.",
+    insNotifPolicyReviewTitle: "Insurance Policy Under Review",
+    insNotifPolicyReviewBody: "Your insurance policy is currently being reviewed by our team.",
+    insNotifPolicyVerifiedTitle: "Insurance Policy Verified",
+    insNotifPolicyVerifiedBody: "Your submitted insurance policy has been verified by VivoQuest.",
+    insNotifPolicyRejectedTitle: "Insurance Policy Needs Attention",
+    insNotifPolicyRejectedBody: "Your submitted insurance policy could not be verified. Please review the details.",
+    insNotifPolicyExpiringTitle: "Insurance Policy Expiring Soon",
+    insNotifPolicyExpiringBody: "Your registered insurance policy is approaching its expiry date.",
+    insNotifPolicyExpiredTitle: "Insurance Policy Expired",
+    insNotifPolicyExpiredBody: "Your registered insurance policy has reached its expiry date.",
+    insNotifConsentWithdrawnTitle: "Insurance Consent Withdrawn",
+    insNotifConsentWithdrawnBody: "Your insurance assistance consent withdrawal has been recorded.",
+    insNotifDocUploadedTitle: "Insurance Document Uploaded",
+    insNotifDocUploadedBody: "Your insurance document has been received for verification.",
+    insNotifDocsVerifiedTitle: "Insurance Documents Verified",
+    insNotifDocsVerifiedBody: "Your submitted insurance documents have been verified by VivoQuest.",
+    insNotifDocRejectedTitle: "Insurance Document Needs Correction",
+    insNotifDocRejectedBody: "One or more insurance documents could not be verified. Please check Insurance Assist.",
+    insNotifAdditionalDocsTitle: "Additional Documents Required",
+    insNotifAdditionalDocsBody: "Please review the requested documents and upload them to continue your insurance claim.",
+    insNotifDocResubmittedTitle: "Requested Document Resubmitted",
+    insNotifDocResubmittedBody: "Your updated insurance document has been submitted for verification.",
+    insNotifClaimCreatedTitle: "Insurance Claim Created",
+    insNotifClaimCreatedBody: "Your insurance claim {claim_number} has been created and queued for document review.",
+    insNotifClaimReadyTitle: "Claim Package Ready",
+    insNotifClaimReadyBody: "Your insurance claim {claim_number} package is ready for insurer submission.",
+    insNotifClaimSubmittedTitle: "Insurance Claim Submitted",
+    insNotifClaimSubmittedBody: "Your insurance claim has been submitted to your insurer. You can track its status in Insurance Assist.",
+    insNotifClaimUnderReviewTitle: "Claim Under Insurer Review",
+    insNotifClaimUnderReviewBody: "Your insurance claim {claim_number} is currently under review by your insurer.",
+    insNotifClaimQueryTitle: "Insurer Query Received",
+    insNotifClaimQueryBody: "Your insurer has raised a query on claim {claim_number}. Please review the details.",
+    insNotifClaimInfoSubmittedTitle: "Additional Claim Information Submitted",
+    insNotifClaimInfoSubmittedBody: "Your response for claim {claim_number} has been sent to the insurer.",
+    insNotifClaimApprovedTitle: "Insurance Claim Approved",
+    insNotifClaimApprovedBody: "Your insurer has approved your claim. Settlement is awaited.",
+    insNotifClaimPartialTitle: "Insurance Claim Partially Approved",
+    insNotifClaimPartialBody: "Your insurer has approved part of your claim. Please review your claim details.",
+    insNotifClaimRejectedTitle: "Insurance Claim Update",
+    insNotifClaimRejectedBody: "Your insurer has declined your claim. Please review the details and contact support if needed.",
+    insNotifClaimWithdrawnTitle: "Insurance Claim Withdrawn",
+    insNotifClaimWithdrawnBody: "Your insurance claim {claim_number} has been withdrawn.",
+    insNotifClaimClosedTitle: "Insurance Claim Closed",
+    insNotifClaimClosedBody: "Your insurance claim {claim_number} has been closed.",
+    insNotifSettlementRecordedTitle: "Insurance Settlement Update",
+    insNotifSettlementRecordedBody: "Settlement information has been recorded and is awaiting verification.",
+    insNotifSettlementVerifiedTitle: "Insurance Settlement Verified",
+    insNotifSettlementVerifiedBody: "Your insurance settlement has been verified. Any eligible refund will follow the applicable approval process.",
+    insNotifSettlementPartialTitle: "Partial Insurance Settlement Verified",
+    insNotifSettlementPartialBody: "A partial insurance settlement has been verified. Any eligible refund will follow the applicable approval process.",
+    insNotifDirectSettlementTitle: "Insurance Settlement Update",
+    insNotifDirectSettlementBody: "Your insurer has recorded a settlement directly to you. VivoQuest will not issue an additional refund for the same settlement.",
+    insNotifRefundApprovedTitle: "Insurance Refund Approved",
+    insNotifRefundApprovedBody: "Your eligible insurance refund has been approved for processing.",
+    insNotifRefundInitiatedTitle: "Insurance Refund Initiated",
+    insNotifRefundInitiatedBody: "Your eligible insurance refund has been initiated. You can track its progress in Payments and Refunds.",
+    insNotifRefundProcessingTitle: "Insurance Refund Processing",
+    insNotifRefundProcessingBody: "Your eligible insurance refund is currently being processed by the payment gateway.",
+    insNotifRefundProcessedTitle: "Insurance Refund Processed",
+    insNotifRefundProcessedBody: "Your insurance refund has been processed by the payment gateway. Bank credit may take additional time.",
+    insNotifRefundFailedTitle: "Insurance Refund Update",
+    insNotifRefundFailedBody: "Your refund could not be completed automatically. VivoQuest is reviewing it and will update you.",
+    insNotifRefundReconTitle: "Insurance Refund Update",
+    insNotifRefundReconBody: "Your refund requires additional verification. VivoQuest will update you when its status is confirmed.",
+    docSecUploaded: "Document uploaded",
+    docSecScanning: "Security check in progress",
+    docSecClean: "Document ready for verification",
+    docSecFailed: "Document could not be processed. Please upload a new document.",
+  },
+  hi: {
+    notifTabAll: "सभी",
+    notifTabInsurance: "बीमा",
+    notifTabUnread: "अपठित",
+    notifViewDetails: "विवरण देखें",
+    notifReadLabel: "पढ़ा गया",
+    notifUnreadLabel: "अपठित",
+    notifLoadMore: "और लोड करें",
+    notifEmptyInsurance: "अभी तक कोई बीमा सूचना नहीं है।",
+    notifUpdating: "अपडेट हो रहा है...",
+    prefInsuranceInApp: "बीमा इन-ऐप अलर्ट",
+    prefInsuranceEmail: "बीमा ईमेल अपडेट",
+    prefInsurancePush: "बीमा पुश सूचनाएं",
+    insNotifPolicyAddedTitle: "बीमा पॉलिसी जोड़ी गई",
+    insNotifPolicyAddedBody: "आपकी बीमा पॉलिसी सत्यापन के लिए VivoQuest को सबमिट कर दी गई है।",
+    insNotifPolicyVerifiedTitle: "बीमा पॉलिसी सत्यापित",
+    insNotifPolicyVerifiedBody: "आपकी सबमिट की गई बीमा पॉलिसी VivoQuest द्वारा सत्यापित कर दी गई है।",
+    insNotifDocsVerifiedTitle: "बीमा दस्तावेज़ सत्यापित",
+    insNotifDocsVerifiedBody: "आपके सबमिट किए गए बीमा दस्तावेज़ VivoQuest द्वारा सत्यापित कर दिए गए हैं।",
+    insNotifAdditionalDocsTitle: "अतिरिक्त दस्तावेज़ आवश्यक हैं",
+    insNotifAdditionalDocsBody: "कृपया मांगे गए दस्तावेज़ देखें और अपना बीमा दावा जारी रखने के लिए अपलोड करें।",
+    insNotifClaimSubmittedTitle: "बीमा दावा सबमिट किया गया",
+    insNotifClaimSubmittedBody: "आपका बीमा दावा आपकी बीमा कंपनी को सबमिट कर दिया गया है। आप Insurance Assist में स्थिति देख सकते हैं।",
+    insNotifClaimApprovedTitle: "बीमा दावा स्वीकृत",
+    insNotifClaimApprovedBody: "आपकी बीमा कंपनी ने आपका दावा स्वीकृत कर दिया है। भुगतान प्राप्त होना बाकी है।",
+    insNotifClaimPartialTitle: "बीमा दावा आंशिक रूप से स्वीकृत",
+    insNotifClaimPartialBody: "आपकी बीमा कंपनी ने आपके दावे का एक हिस्सा स्वीकृत किया है। कृपया अपने दावे का विवरण देखें।",
+    insNotifClaimRejectedTitle: "बीमा दावा अपडेट",
+    insNotifClaimRejectedBody: "आपकी बीमा कंपनी ने आपका दावा अस्वीकार कर दिया है। कृपया विवरण देखें और आवश्यकता होने पर सहायता से संपर्क करें।",
+    insNotifSettlementRecordedTitle: "बीमा निपटान अपडेट",
+    insNotifSettlementRecordedBody: "निपटान की जानकारी दर्ज की गई है और सत्यापन की प्रतीक्षा है।",
+    insNotifSettlementVerifiedTitle: "बीमा निपटान सत्यापित",
+    insNotifSettlementVerifiedBody: "आपका बीमा निपटान सत्यापित हो गया है। कोई भी पात्र रिफंड लागू अनुमोदन प्रक्रिया के अनुसार होगा।",
+    insNotifDirectSettlementTitle: "बीमा निपटान अपडेट",
+    insNotifDirectSettlementBody: "आपकी बीमा कंपनी ने सीधे आपको भुगतान दर्ज किया है। VivoQuest उसी निपटान के लिए अतिरिक्त रिफंड जारी नहीं करेगा।",
+    insNotifRefundInitiatedTitle: "बीमा रिफंड शुरू किया गया",
+    insNotifRefundInitiatedBody: "आपका पात्र बीमा रिफंड शुरू कर दिया गया है। आप Payments and Refunds में प्रगति देख सकते हैं।",
+    insNotifRefundProcessedTitle: "बीमा रिफंड प्रोसेस हो गया",
+    insNotifRefundProcessedBody: "पेमेंट गेटवे द्वारा आपका बीमा रिफंड प्रोसेस कर दिया गया है। बैंक खाते में जमा होने में अतिरिक्त समय लग सकता है।",
+    insNotifRefundReconTitle: "बीमा रिफंड अपडेट",
+    insNotifRefundReconBody: "आपके रिफंड के लिए अतिरिक्त सत्यापन आवश्यक है। स्थिति की पुष्टि होने पर VivoQuest आपको अपडेट करेगा।",
+    docSecUploaded: "दस्तावेज़ अपलोड हुआ",
+    docSecScanning: "सुरक्षा जांच जारी है",
+    docSecClean: "दस्तावेज़ सत्यापन के लिए तैयार है",
+    docSecFailed: "दस्तावेज़ संसाधित नहीं हो सका। कृपया नया दस्तावेज़ अपलोड करें।",
+  },
+  mr: {
+    notifTabAll: "सर्व",
+    notifTabInsurance: "विमा",
+    notifTabUnread: "न वाचलेले",
+    notifViewDetails: "तपशील पहा",
+    notifReadLabel: "वाचले",
+    notifUnreadLabel: "न वाचलेले",
+    notifLoadMore: "अधिक लोड करा",
+    notifEmptyInsurance: "अद्याप कोणतीही विमा सूचना नाही.",
+    notifUpdating: "अपडेट होत आहे...",
+    prefInsuranceInApp: "विमा इन-अॅप सूचना",
+    prefInsuranceEmail: "विमा ईमेल अपडेट्स",
+    prefInsurancePush: "विमा पुश सूचना",
+    insNotifPolicyAddedTitle: "विमा पॉलिसी जोडली",
+    insNotifPolicyAddedBody: "तुमची विमा पॉलिसी पडताळणीसाठी VivoQuest कडे सादर करण्यात आली आहे.",
+    insNotifPolicyVerifiedTitle: "विमा पॉलिसी पडताळणी पूर्ण",
+    insNotifPolicyVerifiedBody: "तुमची सादर केलेली विमा पॉलिसी VivoQuest ने पडताळली आहे.",
+    insNotifDocsVerifiedTitle: "विमा दस्तऐवज पडताळणी पूर्ण",
+    insNotifDocsVerifiedBody: "तुमचे सादर केलेले विमा दस्तऐवज VivoQuest ने पडताळले आहेत.",
+    insNotifAdditionalDocsTitle: "अतिरिक्त दस्तऐवज आवश्यक आहेत",
+    insNotifAdditionalDocsBody: "कृपया मागितलेले दस्तऐवज तपासा आणि तुमचा विमा दावा पुढे नेण्यासाठी अपलोड करा.",
+    insNotifClaimSubmittedTitle: "विमा दावा सादर केला",
+    insNotifClaimSubmittedBody: "तुमचा विमा दावा तुमच्या विमा कंपनीकडे सादर केला आहे. तुम्ही विमा सहाय्यमध्ये स्थिती पाहू शकता.",
+    insNotifClaimApprovedTitle: "विमा दावा मंजूर",
+    insNotifClaimApprovedBody: "तुमच्या विमा कंपनीने तुमचा दावा मंजूर केला आहे. विम्याची रक्कम मिळणे अद्याप बाकी आहे.",
+    insNotifClaimPartialTitle: "विमा दावा अंशतः मंजूर",
+    insNotifClaimPartialBody: "तुमच्या विमा कंपनीने तुमच्या दाव्याचा काही भाग मंजूर केला आहे. कृपया दाव्याचा तपशील पहा.",
+    insNotifClaimRejectedTitle: "विमा दावा अपडेट",
+    insNotifClaimRejectedBody: "तुमच्या विमा कंपनीने तुमचा दावा नाकारला आहे. कृपया तपशील पहा आणि गरज असल्यास मदतीशी संपर्क साधा.",
+    insNotifSettlementRecordedTitle: "विमा सेटलमेंट अपडेट",
+    insNotifSettlementRecordedBody: "सेटलमेंटची माहिती नोंदवली आहे आणि पडताळणी प्रलंबित आहे.",
+    insNotifSettlementVerifiedTitle: "विमा सेटलमेंट पडताळणी पूर्ण",
+    insNotifSettlementVerifiedBody: "तुमचे विमा सेटलमेंट पडताळले गेले आहे. पात्र परतावा लागू मंजुरी प्रक्रियेनुसार दिला जाईल.",
+    insNotifDirectSettlementTitle: "विमा सेटलमेंट अपडेट",
+    insNotifDirectSettlementBody: "तुमच्या विमा कंपनीने थेट तुम्हाला पेमेंट नोंदवले आहे. VivoQuest त्याच सेटलमेंटसाठी अतिरिक्त परतावा देणार नाही.",
+    insNotifRefundInitiatedTitle: "विमा परतावा सुरू केला",
+    insNotifRefundInitiatedBody: "तुमचा पात्र विमा परतावा सुरू करण्यात आला आहे. तुम्ही पेमेंट आणि परतावा मध्ये प्रगती पाहू शकता.",
+    insNotifRefundProcessedTitle: "विमा परतावा प्रक्रिया पूर्ण",
+    insNotifRefundProcessedBody: "पेमेंट गेटवेद्वारे तुमचा विमा परतावा पूर्ण झाला आहे. बँक खात्यात जमा होण्यासाठी अतिरिक्त वेळ लागू शकतो.",
+    insNotifRefundReconTitle: "विमा परतावा अपडेट",
+    insNotifRefundReconBody: "तुमच्या परताव्यासाठी अतिरिक्त पडताळणी आवश्यक आहे. स्थिती निश्चित झाल्यावर VivoQuest तुम्हाला कळवेल.",
+    docSecUploaded: "दस्तऐवज अपलोड झाला",
+    docSecScanning: "सुरक्षा तपासणी सुरू आहे",
+    docSecClean: "दस्तऐवज पडताळणीसाठी तयार आहे",
+    docSecFailed: "दस्तऐवज प्रक्रिया होऊ शकली नाही. कृपया नवीन दस्तऐवज अपलोड करा.",
+  },
+};
+
+export function getInsuranceNotifStr(
+  lang: AppLang,
+  key: string,
+  params?: Record<string, any>,
+  fallback?: string
+): string {
+  let raw = INSURANCE_NOTIF_STRINGS[lang]?.[key] || INSURANCE_NOTIF_STRINGS.en[key] || fallback || "";
+  if (params && raw) {
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null) {
+        raw = raw.replace(`{${k}}`, String(v));
+      }
     }
   }
   return raw;

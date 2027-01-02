@@ -17,6 +17,7 @@ import {
   Receipt,
   Settings,
   Shield,
+  ShieldCheck,
   ShoppingBag,
   Stethoscope,
   Trash2,
@@ -44,6 +45,7 @@ export type MoreDestination =
   | "alerts"
   | "support"
   | "charges"
+  | "insurance"
   | "notifications"
   | "schedule"
   | "family"
@@ -52,7 +54,7 @@ export type MoreDestination =
   | "settings";
 
 type MoreSubView = "menu" | "privacy" | "about";
-type MoreRowKey = "family" | "charges" | "settings" | "privacy" | "about";
+type MoreRowKey = "family" | "charges" | "insurance" | "settings" | "privacy" | "about";
 
 const APP_VERSION = "1.0.0";
 const ADMIN_SUPPORT_PHONE = "+918000000000";
@@ -659,6 +661,12 @@ export default function PatientMoreScreen({
       onPress: () => onNavigate("charges"),
     },
     {
+      key: "insurance",
+      title: getStr(lang, "moreInsuranceTitle"),
+      subtitle: getStr(lang, "moreInsuranceSub"),
+      onPress: () => onNavigate("insurance"),
+    },
+    {
       key: "settings",
       title: getStr(lang, "settingsTitle"),
       subtitle: getStr(lang, "settingsSub"),
@@ -678,8 +686,8 @@ export default function PatientMoreScreen({
     },
   ];
 
-  const group1Rows = rows.slice(0, 2);
-  const group2Rows = rows.slice(2);
+  const group1Rows = rows.slice(0, 3);
+  const group2Rows = rows.slice(3);
   const hasUnreadMenu = unreadMessagesCount > 0 || unreadAlertsCount > 0 || unreadSupportCount > 0;
 
   function renderIcon(key: MoreRowKey) {
@@ -689,6 +697,8 @@ export default function PatientMoreScreen({
         return <Users size={20} color={color} strokeWidth={2} />;
       case "charges":
         return <Receipt size={20} color={color} strokeWidth={2} />;
+      case "insurance":
+        return <ShieldCheck size={20} color={color} strokeWidth={2} />;
       case "settings":
         return <Settings size={20} color={color} strokeWidth={2} />;
       case "privacy":

@@ -55,6 +55,15 @@ import FamilyVisitsScreen from "./src/screens/family/FamilyVisitsScreen";
 import PatientAlertsScreen from "./src/screens/patient/PatientAlertsScreen";
 import PatientChargesScreen from "./src/screens/patient/PatientChargesScreen";
 import PatientExtraCareScreen from "./src/screens/patient/PatientExtraCareScreen";
+import PatientInsuranceAddPolicyScreen from "./src/screens/patient/PatientInsuranceAddPolicyScreen";
+import PatientInsuranceClaimDetailScreen from "./src/screens/patient/PatientInsuranceClaimDetailScreen";
+import PatientInsuranceClaimsScreen from "./src/screens/patient/PatientInsuranceClaimsScreen";
+import PatientInsuranceCreateClaimScreen from "./src/screens/patient/PatientInsuranceCreateClaimScreen";
+import PatientInsuranceDashboardScreen, { InsuranceRoute } from "./src/screens/patient/PatientInsuranceDashboardScreen";
+import PatientInsuranceDocumentsScreen from "./src/screens/patient/PatientInsuranceDocumentsScreen";
+import PatientInsurancePaymentsRefundsScreen from "./src/screens/patient/PatientInsurancePaymentsRefundsScreen";
+import PatientInsurancePoliciesScreen from "./src/screens/patient/PatientInsurancePoliciesScreen";
+import { cleanupInsuranceTempFiles } from "./src/screens/patient/insuranceShared";
 import PatientFamilyScreen from "./src/screens/patient/PatientFamilyScreen";
 import PatientFeelingScreen from "./src/screens/patient/PatientFeelingScreen";
 import PatientLastVisitScreen from "./src/screens/patient/PatientLastVisitScreen";
@@ -151,6 +160,8 @@ export default function App() {
   const [nurseEditMode, setNurseEditMode] = useState(false);
   const [nurseSuppliesChecked, setNurseSuppliesChecked] = useState<string[]>([]);
   const [extraCareTab, setExtraCareTab] = useState<"request" | "requests">("request");
+  const [insuranceRoute, setInsuranceRoute] = useState<InsuranceRoute>("dashboard");
+  const [insuranceClaimId, setInsuranceClaimId] = useState<number | null>(null);
   const [selectedVisit, setSelectedVisit] = useState<Visit | null>(null);
   const [planPatientId, setPlanPatientId] = useState<number | null>(null);
   const [patientTab, setPatientTab] = useState<PatientTabKey>("home");
@@ -427,6 +438,7 @@ export default function App() {
     if (token && (user?.role === "nurse" || user?.role === "patient" || user?.role === "family")) {
       await unregisterStaffPushToken(token).catch(() => {});
     }
+    cleanupInsuranceTempFiles();
     await clearSession();
     setToken(null);
     setUser(null);
@@ -681,9 +693,25 @@ export default function App() {
             <NotificationsScreen
               token={token}
               patientName={user.full_name}
+              lang={lang}
               onBack={() => setPatientSub(null)}
               onNavigateTab={(tab, visitId, visitDate) => {
-                if (tab === "extra_care") {
+                if (tab === "insurance") {
+                  const navTarget = visitDate || "insurance_dashboard";
+                  if (navTarget.startsWith("insurance_policies")) {
+                    setInsuranceRoute("policies");
+                  } else if (navTarget.startsWith("insurance_documents")) {
+                    setInsuranceRoute("documents");
+                  } else if (navTarget.startsWith("insurance_payments_refunds")) {
+                    setInsuranceRoute("payments_refunds");
+                  } else if (navTarget.startsWith("insurance_claim_detail") && visitId) {
+                    setInsuranceClaimId(visitId);
+                    setInsuranceRoute("claim_detail");
+                  } else {
+                    setInsuranceRoute("dashboard");
+                  }
+                  setPatientSub("insurance");
+                } else if (tab === "extra_care") {
                   setExtraCareTab("requests");
                   setPatientSub("extra_care");
                 } else if (tab === "reports") {
@@ -850,6 +878,73 @@ export default function App() {
               initialTab={extraCareTab}
               onBack={() => setPatientSub(null)}
             />
+          ) : patientSub === "insurance" ? (
+            insuranceRoute === "policies" ? (
+              <PatientInsurancePoliciesScreen
+                token={token}
+                lang={lang}
+                onBack={() => setInsuranceRoute("dashboard")}
+                onAddPolicy={() => setInsuranceRoute("add_policy")}
+              />
+            ) : insuranceRoute === "add_policy" ? (
+              <PatientInsuranceAddPolicyScreen
+                token={token}
+                lang={lang}
+                onBack={() => setInsuranceRoute("dashboard")}
+                onCompleted={() => setInsuranceRoute("policies")}
+              />
+            ) : insuranceRoute === "documents" ? (
+              <PatientInsuranceDocumentsScreen
+                token={token}
+                lang={lang}
+                onBack={() => setInsuranceRoute("dashboard")}
+              />
+            ) : insuranceRoute === "claims" ? (
+              <PatientInsuranceClaimsScreen
+                token={token}
+                lang={lang}
+                onBack={() => setInsuranceRoute("dashboard")}
+                onSelectClaim={(cid) => {
+                  setInsuranceClaimId(cid);
+                  setInsuranceRoute("claim_detail");
+                }}
+                onCreateClaim={() => setInsuranceRoute("create_claim")}
+              />
+            ) : insuranceRoute === "create_claim" ? (
+              <PatientInsuranceCreateClaimScreen
+                token={token}
+                lang={lang}
+                onBack={() => setInsuranceRoute("dashboard")}
+                onCreated={(cid) => {
+                  setInsuranceClaimId(cid);
+                  setInsuranceRoute("claim_detail");
+                }}
+              />
+            ) : insuranceRoute === "claim_detail" && insuranceClaimId ? (
+              <PatientInsuranceClaimDetailScreen
+                token={token}
+                claimId={insuranceClaimId}
+                lang={lang}
+                onBack={() => setInsuranceRoute("claims")}
+              />
+            ) : insuranceRoute === "payments_refunds" ? (
+              <PatientInsurancePaymentsRefundsScreen
+                token={token}
+                lang={lang}
+                onBack={() => setInsuranceRoute("dashboard")}
+              />
+            ) : (
+              <PatientInsuranceDashboardScreen
+                token={token}
+                lang={lang}
+                onBack={() => setPatientSub(null)}
+                onNavigate={(route, cid) => {
+                  if (cid) setInsuranceClaimId(cid);
+                  setInsuranceRoute(route);
+                }}
+                onOpenSupport={() => setPatientSub("support")}
+              />
+            )
           ) : patientTab === "home" ? (
             <PatientTodayScreen
               token={token}
@@ -878,6 +973,10 @@ export default function App() {
               onOpenExtraCare={() => {
                 setExtraCareTab("request");
                 setPatientSub("extra_care");
+              }}
+              onOpenInsuranceAssist={() => {
+                setInsuranceRoute("dashboard");
+                setPatientSub("insurance");
               }}
               unreadMessagesCount={unreadPatientMsgs}
               unreadAlertsCount={unreadPatientAlerts}
@@ -942,6 +1041,7 @@ export default function App() {
               unreadSupportCount={unreadSupportCount}
               onNavigate={(dest) => {
                 if (dest === "charges") setChargesVisitId(null);
+                if (dest === "insurance") setInsuranceRoute("dashboard");
                 setPatientSub(dest);
               }}
               onOpenStore={() => setPatientSub("store")}

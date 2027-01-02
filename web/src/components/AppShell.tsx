@@ -25,6 +25,7 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
   UserCheck,
@@ -41,6 +42,7 @@ export interface NavItem {
   badgeKey?: "support_queue" | "extra_care_requests" | "cover_requests" | "patient_support" | "concerns" | "service_leads";
   pill?: string;
   icon?: React.ReactNode;
+  children?: { label: string; href: string }[];
 }
 
 export interface NavGroup {
@@ -126,6 +128,21 @@ export const ROLE_NAV_CONFIG: Record<string, NavGroup[]> = {
       items: [
         { label: "Store", href: "/admin/store", icon: <ShoppingBag className="h-4 w-4 shrink-0" /> },
         { label: "Payments", href: "/admin/payments", icon: <FileText className="h-4 w-4 shrink-0" /> },
+        {
+          label: "Insurance Management",
+          href: "/admin/insurance",
+          icon: <ShieldCheck className="h-4 w-4 shrink-0" />,
+          children: [
+            { label: "Overview", href: "/admin/insurance" },
+            { label: "Patient Policies", href: "/admin/insurance/policies" },
+            { label: "Document Verification", href: "/admin/insurance/verification" },
+            { label: "Insurance Claims", href: "/admin/insurance/claims" },
+            { label: "Settlements", href: "/admin/insurance/settlements" },
+            { label: "Refunds", href: "/admin/insurance/refunds" },
+            { label: "Reports", href: "/admin/insurance/reports" },
+            { label: "Audit History", href: "/admin/insurance/audit" },
+          ],
+        },
         { label: "Extra Charges & Catalogs", href: "/admin/extra-charges", icon: <FileText className="h-4 w-4 shrink-0" /> },
         { label: "Rate Cards", href: "/admin/rate-cards", icon: <ClipboardList className="h-4 w-4 shrink-0" /> },
         { label: "Refund Policy", href: "/admin/refund-policy", icon: <FileText className="h-4 w-4 shrink-0" /> },
@@ -275,6 +292,7 @@ export default function AppShell({
   const [recentNotifs, setRecentNotifs] = useState<AdminNotifItem[]>([]);
   const [autoRefreshBadges, setAutoRefreshBadges] = useState(true);
   const [showActionBadges, setShowActionBadges] = useState(true);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const headerRef = useRef<HTMLElement | null>(null);
   const desktopNavScrollRef = useRef<HTMLDivElement | null>(null);
   const groups = navGroups || ROLE_NAV_CONFIG[role.toLowerCase()] || [];
@@ -522,42 +540,97 @@ export default function AppShell({
               )}
               <ul className="space-y-1">
                 {grp.items.map((item) => {
-                  const active = pathname === item.href;
+                  const hasChildren = Boolean(item.children && item.children.length > 0);
+                  const childActive = hasChildren
+                    ? item.children!.some(
+                        (c) => pathname === c.href || (c.href !== "/admin/insurance" && pathname.startsWith(c.href))
+                      )
+                    : false;
+                  const active = pathname === item.href || childActive;
+                  const isExpanded =
+                    expandedGroups[item.href] !== undefined ? expandedGroups[item.href] : childActive;
                   const badgeCount = item.badgeKey ? badges[item.badgeKey] || 0 : 0;
                   return (
                     <li key={item.href}>
-                      <Link
-                        href={item.href}
-                        prefetch
-                        data-sidebar-active={active ? "true" : undefined}
-                        title={collapsed && !isMobile ? item.label : undefined}
-                        onClick={() => {
-                          if (!isMobile && desktopNavScrollRef.current) {
-                            try {
-                              sessionStorage.setItem("vq_sidebar_scroll", String(desktopNavScrollRef.current.scrollTop));
-                            } catch {}
-                          }
-                          setDrawerOpen(false);
-                        }}
-                        className={`flex items-center gap-3 rounded-xl px-3 py-2 text-[13.5px] transition-colors ${
-                          active
-                            ? "bg-white font-bold text-[#2B1587] shadow-sm"
-                            : "font-medium text-white/85 hover:bg-white/10 hover:text-white"
-                        }`}
-                      >
-                        {item.icon}
-                        {(!collapsed || isMobile) && <span className="flex-1 truncate">{item.label}</span>}
-                        {(!collapsed || isMobile) && item.pill && (
-                          <span className="inline-flex items-center rounded-full bg-[#EA580C] px-2 py-0.5 text-[10px] font-bold text-white">
-                            {item.pill}
-                          </span>
+                      <div className="flex items-center gap-1">
+                        <Link
+                          href={item.href}
+                          prefetch
+                          data-sidebar-active={active ? "true" : undefined}
+                          title={collapsed && !isMobile ? item.label : undefined}
+                          onClick={() => {
+                            if (hasChildren) {
+                              setExpandedGroups((prev) => ({ ...prev, [item.href]: true }));
+                            }
+                            if (!isMobile && desktopNavScrollRef.current) {
+                              try {
+                                sessionStorage.setItem("vq_sidebar_scroll", String(desktopNavScrollRef.current.scrollTop));
+                              } catch {}
+                            }
+                            setDrawerOpen(false);
+                          }}
+                          className={`flex flex-1 min-w-0 items-center gap-3 rounded-xl px-3 py-2 text-[13.5px] transition-colors ${
+                            pathname === item.href || (!hasChildren && active)
+                              ? "bg-white font-bold text-[#2B1587] shadow-sm"
+                              : active
+                                ? "bg-white/15 font-bold text-white"
+                                : "font-medium text-white/85 hover:bg-white/10 hover:text-white"
+                          }`}
+                        >
+                          {item.icon}
+                          {(!collapsed || isMobile) && <span className="flex-1 truncate">{item.label}</span>}
+                          {(!collapsed || isMobile) && item.pill && (
+                            <span className="inline-flex items-center rounded-full bg-[#EA580C] px-2 py-0.5 text-[10px] font-bold text-white">
+                              {item.pill}
+                            </span>
+                          )}
+                          {(!collapsed || isMobile) && showActionBadges && badgeCount > 0 && (
+                            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#D92D20] px-1.5 text-[11px] font-bold text-white">
+                              {badgeCount}
+                            </span>
+                          )}
+                        </Link>
+                        {hasChildren && (!collapsed || isMobile) && (
+                          <button
+                            type="button"
+                            aria-label={`Toggle ${item.label}`}
+                            aria-expanded={isExpanded}
+                            onClick={() =>
+                              setExpandedGroups((prev) => ({ ...prev, [item.href]: !isExpanded }))
+                            }
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white/75 hover:bg-white/10 hover:text-white cursor-pointer"
+                          >
+                            <ChevronDown
+                              className={`h-4 w-4 transition-transform ${isExpanded ? "rotate-180" : ""}`}
+                            />
+                          </button>
                         )}
-                        {(!collapsed || isMobile) && showActionBadges && badgeCount > 0 && (
-                          <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#D92D20] px-1.5 text-[11px] font-bold text-white">
-                            {badgeCount}
-                          </span>
-                        )}
-                      </Link>
+                      </div>
+                      {hasChildren && isExpanded && (!collapsed || isMobile) && (
+                        <ul className="mt-1 ml-4 space-y-0.5 border-l border-white/20 pl-3">
+                          {item.children!.map((sub) => {
+                            const subActive =
+                              pathname === sub.href ||
+                              (sub.href !== "/admin/insurance" && pathname.startsWith(sub.href));
+                            return (
+                              <li key={sub.href}>
+                                <Link
+                                  href={sub.href}
+                                  prefetch
+                                  onClick={() => setDrawerOpen(false)}
+                                  className={`block rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors ${
+                                    subActive
+                                      ? "bg-white font-bold text-[#2B1587] shadow-xs"
+                                      : "font-medium text-white/80 hover:bg-white/10 hover:text-white"
+                                  }`}
+                                >
+                                  {sub.label}
+                                </Link>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
                     </li>
                   );
                 })}

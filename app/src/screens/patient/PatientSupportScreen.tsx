@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   RefreshControl,
@@ -73,6 +74,23 @@ export default function PatientSupportScreen({
   const [sending, setSending] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [androidKbHeight, setAndroidKbHeight] = useState(0);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const showSub = Keyboard.addListener("keyboardDidShow", (e) => {
+      setAndroidKbHeight(e.endCoordinates?.height || 0);
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
+    });
+    const hideSub = Keyboard.addListener("keyboardDidHide", () => {
+      setAndroidKbHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   const loadThreads = useCallback(
     async (isRefresh = false) => {
@@ -171,11 +189,76 @@ export default function PatientSupportScreen({
     { key: "OTHER", label: getStr(lang, "topicOther") },
   ];
 
+  const supportCopy = (() => {
+    if (lang === "mr") {
+      return {
+        promptTitle: "तुम्हाला कशाबद्दल मदत हवी आहे?",
+        promptSub: "खालीलपैकी विषय निवडा आणि तुमचा प्रश्न लिहा किंवा बोला.",
+        quickLabel: "झटपट सुरू करा:",
+        hints: {
+          GENERAL: "ॲप किंवा खात्याबद्दल कोणतीही मदत",
+          CHARGE: "पेमेंट, बिल किंवा विमा परतावा प्रश्न",
+          VISIT: "नर्स व्हिजिट किंवा वेळेबद्दल मदत",
+          OTHER: "विमा क्लेम, कागदपत्रे किंवा इतर प्रश्न",
+        } as Record<SupportTopic, string>,
+        starters: {
+          GENERAL: "मला माझ्या खात्याबद्दल मदत हवी आहे.",
+          CHARGE: "मला माझ्या पेमेंट / परताव्याबद्दल विचारायचे आहे.",
+          VISIT: "मला माझ्या नर्स व्हिजिटच्या वेळेबद्दल मदत हवी आहे.",
+          OTHER: "मला माझ्या विमा क्लेम / कागदपत्रांबद्दल मदत हवी आहे.",
+        } as Record<SupportTopic, string>,
+        placeholder: "तुमचा संदेश येथे लिहा किंवा माईक वापरा...",
+      };
+    }
+    if (lang === "hi") {
+      return {
+        promptTitle: "आपको किस विषय में मदद चाहिए?",
+        promptSub: "नीचे विषय चुनें और अपना सवाल लिखें या माइक से बोलें।",
+        quickLabel: "जल्दी शुरू करें:",
+        hints: {
+          GENERAL: "ऐप या खाते से जुड़ी सामान्य मदद",
+          CHARGE: "भुगतान, बिल या बीमा रिफंड सवाल",
+          VISIT: "नर्स विज़िट या समय से जुड़ी मदद",
+          OTHER: "बीमा क्लेम, दस्तावेज़ या अन्य सवाल",
+        } as Record<SupportTopic, string>,
+        starters: {
+          GENERAL: "मुझे अपने खाते से जुड़ी मदद चाहिए।",
+          CHARGE: "मुझे अपने भुगतान / रिफंड के बारे में पूछना है।",
+          VISIT: "मुझे अपनी नर्स विज़िट के समय में मदद चाहिए।",
+          OTHER: "मुझे अपने बीमा क्लेम / दस्तावेज़ में मदद चाहिए।",
+        } as Record<SupportTopic, string>,
+        placeholder: "अपना संदेश यहाँ लिखें या माइक दबाएँ...",
+      };
+    }
+    return {
+      promptTitle: "What do you need help with?",
+      promptSub: "Pick a topic below, then type or speak your message.",
+      quickLabel: "Quick start:",
+      hints: {
+        GENERAL: "General help with app or account",
+        CHARGE: "Payments, bills, or insurance refunds",
+        VISIT: "Nurse visits, schedule, or care updates",
+        OTHER: "Insurance claims, documents, or other help",
+      } as Record<SupportTopic, string>,
+      starters: {
+        GENERAL: "I need help with my VivoQuest account.",
+        CHARGE: "I have a question about my payment or refund.",
+        VISIT: "I need help with my upcoming nurse visit.",
+        OTHER: "I need help with my insurance claim or documents.",
+      } as Record<SupportTopic, string>,
+      placeholder: "Type your message here or tap mic...",
+    };
+  })();
+
   // Thread detail OR New Message composer view
   if (activeThreadId !== null || composeNew) {
     return (
       <KeyboardAvoidingView
-        style={{ flex: 1, backgroundColor: theme.colors.background }}
+        style={{
+          flex: 1,
+          backgroundColor: theme.colors.background,
+          paddingBottom: Platform.OS === "android" ? androidKbHeight : 0,
+        }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <PatientAppHeader
@@ -192,9 +275,34 @@ export default function PatientSupportScreen({
           onOpenNotifications={onOpenNotifications}
         />
 
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 20, gap: 10, flexGrow: 1 }}>
+        <ScrollView
+          ref={scrollRef}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ padding: 16, paddingBottom: 20, gap: 10, flexGrow: 1 }}
+          onContentSizeChange={() => {
+            if (messages.length > 0) scrollRef.current?.scrollToEnd({ animated: false });
+          }}
+        >
           {composeNew ? (
-            <View style={{ gap: 10 }}>
+            <View
+              style={{
+                backgroundColor: theme.colors.card,
+                borderRadius: theme.radii.lg,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                padding: 14,
+                gap: 10,
+              }}
+            >
+              <View>
+                <Text style={{ fontSize: 16, fontWeight: "800", color: theme.colors.textPrimary }}>
+                  {supportCopy.promptTitle}
+                </Text>
+                <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, marginTop: 2 }}>
+                  {supportCopy.promptSub}
+                </Text>
+              </View>
+
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                 {TOPICS.map((tp) => {
                   const active = topic === tp.key;
@@ -204,19 +312,19 @@ export default function PatientSupportScreen({
                       disabled={sending}
                       onPress={() => setTopic(tp.key)}
                       style={{
-                        minHeight: 48,
+                        minHeight: 40,
                         paddingHorizontal: 14,
                         borderRadius: theme.radii.full,
                         borderWidth: 1,
                         borderColor: active ? theme.colors.primary : theme.colors.border,
-                        backgroundColor: active ? theme.colors.primary : theme.colors.card,
+                        backgroundColor: active ? theme.colors.primary : theme.colors.background,
                         alignItems: "center",
                         justifyContent: "center",
                       }}
                     >
                       <Text
                         style={{
-                          fontSize: 14,
+                          fontSize: 13.5,
                           fontWeight: "700",
                           color: active ? "#FFFFFF" : theme.colors.textPrimary,
                         }}
@@ -227,6 +335,43 @@ export default function PatientSupportScreen({
                   );
                 })}
               </View>
+
+              <View
+                style={{
+                  backgroundColor: theme.colors.primaryTint,
+                  borderRadius: theme.radii.md,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                }}
+              >
+                <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.colors.primaryDark }}>
+                  {supportCopy.hints[topic]}
+                </Text>
+              </View>
+
+              {!draftText.trim() ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    setDraftText(supportCopy.starters[topic]);
+                    setInputMethod("TYPED");
+                  }}
+                  style={{
+                    borderRadius: theme.radii.md,
+                    borderWidth: 1,
+                    borderStyle: "dashed",
+                    borderColor: theme.colors.primary,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                    {supportCopy.quickLabel}{" "}
+                    <Text style={{ fontWeight: "700", color: theme.colors.primaryDark }}>
+                      "{supportCopy.starters[topic]}"
+                    </Text>
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
 
               {chargeCtx ? (
                 <View
@@ -324,9 +469,9 @@ export default function PatientSupportScreen({
               originalLang={voiceLang}
               onChangeOriginalLang={setVoiceLang}
               appLang={lang}
-              placeholder={getStr(lang, "contactSupport")}
-              accessibilityLabel={getStr(lang, "contactSupport")}
-              multiline={false}
+              placeholder={supportCopy.placeholder}
+              accessibilityLabel={supportCopy.placeholder}
+              multiline={true}
               minHeight={48}
             />
             <TouchableOpacity

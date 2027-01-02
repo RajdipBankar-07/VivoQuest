@@ -75,6 +75,7 @@ from app.matching_service import (
     run_extra_care_matching_sweep,
 )
 from app.service_leads_router import OPEN_SLA_STATUSES, router as service_leads_router
+from app.insurance_router import handle_insurance_refund_webhook, router as insurance_router
 from app.care_cases_router import (
     cleanup_expired_care_case_documents,
     expire_unanswered_nurse_visits,
@@ -207,6 +208,81 @@ from app.templates_seed import (
     seed_care_templates,
 )
 from app.vitals_config import VITALS_SAFE_RANGES, is_vital_outside_safe_range
+
+
+def _ensure_insurance_columns() -> None:
+    """Idempotently add Phase 4 Insurance Assist columns to existing tables."""
+    col_checks: list[tuple[str, str]] = [
+        ("insurance_policies", "ALTER TABLE insurance_policies ADD COLUMN IF NOT EXISTS consent_withdrawn_at TIMESTAMPTZ"),
+        ("insurance_documents", "ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS uploaded_by_user_id INTEGER REFERENCES users(id)"),
+        ("insurance_documents", "ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS version_number INTEGER NOT NULL DEFAULT 1"),
+        ("insurance_documents", "ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS previous_document_id INTEGER REFERENCES insurance_documents(id)"),
+        ("insurance_documents", "ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS is_current_version BOOLEAN NOT NULL DEFAULT TRUE"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS tpa_name VARCHAR(120) NOT NULL DEFAULT ''"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS tpa_reference_no VARCHAR(120) NOT NULL DEFAULT ''"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS service_category VARCHAR(48) NOT NULL DEFAULT 'home_nursing_visits'"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS coverage_status VARCHAR(32) NOT NULL DEFAULT 'unknown'"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS submission_method VARCHAR(32) NOT NULL DEFAULT ''"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS submission_channel VARCHAR(160) NOT NULL DEFAULT ''"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS submitted_by_user_id INTEGER REFERENCES users(id)"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS submission_evidence TEXT NOT NULL DEFAULT ''"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS disallowed_amount_paise INTEGER NOT NULL DEFAULT 0"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS decision_date VARCHAR(16) NOT NULL DEFAULT ''"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS decision_evidence TEXT NOT NULL DEFAULT ''"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS package_ready BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS package_manifest_json TEXT NOT NULL DEFAULT '{}'"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS withdrawal_requested_at TIMESTAMPTZ"),
+        ("insurance_claims", "ALTER TABLE insurance_claims ADD COLUMN IF NOT EXISTS withdrawal_reason TEXT NOT NULL DEFAULT ''"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS settlement_ref VARCHAR(48) NOT NULL DEFAULT ''"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS insurer_name VARCHAR(160) NOT NULL DEFAULT ''"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS tpa_name VARCHAR(120) NOT NULL DEFAULT ''"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS external_claim_ref VARCHAR(120) NOT NULL DEFAULT ''"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS currency VARCHAR(8) NOT NULL DEFAULT 'INR'"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS payment_method VARCHAR(32) NOT NULL DEFAULT 'neft'"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS allocated_amount_paise INTEGER NOT NULL DEFAULT 0"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS settlement_date VARCHAR(16) NOT NULL DEFAULT ''"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS settlement_evidence TEXT NOT NULL DEFAULT ''"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS verification_status VARCHAR(32) NOT NULL DEFAULT 'verification_pending'"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS verified_by_user_id INTEGER REFERENCES users(id)"),
+        ("insurance_settlements", "ALTER TABLE insurance_settlements ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ"),
+        ("insurance_refunds", "ALTER TABLE insurance_refunds ADD COLUMN IF NOT EXISTS refund_ref VARCHAR(48) NOT NULL DEFAULT ''"),
+        ("insurance_refunds", "ALTER TABLE insurance_refunds ADD COLUMN IF NOT EXISTS settlement_id INTEGER REFERENCES insurance_settlements(id)"),
+        ("insurance_refunds", "ALTER TABLE insurance_refunds ADD COLUMN IF NOT EXISTS original_payment_id VARCHAR(128) NOT NULL DEFAULT ''"),
+        ("insurance_refunds", "ALTER TABLE insurance_refunds ADD COLUMN IF NOT EXISTS gateway_status VARCHAR(32) NOT NULL DEFAULT ''"),
+        ("insurance_refunds", "ALTER TABLE insurance_refunds ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0"),
+        ("insurance_refunds", "ALTER TABLE insurance_refunds ADD COLUMN IF NOT EXISTS approved_by_user_id INTEGER REFERENCES users(id)"),
+        ("insurance_refunds", "ALTER TABLE insurance_refunds ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ"),
+        ("insurance_refunds", "ALTER TABLE insurance_refunds ADD COLUMN IF NOT EXISTS reserved_at TIMESTAMPTZ"),
+        ("insurance_refunds", "ALTER TABLE insurance_refunds ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"),
+        ("insurance_refunds", "ALTER TABLE insurance_refunds DROP CONSTRAINT IF EXISTS insurance_refunds_claim_id_key"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS category VARCHAR(32) NOT NULL DEFAULT 'general'"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS event_type VARCHAR(64) NOT NULL DEFAULT ''"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS title VARCHAR(160) NOT NULL DEFAULT ''"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS title_key VARCHAR(96) NOT NULL DEFAULT ''"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS message_key VARCHAR(96) NOT NULL DEFAULT ''"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS template_params_json TEXT NOT NULL DEFAULT '{}'"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS entity_type VARCHAR(48) NOT NULL DEFAULT ''"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS entity_id INTEGER"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS navigation_target VARCHAR(160) NOT NULL DEFAULT ''"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS dedup_key VARCHAR(180) NOT NULL DEFAULT ''"),
+        ("notifications", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS read_at TIMESTAMPTZ"),
+        ("notification_preferences", "ALTER TABLE notification_preferences ADD COLUMN IF NOT EXISTS insurance_in_app BOOLEAN NOT NULL DEFAULT TRUE"),
+        ("notification_preferences", "ALTER TABLE notification_preferences ADD COLUMN IF NOT EXISTS insurance_email BOOLEAN NOT NULL DEFAULT TRUE"),
+        ("notification_preferences", "ALTER TABLE notification_preferences ADD COLUMN IF NOT EXISTS insurance_push BOOLEAN NOT NULL DEFAULT TRUE"),
+        ("notification_preferences", "ALTER TABLE notification_preferences ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(8) NOT NULL DEFAULT 'en'"),
+        ("users", "ALTER TABLE users ADD COLUMN IF NOT EXISTS insurance_permissions TEXT NOT NULL DEFAULT ''"),
+        ("insurance_documents", "ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS malware_scan_status VARCHAR(32) NOT NULL DEFAULT 'pending_scan'"),
+        ("insurance_documents", "ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS malware_scan_engine VARCHAR(64) NOT NULL DEFAULT ''"),
+        ("insurance_documents", "ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS malware_signature VARCHAR(160) NOT NULL DEFAULT ''"),
+        ("insurance_documents", "ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS malware_scanned_at TIMESTAMPTZ"),
+        ("insurance_documents", "ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS malware_scan_attempts INTEGER NOT NULL DEFAULT 0"),
+        ("insurance_documents", "ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS malware_last_error TEXT NOT NULL DEFAULT ''"),
+        ("insurance_documents", "ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS quarantine_storage_key VARCHAR(255) NOT NULL DEFAULT ''"),
+    ]
+    with engine.begin() as conn:
+        for _tbl, stmt in col_checks:
+            conn.execute(text(stmt))
 
 
 def _ensure_patient_columns() -> None:
@@ -715,6 +791,7 @@ async def lifespan(_app: FastAPI):
     _assert_prod_secrets()
     Base.metadata.create_all(bind=engine)
     _ensure_patient_columns()
+    _ensure_insurance_columns()
     db = SessionLocal()
     try:
         _merge_duplicate_nurse_threads(db)
@@ -771,6 +848,26 @@ async def lifespan(_app: FastAPI):
                             cleanup_expired_care_case_documents(s)
                         except Exception:
                             pass
+                        try:
+                            from .insurance_notifications import run_insurance_reminders
+                            run_insurance_reminders(s)
+                        except Exception:
+                            pass
+                        try:
+                            from .insurance_scanner import backfill_legacy_document_scans
+                            backfill_legacy_document_scans(s, limit=50)
+                        except Exception:
+                            pass
+                    try:
+                        from .insurance_notifications import dispatch_pending_outbox
+                        dispatch_pending_outbox(s, limit=50)
+                    except Exception:
+                        pass
+                    try:
+                        from .insurance_scanner import dispatch_scan_jobs
+                        dispatch_scan_jobs(s, limit=20)
+                    except Exception:
+                        pass
                     if s.bind and s.bind.dialect.name == "postgresql":
                         s.execute(text("SELECT pg_advisory_unlock(998877)"))
                         s.commit()
@@ -787,6 +884,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="VivoQuest Backend", version="0.1.0", lifespan=lifespan)
 app.include_router(service_leads_router)
 app.include_router(care_cases_router)
+app.include_router(insurance_router)
 
 _cors_list = [o.strip() for o in (settings.cors_origins or "").split(",") if o.strip()]
 app.add_middleware(
@@ -796,6 +894,20 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    path = request.url.path or ""
+    if "/insurance/" in path:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+    if (settings.env or "").strip().lower() == "production":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 
 class LoginRequest(BaseModel):
@@ -3690,27 +3802,79 @@ def admin_schedule_check(
 
 @app.get("/notifications")
 def list_notifications(
+    category: str | None = None,
+    unread_only: bool = False,
+    limit: int = 200,
+    offset: int = 0,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """List notifications for the logged-in user."""
-    rows = (
-        db.query(Notification)
-        .filter(Notification.user_id == user.id, Notification.is_dismissed.is_(False))
-        .order_by(Notification.id.desc())
-        .limit(200)
-        .all()
-    )
+    """List notifications for the logged-in user with optional category/unread filtering and pagination."""
+    q = db.query(Notification).filter(Notification.user_id == user.id, Notification.is_dismissed.is_(False))
+    if category and category.strip().lower() not in ("", "all"):
+        q = q.filter(Notification.category == category.strip().lower())
+    if unread_only:
+        q = q.filter(Notification.is_read.is_(False))
+    safe_limit = max(1, min(200, int(limit or 200)))
+    safe_offset = max(0, int(offset or 0))
+    rows = q.order_by(Notification.id.desc()).offset(safe_offset).limit(safe_limit).all()
+
+    def _safe_params(raw: str) -> dict:
+        try:
+            d = json.loads(raw or "{}")
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
     return [
         {
             "id": n.id,
             "user_id": n.user_id,
             "text": n.text,
+            "category": n.category or "general",
+            "event_type": n.event_type or "",
+            "title": n.title or "",
+            "title_key": n.title_key or "",
+            "message_key": n.message_key or "",
+            "template_params": _safe_params(n.template_params_json),
+            "entity_type": n.entity_type or "",
+            "entity_id": n.entity_id,
+            "navigation_target": n.navigation_target or "",
             "is_read": n.is_read,
+            "read_at": n.read_at.isoformat() if n.read_at else None,
             "created_at": n.created_at.isoformat(),
         }
         for n in rows
     ]
+
+
+@app.get("/notifications/unread-count")
+def get_unread_notification_count(
+    category: str | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return authoritative unread notification count for the logged-in user."""
+    q = db.query(func.count(Notification.id)).filter(
+        Notification.user_id == user.id,
+        Notification.is_dismissed.is_(False),
+        Notification.is_read.is_(False),
+    )
+    if category and category.strip().lower() not in ("", "all"):
+        q = q.filter(Notification.category == category.strip().lower())
+    total_unread = int(q.scalar() or 0)
+    ins_unread = int(
+        db.query(func.count(Notification.id))
+        .filter(
+            Notification.user_id == user.id,
+            Notification.is_dismissed.is_(False),
+            Notification.is_read.is_(False),
+            Notification.category == "insurance",
+        )
+        .scalar()
+        or 0
+    )
+    return {"unread_count": total_unread, "insurance_unread_count": ins_unread}
 
 
 @app.post("/notifications/{notif_id}/read")
@@ -3725,9 +3889,10 @@ def mark_notification_read(
     if not n:
         raise HTTPException(status_code=404, detail="Notification not found")
     n.is_read = True
+    n.read_at = n.read_at or datetime.now(timezone.utc)
     db.commit()
     _SIDEBAR_BADGES_CACHE = None
-    return {"id": n.id, "is_read": n.is_read}
+    return {"id": n.id, "is_read": n.is_read, "read_at": n.read_at.isoformat() if n.read_at else None}
 
 
 @app.post("/notifications/read-all")
@@ -15437,6 +15602,10 @@ class NotificationPrefsUpdateRequest(BaseModel):
     urgent_health_alerts: bool | None = None
     daily_checkin_reminder: bool | None = None
     daily_checkin_reminder_time: str | None = None
+    insurance_in_app: bool | None = None
+    insurance_email: bool | None = None
+    insurance_push: bool | None = None
+    preferred_language: str | None = None
 
 
 def _parse_care_address(raw_addr: str, pincode_val: object) -> dict:
@@ -16648,6 +16817,10 @@ def get_notification_preferences(
         "alerts": pref.alerts if pref else True,
         "daily_checkin_reminder": pref.daily_checkin_reminder if pref else True,
         "daily_checkin_reminder_time": pref.daily_checkin_reminder_time if pref else "09:00",
+        "insurance_in_app": pref.insurance_in_app if pref else True,
+        "insurance_email": pref.insurance_email if pref else True,
+        "insurance_push": pref.insurance_push if pref else True,
+        "preferred_language": pref.preferred_language if pref else "en",
         "urgent_health_alerts": True,
         "urgent_health_alerts_locked": True,
     }
@@ -16678,6 +16851,17 @@ def update_notification_preferences(
         pref.daily_checkin_reminder = body.daily_checkin_reminder
     if body.daily_checkin_reminder_time is not None:
         pref.daily_checkin_reminder_time = body.daily_checkin_reminder_time
+    if body.insurance_in_app is not None:
+        pref.insurance_in_app = body.insurance_in_app
+    if body.insurance_email is not None:
+        pref.insurance_email = body.insurance_email
+    if body.insurance_push is not None:
+        pref.insurance_push = body.insurance_push
+    if body.preferred_language is not None:
+        lang = body.preferred_language.strip().lower()
+        if lang not in ("en", "hi", "mr"):
+            raise HTTPException(status_code=422, detail="preferred_language must be one of: en, hi, mr")
+        pref.preferred_language = lang
     db.commit()
     db.refresh(pref)
 
@@ -16695,6 +16879,10 @@ def update_notification_preferences(
         "alerts": pref.alerts,
         "daily_checkin_reminder": pref.daily_checkin_reminder,
         "daily_checkin_reminder_time": pref.daily_checkin_reminder_time,
+        "insurance_in_app": pref.insurance_in_app,
+        "insurance_email": pref.insurance_email,
+        "insurance_push": pref.insurance_push,
+        "preferred_language": pref.preferred_language,
         "urgent_health_alerts": True,
         "urgent_health_alerts_locked": True,
     }
@@ -20282,7 +20470,16 @@ async def payment_gateway_webhook(
     ref_entity = (pl.get("refund") or {}).get("entity") if isinstance(pl, dict) else None
 
     # Handle refund webhooks
-    if rzp_event in ("refund.processed", "refund.failed") and isinstance(ref_entity, dict):
+    if rzp_event in ("refund.created", "refund.processed", "refund.failed") and isinstance(ref_entity, dict):
+        ins_res = handle_insurance_refund_webhook(
+            db,
+            rzp_event=rzp_event,
+            payload=payload,
+            ref_entity=ref_entity,
+            ip_address=request.client.host if request.client else "",
+        )
+        if ins_res is not None:
+            return ins_res
         ref_id = str(ref_entity.get("id") or "")
         pay_id = str(ref_entity.get("payment_id") or "")
         p_ref = (
@@ -20792,7 +20989,7 @@ def admin_confirm_extra_care_refund(
     db: Session = Depends(get_db),
 ):
     """Admin confirms and processes a pending Extra Care refund; only then deducts from payment totals."""
-    pay = db.query(ExtraCarePayment).filter(ExtraCarePayment.id == payment_id).first()
+    pay = db.query(ExtraCarePayment).filter(ExtraCarePayment.id == payment_id).with_for_update().first()
     if not pay:
         raise HTTPException(status_code=404, detail="Payment not found")
     if (pay.status or "").lower() not in ("refund_pending", "paid"):
@@ -20800,6 +20997,24 @@ def admin_confirm_extra_care_refund(
 
     now = datetime.now(timezone.utc)
     refund_paise = int(pay.refund_amount_paise or pay.amount_paise or 0)
+    from app.models import InsuranceRefund
+    ins_committed = int(
+        db.query(func.coalesce(func.sum(InsuranceRefund.refund_amount_paise), 0))
+        .filter(
+            InsuranceRefund.source_payment_type == "extra_care",
+            InsuranceRefund.source_payment_id == pay.id,
+            InsuranceRefund.status.in_(
+                ("completed", "processed", "pending_approval", "approved_for_processing", "reserved", "initiating", "processing", "reconciliation_required")
+            ),
+        )
+        .scalar()
+        or 0
+    )
+    if refund_paise > max(0, int(pay.amount_paise or 0) - ins_committed):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot process cancellation refund: payment balance is already refunded or reserved by an active insurance refund.",
+        )
     if pay.gateway_payment_id and refund_paise > 0:
         try:
             gw_ref = get_payment_gateway().refund(
@@ -23702,7 +23917,7 @@ def admin_confirm_extra_care_refund(
     db: Session = Depends(get_db),
 ):
     """Admin confirms refund has been paid -> deducts refund from net revenue and marks request refunded."""
-    pay = db.query(ExtraCarePayment).filter(ExtraCarePayment.id == payment_id).first()
+    pay = db.query(ExtraCarePayment).filter(ExtraCarePayment.id == payment_id).with_for_update().first()
     if not pay:
         raise HTTPException(status_code=404, detail="Payment not found")
     if (pay.status or "").lower() == "refunded":
@@ -23713,6 +23928,24 @@ def admin_confirm_extra_care_refund(
     now = datetime.now(timezone.utc)
     amt = int(pay.amount_paise or 0)
     refund_paise = int(pay.refund_amount_paise or amt)
+    from app.models import InsuranceRefund
+    ins_committed = int(
+        db.query(func.coalesce(func.sum(InsuranceRefund.refund_amount_paise), 0))
+        .filter(
+            InsuranceRefund.source_payment_type == "extra_care",
+            InsuranceRefund.source_payment_id == pay.id,
+            InsuranceRefund.status.in_(
+                ("completed", "processed", "pending_approval", "approved_for_processing", "reserved", "initiating", "processing", "reconciliation_required")
+            ),
+        )
+        .scalar()
+        or 0
+    )
+    if refund_paise > max(0, amt - ins_committed):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot process cancellation refund: payment balance is already refunded or reserved by an active insurance refund.",
+        )
     refund_pct = round((refund_paise * 100) / amt) if amt > 0 else 100
     fee_pct = max(0, 100 - refund_pct)
 

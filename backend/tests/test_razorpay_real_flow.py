@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.database import SessionLocal
 from app.main import app
-from app.models import AuditLog, CareRequest, ExtraCarePayment, StaffOffer
+from app.models import AuditLog, CareRequest, ExtraCarePayment, PatientLocation, StaffOffer, User
 from app.schedule_util import IST
 
 
@@ -65,6 +65,16 @@ def _setup_request(client: TestClient):
         assert pr.status_code == 201
         pat_id = pr.json()["id"]
     client.post(f"/admin/patients/{pat_id}/link-user", headers=admin_h, json={"user_id": pat_uid})
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.id == pat_uid).first()
+        if u and not u.phone:
+            u.phone = fake_pat["phone_number"]
+        if not db.query(PatientLocation).filter(PatientLocation.patient_id == pat_id).first():
+            db.add(PatientLocation(patient_id=pat_id, home_lat=19.0596, home_lng=72.8295, label=fake_pat["address"]))
+        db.commit()
+    finally:
+        db.close()
 
     client.post(
         "/admin/extra-care/rate-cards",

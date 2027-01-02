@@ -59,7 +59,17 @@ export interface Visit {
 export interface NotificationItem {
   id: number;
   text: string;
+  category?: string;
+  event_type?: string;
+  title?: string;
+  title_key?: string;
+  message_key?: string;
+  template_params?: Record<string, any>;
+  entity_type?: string;
+  entity_id?: number | null;
+  navigation_target?: string;
   is_read: boolean;
+  read_at?: string | null;
   created_at: string;
 }
 
@@ -285,9 +295,16 @@ export class ApiError extends Error {
 }
 
 async function apiFetch(path: string, token: string, init: RequestInit = {}) {
+  const isStringBody = typeof init.body === "string";
+  const hasContentType =
+    init.headers &&
+    Object.keys(init.headers as Record<string, string>).some(
+      (k) => k.toLowerCase() === "content-type"
+    );
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: {
+      ...(isStringBody && !hasContentType ? { "Content-Type": "application/json" } : {}),
       ...(init.headers || {}),
       Authorization: `Bearer ${token}`,
     },
@@ -353,8 +370,23 @@ export function proposeVisitTime(
   });
 }
 
-export function fetchNotifications(token: string): Promise<NotificationItem[]> {
-  return apiFetch("/notifications", token);
+export function fetchNotifications(
+  token: string,
+  opts?: { category?: string; unreadOnly?: boolean; limit?: number; offset?: number }
+): Promise<NotificationItem[]> {
+  const qs = new URLSearchParams();
+  if (opts?.category && opts.category !== "all") qs.set("category", opts.category);
+  if (opts?.unreadOnly) qs.set("unread_only", "true");
+  if (opts?.limit) qs.set("limit", String(opts.limit));
+  if (opts?.offset) qs.set("offset", String(opts.offset));
+  const q = qs.toString();
+  return apiFetch(`/notifications${q ? `?${q}` : ""}`, token);
+}
+
+export function fetchUnreadNotificationCount(
+  token: string
+): Promise<{ unread_count: number; insurance_unread_count: number }> {
+  return apiFetch("/notifications/unread-count", token);
 }
 
 export function markNotificationRead(token: string, notifId: number) {
@@ -1743,6 +1775,10 @@ export interface NotificationPrefs {
   alerts: boolean;
   daily_checkin_reminder?: boolean;
   daily_checkin_reminder_time?: string;
+  insurance_in_app?: boolean;
+  insurance_email?: boolean;
+  insurance_push?: boolean;
+  preferred_language?: "en" | "hi" | "mr";
   urgent_health_alerts: boolean;
   urgent_health_alerts_locked: boolean;
 }
@@ -1758,6 +1794,10 @@ export function updateNotificationPrefs(
     visit_updates: boolean;
     alerts: boolean;
     daily_checkin_reminder: boolean;
+    insurance_in_app: boolean;
+    insurance_email: boolean;
+    insurance_push: boolean;
+    preferred_language: "en" | "hi" | "mr";
   }>
 ): Promise<NotificationPrefs> {
   return apiFetch("/patient/notification-preferences", token, {
@@ -3366,3 +3406,367 @@ export async function completePatientActivationOtp(payload: {
   if (!resp.ok) throw new Error(data.detail || "Activation failed");
   return data;
 }
+
+// ---------------------------------------------------------------------------
+// Insurance Assist APIs (100% Upfront Payment + Reimbursement Model)
+// ---------------------------------------------------------------------------
+
+export interface InsuranceDocumentRequestItem {
+  id: number;
+  patient_id: number;
+  policy_id: number | null;
+  claim_id: number | null;
+  doc_type: string;
+  reason: string;
+  instructions: string;
+  status: string;
+  resolved_at: string | null;
+  created_at: string | null;
+}
+
+export interface InsurancePolicyItem {
+  id: number;
+  patient_id: number;
+  insurer_name: string;
+  policy_number_masked: string;
+  policyholder_name: string;
+  policy_type: "individual" | "family_floater" | string;
+  relationship_to_patient: string;
+  sum_insured_paise: number;
+  start_date: string;
+  expiry_date: string;
+  verification_status: string;
+  verification_notes: string;
+  verified_at: string | null;
+  consent_given: boolean;
+  consent_timestamp: string | null;
+  consent_withdrawn_at?: string | null;
+  is_active: boolean;
+  created_at: string | null;
+  documents?: InsuranceDocumentItem[];
+  document_requests?: InsuranceDocumentRequestItem[];
+}
+
+export interface InsuranceDocumentItem {
+  id: number;
+  patient_id: number;
+  policy_id: number | null;
+  claim_id: number | null;
+  doc_type: string;
+  source_type: string;
+  reused_care_case_doc_id: number | null;
+  reused_patient_file_id: number | null;
+  file_name: string;
+  mime_type: string;
+  file_size_bytes: number;
+  version_number?: number;
+  previous_document_id?: number | null;
+  is_current_version?: boolean;
+  verification_status: string;
+  rejection_reason: string;
+  verified_at: string | null;
+  created_at: string | null;
+}
+
+export interface InsuranceStatusHistoryItem {
+  id: number;
+  track: "document" | "claim" | "settlement" | "refund" | string;
+  from_status: string;
+  to_status: string;
+  reason: string;
+  created_at: string | null;
+}
+
+export interface InsuranceSettlementItem {
+  id: number;
+  receiver_type: "vivoquest" | "patient" | string;
+  received_amount_paise: number;
+  utr_or_reference: string;
+  received_at: string | null;
+  notes: string;
+}
+
+export interface InsuranceInsurerQueryItem {
+  id: number;
+  query_reference: string;
+  received_date: string;
+  requested_info: string;
+  requested_doc_type: string;
+  response_deadline: string;
+  status: string;
+  patient_instructions: string;
+  created_at: string | null;
+}
+
+export interface InsuranceClaimItem {
+  id: number;
+  claim_number: string;
+  patient_id: number;
+  policy_id: number;
+  insurer_name: string;
+  policy_number_masked: string;
+  source_payment_type: "care_case" | "extra_care" | string;
+  source_payment_id: number;
+  service_category?: string;
+  coverage_status?: string;
+  total_service_fee_paise: number;
+  patient_paid_paise: number;
+  requested_claim_paise: number;
+  approved_amount_paise: number;
+  disallowed_amount_paise?: number;
+  settlement_received_paise: number;
+  eligible_refund_paise: number;
+  patient_out_of_pocket_paise: number;
+  doc_verification_status: string;
+  claim_status: string;
+  settlement_status: string;
+  refund_status: string;
+  settlement_receiver: "none" | "vivoquest" | "patient" | string;
+  insurer_reference_no: string;
+  tpa_name?: string;
+  tpa_reference_no?: string;
+  submission_method?: string;
+  submitted_at?: string | null;
+  rejection_reason: string;
+  refund_transaction_ref: string;
+  created_at: string | null;
+  updated_at: string | null;
+  status_history?: InsuranceStatusHistoryItem[];
+  documents?: InsuranceDocumentItem[];
+  document_requests?: InsuranceDocumentRequestItem[];
+  insurer_queries?: InsuranceInsurerQueryItem[];
+  settlements?: InsuranceSettlementItem[];
+}
+
+export interface InsuranceDashboardResponse {
+  patient_id: number;
+  upfront_model_notice: string;
+  policy_count: number;
+  active_claim_count: number;
+  completed_refund_paise: number;
+  open_document_requests_count?: number;
+  open_document_requests?: InsuranceDocumentRequestItem[];
+  policies: InsurancePolicyItem[];
+  recent_claims: InsuranceClaimItem[];
+}
+
+export interface InsuranceReusableDocumentsResponse {
+  patient_files: Array<{
+    source_type: "reused_patient_file";
+    source_doc_id: number;
+    file_name: string;
+    mime_type: string;
+    created_at: string | null;
+  }>;
+  care_case_documents: Array<{
+    source_type: "reused_care_case_doc";
+    source_doc_id: number;
+    file_name: string;
+    mime_type: string;
+    created_at: string | null;
+  }>;
+}
+
+export interface InsuranceEligiblePaymentItem {
+  source_payment_type: "care_case" | "extra_care";
+  source_payment_id: number;
+  label: string;
+  original_paid_paise: number;
+  cancellation_refunded_paise: number;
+  insurance_refunded_paise: number;
+  remaining_refundable_paise: number;
+  already_claimed: boolean;
+  claim_id: number | null;
+}
+
+export interface InsurancePaymentRefundRow extends InsuranceClaimItem {
+  cancellation_refunded_paise: number;
+  remaining_refundable_paise: number;
+}
+
+export interface InsurancePaymentsRefundsResponse {
+  upfront_model_notice: string;
+  items: InsurancePaymentRefundRow[];
+}
+
+export async function fetchInsuranceDashboard(token: string): Promise<InsuranceDashboardResponse> {
+  return apiFetch("/patient/insurance/dashboard", token);
+}
+
+export async function fetchInsurancePolicies(token: string): Promise<InsurancePolicyItem[]> {
+  return apiFetch("/patient/insurance/policies", token);
+}
+
+export async function createInsurancePolicy(
+  token: string,
+  payload: {
+    insurer_name: string;
+    policy_number: string;
+    policyholder_name: string;
+    policy_type: "individual" | "family_floater";
+    relationship_to_patient: string;
+    sum_insured_paise: number;
+    start_date: string;
+    expiry_date: string;
+    consent_given: boolean;
+    consent_text_version?: string;
+  }
+): Promise<InsurancePolicyItem> {
+  return apiFetch("/patient/insurance/policies", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchInsuranceReusableDocuments(
+  token: string
+): Promise<InsuranceReusableDocumentsResponse> {
+  return apiFetch("/patient/insurance/reusable-documents", token);
+}
+
+export async function reuseInsuranceDocument(
+  token: string,
+  payload: {
+    doc_type: string;
+    source_type: "reused_care_case_doc" | "reused_patient_file";
+    source_doc_id: number;
+    policy_id?: number;
+    claim_id?: number;
+  }
+): Promise<InsuranceDocumentItem> {
+  return apiFetch("/patient/insurance/documents/reuse", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function uploadInsuranceDocument(
+  token: string,
+  payload: {
+    doc_type: string;
+    policy_id?: number;
+    claim_id?: number;
+    fileUri?: string;
+    webFile?: File;
+    fileName: string;
+    mimeType: string;
+  }
+): Promise<InsuranceDocumentItem> {
+  const form = new FormData();
+  form.append("doc_type", payload.doc_type);
+  if (payload.policy_id) form.append("policy_id", String(payload.policy_id));
+  if (payload.claim_id) form.append("claim_id", String(payload.claim_id));
+  if (payload.webFile) {
+    form.append("file", payload.webFile, payload.fileName);
+  } else if (payload.fileUri) {
+    form.append("file", {
+      uri: payload.fileUri,
+      name: payload.fileName,
+      type: payload.mimeType,
+    } as unknown as Blob);
+  } else {
+    throw new Error("No file selected");
+  }
+  return apiFetch("/patient/insurance/documents", token, {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function getInsuranceDocumentDownloadUrl(docId: number): string {
+  return `${API_BASE_URL}/patient/insurance/documents/${docId}/download`;
+}
+
+export async function fetchInsuranceEligiblePayments(
+  token: string
+): Promise<InsuranceEligiblePaymentItem[]> {
+  return apiFetch("/patient/insurance/eligible-payments", token);
+}
+
+export async function fetchInsuranceClaims(token: string): Promise<InsuranceClaimItem[]> {
+  return apiFetch("/patient/insurance/claims", token);
+}
+
+export async function fetchInsuranceClaimDetail(
+  token: string,
+  claimId: number
+): Promise<InsuranceClaimItem> {
+  return apiFetch(`/patient/insurance/claims/${claimId}`, token);
+}
+
+export async function createInsuranceClaim(
+  token: string,
+  payload: {
+    policy_id: number;
+    source_payment_type: "care_case" | "extra_care";
+    source_payment_id: number;
+    service_category?: string;
+    requested_claim_paise?: number;
+    document_ids?: number[];
+    submit_now?: boolean;
+  }
+): Promise<InsuranceClaimItem> {
+  return apiFetch("/patient/insurance/claims", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function withdrawInsuranceClaim(
+  token: string,
+  claimId: number,
+  reason: string
+): Promise<InsuranceClaimItem> {
+  return apiFetch(`/patient/insurance/claims/${claimId}/withdraw`, token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export async function fetchInsurancePaymentsRefunds(
+  token: string
+): Promise<InsurancePaymentsRefundsResponse> {
+  return apiFetch("/patient/insurance/payments-refunds", token);
+}
+
+export async function resubmitInsuranceDocument(
+  token: string,
+  docId: number,
+  payload: {
+    fileUri?: string;
+    webFile?: File;
+    fileName: string;
+    mimeType: string;
+  }
+): Promise<InsuranceDocumentItem> {
+  const form = new FormData();
+  if (payload.webFile) {
+    form.append("file", payload.webFile, payload.fileName);
+  } else if (payload.fileUri) {
+    form.append("file", {
+      uri: payload.fileUri,
+      name: payload.fileName,
+      type: payload.mimeType,
+    } as unknown as Blob);
+  } else {
+    throw new Error("No file selected");
+  }
+  return apiFetch(`/patient/insurance/documents/${docId}/resubmit`, token, {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function withdrawInsurancePolicyConsent(
+  token: string,
+  policyId: number
+): Promise<InsurancePolicyItem> {
+  return apiFetch(`/patient/insurance/policies/${policyId}/withdraw-consent`, token, {
+    method: "POST",
+  });
+}
+

@@ -69,6 +69,12 @@ class PaymentGateway(Protocol):
     def refund(self, payment_id: str, amount_paise: int, notes: dict[str, str] | None = None) -> RefundResult:
         ...
 
+    def fetch_payment_refunds(self, payment_id: str) -> list[dict]:
+        ...
+
+    def fetch_payment_details(self, payment_id: str) -> dict | None:
+        ...
+
     def verify_webhook(self, raw_body: bytes, signature_header: str) -> bool:
         ...
 
@@ -189,6 +195,21 @@ class RazorpayGateway:
         except Exception as exc:
             raise HTTPException(status_code=502, detail="Razorpay unreachable for refund.") from exc
 
+    def fetch_payment_refunds(self, payment_id: str) -> list[dict]:
+        try:
+            resp = httpx.get(
+                f"https://api.razorpay.com/v1/payments/{payment_id}/refunds",
+                auth=self._auth(),
+                timeout=10.0,
+            )
+            if resp.status_code >= 400:
+                return []
+            data = resp.json()
+            items = data.get("items") if isinstance(data, dict) else []
+            return items if isinstance(items, list) else []
+        except Exception:
+            return []
+
     def verify_webhook(self, raw_body: bytes, signature_header: str) -> bool:
         secret = (settings.razorpay_webhook_secret or "").strip()
         if not secret and settings.env == "development":
@@ -237,6 +258,24 @@ class RazorpayGateway:
         ).hexdigest()
         return hmac.compare_digest(signature, expected)
 
+    def fetch_payment_details(self, payment_id: str) -> dict | None:
+        key_id = (settings.razorpay_key_id or "").strip()
+        key_secret = (settings.razorpay_key_secret or "").strip()
+        if not key_id or not key_secret or not payment_id:
+            return None
+        try:
+            resp = httpx.get(
+                f"https://api.razorpay.com/v1/payments/{payment_id}",
+                auth=(key_id, key_secret),
+                timeout=10.0,
+            )
+            if resp.status_code >= 400:
+                return None
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
 
 class MockGateway:
     provider_name = "mock"
@@ -269,6 +308,14 @@ class MockGateway:
     def refund(self, payment_id: str, amount_paise: int, notes: dict[str, str] | None = None) -> RefundResult:
         _ = (payment_id, amount_paise, notes)
         return RefundResult(refund_id=f"rfnd_mock_{secrets.token_hex(6)}", status="processed")
+
+    def fetch_payment_refunds(self, payment_id: str) -> list[dict]:
+        _ = payment_id
+        return []
+
+    def fetch_payment_details(self, payment_id: str) -> dict | None:
+        _ = payment_id
+        return None
 
     def verify_webhook(self, raw_body: bytes, signature_header: str) -> bool:
         secret = (settings.razorpay_webhook_secret or "").strip() or "dev-webhook-secret"
